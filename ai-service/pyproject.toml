@@ -27,7 +27,9 @@ package = false
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
-addopts = "-ra --strict-markers"
+# End-to-end tests are opt-in (they need the backend jar and Java): run them with `-m e2e`.
+addopts = "-ra --strict-markers -m 'not e2e'"
 markers = [
     "integration: needs Docker; runs against an isolated PostgreSQL container",
+    "e2e: needs Docker, Java 21 and the built backend jar; runs the backend and ai-service end to end",
 ]

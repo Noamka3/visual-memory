@@ -1,0 +1,74 @@
+# Running the Tests
+
+All test suites are self-contained. They never use the development database or the repository's `.env`. Every run that needs PostgreSQL starts a throwaway Testcontainers database (`pgvector/pgvector:0.8.2-pg17`), initialized with the same scripts as `infra/postgres` and with random credentials that exist only for that run. No secrets have to be provided, locally or in CI.
+
+## Requirements
+
+| Tool | Needed for | Notes |
+|------|------------|-------|
+| Docker (daemon running, reachable by the current user) | backend integration tests, ai-service integration and E2E tests | Testcontainers pulls the pinned image on first use |
+| Java 21 | backend tests, E2E | Maven itself comes from the wrapper (`./mvnw`) |
+| [uv](https://docs.astral.sh/uv/) | ai-service tests, E2E | installs Python 3.11 and the locked dependencies (`uv.lock`) |
+
+## Commands
+
+Run from the repository root:
+
+```bash
+# Backend: unit + integration (Testcontainers)
+(cd backend && ./mvnw test)
+# plus the opt-in test that needs a real network route (connect timeout to 192.0.2.1)
+(cd backend && ./mvnw test -Dtests.network=true)
+
+# ai-service: install the locked environment once
+(cd ai-service && uv sync --locked)
+# ai-service: unit + integration (default selection; E2E is excluded)
+(cd ai-service && uv run pytest)
+# ai-service: unit tests only (no Docker)
+(cd ai-service && uv run pytest -m "not integration")
+
+# End-to-end: build the backend jar, then run the E2E tests
+(cd backend && ./mvnw -q -DskipTests package)
+(cd ai-service && uv run pytest -m e2e)
+```
+
+## End-to-end tests
+
+`ai-service/tests/e2e/` checks the backend jar, the ai-service and an isolated database together. It lives in the ai-service test tree because it reuses that tree's Testcontainers setup, the database bootstrap and the stalling TCP proxy, along with the pinned Python dependencies. It needs no extra tooling.
+
+What a run does:
+
+1. Starts an isolated PostgreSQL container and runs the role/schema bootstrap.
+2. Starts the backend jar (`java -jar`, from `JAVA_HOME` or `PATH`) on a free loopback port, with the container's `backend_app` credentials.
+3. Starts the ai-service from the checkout (`python -m uvicorn app.main:create_app --factory`, with the project's interpreter) on a free loopback port.
+4. Checks these scenarios:
+   - **healthy stack:** the backend's `ai-service`, readiness and root health groups are `UP`;
+   - **database hangs mid-query:** a TCP proxy stops forwarding after the first query. Python readiness returns `503` and the backend's `ai-service` group returns `DOWN`, both within the 3 s budget (+0.5 s margin). Backend liveness is unaffected, the stalled connections are released, and the backend logs no transport failure;
+   - **ai-service stopped:** the `ai-service` group is `DOWN`, while liveness and readiness stay `UP`.
+5. Scans all logs for the run's random passwords.
+
+Details:
+
+- **Child process environment:** the child processes get only `PATH`, `HOME`, `JAVA_HOME`, `TMPDIR`, `LANG` and `SYSTEMROOT` from the parent environment, plus their test configuration.
+- **Logs:** written to pytest's temporary directory (`--basetemp` to choose it).
+- **Backend jar:** found as the single `backend/target/backend-*.jar`. Set `E2E_BACKEND_JAR` to use another one; a missing jar fails the run with a clear message.
+- **Ports:** only loopback ports chosen at runtime, so the run does not clash with services already running on 8080/8000.
+
+## Keeping credentials out of reports and logs
+
+Test passwords are random per run, so no pattern scan can recognize them. The tests keep them out of anything that is kept or uploaded:
+
+- Leak checks use `leaked_secrets(text, secrets) == []` (in `tests/conftest.py`) instead of `secret not in text`. A failing assertion then shows only positions, never the secret.
+- E2E service logs are redacted (`[REDACTED]`) when each process stops. The leak assertions run on the original log before redaction.
+- pytest JUnit reports are written with `junit_logging=no`, so captured logs are not included.
+
+In CI, `.github/scripts/check-no-credentials.sh` is the second line of defence. It scans reports and logs for structured credentials (key=value secrets, credentials in URLs, private keys, tokens) before upload. You can run it locally on any path, e.g. `.github/scripts/check-no-credentials.sh backend/target/surefire-reports`.
+
+## Continuous integration
+
+The workflow runs exactly the commands above; see the CI section of the [README](../README.md). Verified locally:
+- the job commands were run in sequence;
+- the workflow was checked with actionlint;
+- the scan script was tested with both BSD and GNU grep.
+
+The first run on a GitHub runner is still pending: the repository has no remote yet.

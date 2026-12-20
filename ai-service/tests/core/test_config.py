@@ -13,7 +13,7 @@ def test_settings_use_defaults_when_only_the_password_is_set(monkeypatch: pytest
 
     assert settings.app_env == "dev"
     assert settings.service_name == "ai-service"
-    assert (settings.db_host, settings.db_port, settings.db_name) == ("localhost", 5434, "visual_memory")
+    assert (settings.db_host, settings.db_port, settings.db_name) == ("127.0.0.1", 5434, "visual_memory")
     assert settings.ai_db_user == "ai_app"
 
 
@@ -54,6 +54,9 @@ def test_settings_reject_a_blank_database_password(monkeypatch: pytest.MonkeyPat
     ("variable", "value"),
     [
         ("DB_CONNECT_TIMEOUT_SECONDS", "0"),
+        ("DB_CONNECT_TIMEOUT_SECONDS", "1"),
+        ("DB_READINESS_TIMEOUT_SECONDS", "0"),
+        ("DB_READINESS_MAX_CONCURRENCY", "0"),
         ("DB_POOL_TIMEOUT_SECONDS", "0"),
         ("DB_READINESS_STATEMENT_TIMEOUT_MS", "0"),
         ("DB_CONNECT_TIMEOUT_SECONDS", "999"),
@@ -86,3 +89,40 @@ def test_validation_errors_do_not_expose_the_password(monkeypatch: pytest.Monkey
 
     assert SECRET not in str(error.value)
     assert SECRET not in repr(error.value)
+
+
+def test_readiness_budget_defaults_fit_inside_the_backend_read_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AI_DB_PASSWORD", SECRET)
+
+    settings = Settings()
+
+    assert settings.db_connect_timeout_seconds == 2
+    assert settings.db_readiness_statement_timeout_ms == 1000
+    assert settings.db_readiness_timeout_seconds == 3.0
+    assert settings.db_readiness_max_concurrency == 2
+    backend_read_timeout_seconds = 5  # backend: app.ai-service.read-timeout default
+    assert settings.db_readiness_timeout_seconds < backend_read_timeout_seconds
+
+
+@pytest.mark.parametrize(
+    ("variable", "value", "message"),
+    [
+        ("DB_READINESS_TIMEOUT_SECONDS", "2", "DB_CONNECT_TIMEOUT_SECONDS must be shorter"),
+        ("DB_READINESS_STATEMENT_TIMEOUT_MS", "3000", "DB_READINESS_STATEMENT_TIMEOUT_MS must be shorter"),
+    ],
+)
+def test_settings_reject_an_inconsistent_readiness_budget(
+    monkeypatch: pytest.MonkeyPatch, variable: str, value: str, message: str
+) -> None:
+    monkeypatch.setenv("AI_DB_PASSWORD", SECRET)
+    monkeypatch.setenv(variable, value)
+
+    with pytest.raises(pydantic.ValidationError, match=message):
+        Settings()
+
+
+def test_database_host_is_configurable_for_containers(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AI_DB_PASSWORD", SECRET)
+    monkeypatch.setenv("DB_HOST", "postgres")
+
+    assert Settings().db_host == "postgres"

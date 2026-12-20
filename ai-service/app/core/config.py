@@ -1,7 +1,10 @@
-from typing import Literal
+from typing import Literal, Self
 
-from pydantic import Field, SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# libpq/psycopg treat any connect timeout below 2 s as 2 s; smaller values would only mislead.
+MIN_CONNECT_TIMEOUT_SECONDS = 2
 
 
 class Settings(BaseSettings):
@@ -18,18 +21,24 @@ class Settings(BaseSettings):
     app_env: Literal["dev", "test"] = "dev"
 
     # Database connection (the service's own role; never the admin).
-    db_host: str = "localhost"
+    # 127.0.0.1 (not "localhost", which may resolve to several addresses) for local development;
+    # in containers set DB_HOST to the database service name.
+    db_host: str = "127.0.0.1"
     db_port: int = Field(default=5434, ge=1, le=65535)
     db_name: str = "visual_memory"
     ai_db_user: str = "ai_app"
     ai_db_password: SecretStr
 
-    # Bounded timeouts and pool limits.
-    db_connect_timeout_seconds: int = Field(default=3, ge=1, le=30)
+    # Connection and pool limits (pooled engine: Alembic migrations).
+    db_connect_timeout_seconds: int = Field(default=2, ge=MIN_CONNECT_TIMEOUT_SECONDS, le=30)
     db_pool_timeout_seconds: float = Field(default=5.0, gt=0, le=30)
     db_pool_size: int = Field(default=5, ge=1, le=50)
     db_pool_max_overflow: int = Field(default=5, ge=0, le=50)
-    db_readiness_statement_timeout_ms: int = Field(default=2000, ge=1, le=30000)
+
+    # Readiness budget: the whole probe must finish well before the backend's read timeout (5 s).
+    db_readiness_timeout_seconds: float = Field(default=3.0, gt=0, le=30)
+    db_readiness_statement_timeout_ms: int = Field(default=1000, ge=1, le=30000)
+    db_readiness_max_concurrency: int = Field(default=2, ge=1, le=10)
 
     @field_validator("ai_db_password")
     @classmethod
@@ -37,3 +46,11 @@ class Settings(BaseSettings):
         if not value.get_secret_value().strip():
             raise ValueError("AI_DB_PASSWORD must not be blank")
         return value
+
+    @model_validator(mode="after")
+    def _readiness_budget_must_be_consistent(self) -> Self:
+        if self.db_connect_timeout_seconds >= self.db_readiness_timeout_seconds:
+            raise ValueError("DB_CONNECT_TIMEOUT_SECONDS must be shorter than DB_READINESS_TIMEOUT_SECONDS")
+        if self.db_readiness_statement_timeout_ms >= self.db_readiness_timeout_seconds * 1000:
+            raise ValueError("DB_READINESS_STATEMENT_TIMEOUT_MS must be shorter than DB_READINESS_TIMEOUT_SECONDS")
+        return self

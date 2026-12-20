@@ -35,6 +35,15 @@ def isolate_from_development_environment() -> Iterator[None]:
     patch.undo()
 
 
+def leaked_secrets(text: str, secrets: tuple[str, ...]) -> list[int]:
+    """Positions of the secrets that occur in text.
+
+    Assert on this (``== []``) instead of ``secret not in text``: a failing assertion then reports
+    only positions, so the secret itself never reaches test output or CI reports.
+    """
+    return [position for position, secret in enumerate(secrets) if secret in text]
+
+
 def unused_local_port() -> int:
     """A local port with nothing listening on it (connections are refused immediately)."""
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
@@ -50,8 +59,6 @@ def settings() -> Settings:
         db_host="127.0.0.1",
         db_port=unused_local_port(),
         ai_db_password=UNIT_TEST_PASSWORD,
-        db_connect_timeout_seconds=1,
-        db_pool_timeout_seconds=1,
     )
 
 

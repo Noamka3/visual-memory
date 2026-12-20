@@ -31,6 +31,7 @@ class IsolatedDatabase:
     admin_user: str
     admin_password: str = field(repr=False)
     ai_password: str = field(repr=False)
+    backend_password: str = field(repr=False)
 
     def ai_settings(self, **overrides: object) -> Settings:
         values: dict[str, object] = {
@@ -75,6 +76,7 @@ def isolated_database() -> Iterator[IsolatedDatabase]:
     admin_user = "test_admin"
     admin_password = random_password()
     ai_password = random_password()
+    backend_password = random_password()
     container = (
         PostgresContainer(
             POSTGRES_IMAGE,
@@ -83,7 +85,7 @@ def isolated_database() -> Iterator[IsolatedDatabase]:
             dbname=DATABASE_NAME,
             driver=None,
         )
-        .with_env("BACKEND_DB_PASSWORD", random_password())
+        .with_env("BACKEND_DB_PASSWORD", backend_password)
         .with_env("AI_DB_PASSWORD", ai_password)
         .with_volume_mapping(str(INFRA_POSTGRES / "init"), "/docker-entrypoint-initdb.d", "ro")
         .with_volume_mapping(str(INFRA_POSTGRES / "bootstrap"), "/bootstrap", "ro")
@@ -96,6 +98,7 @@ def isolated_database() -> Iterator[IsolatedDatabase]:
             admin_user=admin_user,
             admin_password=admin_password,
             ai_password=ai_password,
+            backend_password=backend_password,
         )
 
 
