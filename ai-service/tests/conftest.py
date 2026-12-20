@@ -1,3 +1,4 @@
+import socket
 from collections.abc import Iterator
 
 import pytest
@@ -6,10 +7,52 @@ from fastapi.testclient import TestClient
 from app.core.config import Settings
 from app.main import create_app
 
+# Variables that could point tests at the development database or leak its credentials.
+DEVELOPMENT_ENVIRONMENT_VARIABLES = (
+    "APP_ENV",
+    "SERVICE_NAME",
+    "DB_HOST",
+    "DB_PORT",
+    "DB_NAME",
+    "AI_DB_USER",
+    "AI_DB_PASSWORD",
+    "BACKEND_DB_PASSWORD",
+    "POSTGRES_USER",
+    "POSTGRES_PASSWORD",
+    "POSTGRES_DB",
+)
+
+UNIT_TEST_PASSWORD = "unit-test-placeholder-not-a-real-secret"
+
+
+@pytest.fixture(autouse=True, scope="session")
+def isolate_from_development_environment() -> Iterator[None]:
+    """Tests never read development configuration or credentials from the environment."""
+    patch = pytest.MonkeyPatch()
+    for name in DEVELOPMENT_ENVIRONMENT_VARIABLES:
+        patch.delenv(name, raising=False)
+    yield
+    patch.undo()
+
+
+def unused_local_port() -> int:
+    """A local port with nothing listening on it (connections are refused immediately)."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
 
 @pytest.fixture
 def settings() -> Settings:
-    return Settings(app_env="test")
+    """Unit-test settings: a database address where nothing listens."""
+    return Settings(
+        app_env="test",
+        db_host="127.0.0.1",
+        db_port=unused_local_port(),
+        ai_db_password=UNIT_TEST_PASSWORD,
+        db_connect_timeout_seconds=1,
+        db_pool_timeout_seconds=1,
+    )
 
 
 @pytest.fixture

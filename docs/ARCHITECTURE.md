@@ -215,12 +215,14 @@ ai-service/
 │   ├── main.py              FastAPI app factory, lifespan (load models, start worker)
 │   ├── api/                 routers + Pydantic request/response schemas
 │   ├── core/                settings (pydantic-settings), logging, error types
+│   ├── db/                  engine factory, declarative base (schema 'retrieval'), readiness probe, Alembic options
 │   ├── jobs/                intake service, worker loop, startup recovery
 │   ├── indexing/            pipeline orchestration + one module per step
 │   ├── retrieval/           query encoding, vector search, full-text search, fusion
 │   ├── agent/               LangGraph state, nodes, tools, graph builder
 │   ├── ml/                  encoder / ASR / OCR / moment-model wrappers behind Protocols
 │   └── repositories/        DB access for the 'retrieval' schema
+├── alembic/ + alembic.ini   migrations for the 'retrieval' schema only (no URL stored in alembic.ini)
 ├── training/                offline training & evaluation package (CLI only)
 ├── tests/
 └── pyproject.toml + lockfile
@@ -232,6 +234,9 @@ ai-service/
 - **Dependency injection** via FastAPI `Depends` and explicit constructor arguments — no global singletons other than the app-scoped model registry created in `lifespan`.
 - **The worker loop runs inside the ai-service process** (started in `lifespan`), executing heavy model work in a thread pool so the API stays responsive. Exactly one worker in the MVP (Section 5.5); leases allow more later (Section 5.6).
 - **Full type hints**, checked with a type checker in CI (tool TBD).
+- **Synchronous database access** (SQLAlchemy 2 + psycopg 3, connection pool with bounded connect, acquisition and statement timeouts). The work is CPU/GPU-bound, FastAPI runs `def` endpoints in a thread pool, and Alembic is synchronous; psycopg 3 leaves room for async later if a real need appears.
+- **Schema changes only through explicit Alembic migrations**, run as a separate command — never on application startup and never via SQLAlchemy `create_all`. Migrations connect with `search_path=public` so autogenerate always sees `retrieval` by its explicit name and reflects no other schema.
+- **Run command:** `uvicorn app.main:create_app --factory` — importing the app module never reads the environment.
 - **Serving code never imports training code.** Training may import shared feature-extraction code from `app/ml`, so features at training and inference time are computed identically.
 
 ---
@@ -807,7 +812,8 @@ erDiagram
 | `GET` | `/v1/index-jobs/{jobId}` | Job status, current step, error | `200`; `404` if unknown (backend resubmits) |
 | `DELETE` | `/v1/videos/{videoId}/segments` | Remove a video's index (idempotent) | `204` |
 | `POST` | `/v1/search` | Run baseline or agentic search | `200` `{moments[videoId, startMs, endMs, score, matchedModalities], answer?}` |
-| `GET` | `/health` | Liveness/readiness (DB reachable, models loaded, worker alive) | `200` / `503` |
+| `GET` | `/health` | Liveness only — never touches the database | `200` |
+| `GET` | `/health/ready` | Readiness (today: DB reachable; later: models loaded, worker alive). No error details in the body | `200` / `503` |
 
 ### 11.3 Conventions
 

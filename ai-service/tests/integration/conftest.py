@@ -1,0 +1,107 @@
+"""Isolated PostgreSQL for integration tests.
+
+Every run starts a throwaway pgvector container on a dynamic port, with random credentials
+that exist only for the run. The development database and its .env are never used.
+The container is initialized exactly like the development one: the init scripts
+(pgvector) and the role/schema bootstrap from infra/postgres.
+"""
+
+import secrets
+from collections.abc import Iterator
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import pytest
+from sqlalchemy import URL, Engine, create_engine
+from testcontainers.community.postgres import PostgresContainer
+
+from app.core.config import Settings
+
+POSTGRES_IMAGE = "pgvector/pgvector:0.8.2-pg17"
+DATABASE_NAME = "visual_memory"
+DEVELOPMENT_PORT = 5434
+INFRA_POSTGRES = Path(__file__).resolve().parents[3] / "infra" / "postgres"
+BOOTSTRAP_SCRIPT = "/bootstrap/01-roles-and-schemas.sql"
+
+
+@dataclass(frozen=True)
+class IsolatedDatabase:
+    host: str
+    port: int
+    admin_user: str
+    admin_password: str = field(repr=False)
+    ai_password: str = field(repr=False)
+
+    def ai_settings(self, **overrides: object) -> Settings:
+        values: dict[str, object] = {
+            "app_env": "test",
+            "db_host": self.host,
+            "db_port": self.port,
+            "db_name": DATABASE_NAME,
+            "ai_db_password": self.ai_password,
+        }
+        values.update(overrides)
+        return Settings(**values)
+
+    def admin_url(self) -> URL:
+        return URL.create(
+            "postgresql+psycopg",
+            username=self.admin_user,
+            password=self.admin_password,
+            host=self.host,
+            port=self.port,
+            database=DATABASE_NAME,
+        )
+
+
+def random_password() -> str:
+    return secrets.token_urlsafe(32)
+
+
+def run_bootstrap(container: PostgresContainer, admin_user: str) -> None:
+    result = container.exec(
+        [
+            "psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", "--single-transaction",
+            "-U", admin_user, "-d", DATABASE_NAME, "-f", BOOTSTRAP_SCRIPT,
+        ]
+    )
+    if result.exit_code != 0:
+        # psql output may echo configuration; report only the exit code.
+        raise RuntimeError(f"Database bootstrap failed with exit code {result.exit_code}")
+
+
+@pytest.fixture(scope="session")
+def isolated_database() -> Iterator[IsolatedDatabase]:
+    admin_user = "test_admin"
+    admin_password = random_password()
+    ai_password = random_password()
+    container = (
+        PostgresContainer(
+            POSTGRES_IMAGE,
+            username=admin_user,
+            password=admin_password,
+            dbname=DATABASE_NAME,
+            driver=None,
+        )
+        .with_env("BACKEND_DB_PASSWORD", random_password())
+        .with_env("AI_DB_PASSWORD", ai_password)
+        .with_volume_mapping(str(INFRA_POSTGRES / "init"), "/docker-entrypoint-initdb.d", "ro")
+        .with_volume_mapping(str(INFRA_POSTGRES / "bootstrap"), "/bootstrap", "ro")
+    )
+    with container:
+        run_bootstrap(container, admin_user)
+        yield IsolatedDatabase(
+            host=container.get_container_host_ip(),
+            port=int(container.get_exposed_port(5432)),
+            admin_user=admin_user,
+            admin_password=admin_password,
+            ai_password=ai_password,
+        )
+
+
+@pytest.fixture(scope="session")
+def admin_engine(isolated_database: IsolatedDatabase) -> Iterator[Engine]:
+    """Superuser connection, used only to arrange test fixtures (e.g. tables in core/public)."""
+    engine = create_engine(isolated_database.admin_url())
+    yield engine
+    engine.dispose()
