@@ -1,0 +1,948 @@
+# Visual Memory — Architecture
+
+> **Status: APPROVED (2026-12-20).**
+> Approved in principle as the target architecture. Implementation proceeds phase by phase (Section 15), one small approved step at a time.
+> Changing an approved decision requires approval. Nothing in this document is implemented yet.
+> Open decisions are listed in [Section 16](#16-open-decisions).
+
+## Table of Contents
+
+1. [Goals and Constraints](#1-goals-and-constraints)
+2. [System Architecture and Service Boundaries](#2-system-architecture-and-service-boundaries)
+3. [Java Backend — Layered Architecture](#3-java-backend--layered-architecture)
+4. [Python AI Service — Architecture](#4-python-ai-service--architecture)
+5. [Reliable Job Submission and Processing](#5-reliable-job-submission-and-processing)
+6. [Video Ingestion and Indexing Pipeline](#6-video-ingestion-and-indexing-pipeline)
+7. [Multimodal RAG and Search Pipeline](#7-multimodal-rag-and-search-pipeline)
+8. [Video Playback and Demo Player](#8-video-playback-and-demo-player)
+9. [Offline Neural Network Training and Inference](#9-offline-neural-network-training-and-inference)
+10. [Database Ownership and File Storage](#10-database-ownership-and-file-storage)
+11. [REST API Communication](#11-rest-api-communication)
+12. [Gradual Introduction of RabbitMQ](#12-gradual-introduction-of-rabbitmq)
+13. [Development and Testing Environments](#13-development-and-testing-environments)
+14. [Error Handling and Observability](#14-error-handling-and-observability)
+15. [Delivery Phases](#15-delivery-phases)
+16. [Open Decisions](#16-open-decisions)
+
+---
+
+## 1. Goals and Constraints
+
+**Goal:** given a natural-language query (e.g. *"the slide that says 'Quarterly Results'"* or *"the moment the speaker draws a diagram on the whiteboard"*), return the specific video **moments** (video ID + start/end timestamps + a playable URL) that match, using **visual, speech and on-screen text (OCR)** signals, optionally with an agentic RAG answer that cites those moments.
+
+**Constraints:**
+
+- Start with **two services**. Add more only when a concrete need appears.
+- Simple and maintainable before clever. No speculative abstractions.
+- A **measurable retrieval baseline** exists before any custom model is trained. No invented numbers.
+- No secrets, private datasets, large videos or model weights in git.
+- Runs on a single developer machine with Docker. No paid cloud resources.
+- Background jobs must survive restarts of either service **without** a message broker in the early phases.
+
+**Non-goals (for now):** user accounts and auth beyond a basic placeholder, multi-tenant isolation, horizontal scaling, live streaming, adaptive bitrate (HLS/DASH), transcoding, and a production UI. A **minimal demo player** is in scope (Section 8).
+
+---
+
+## 2. System Architecture and Service Boundaries
+
+### 2.1 Services
+
+| Service | Stack | Responsibility | Does NOT do |
+|---------|-------|----------------|-------------|
+| **backend** | Java 21, Spring Boot, Maven Wrapper | Public REST API. Video catalog (metadata, lifecycle). Uploads, file storage and **video playback (HTTP Range)**. **Durable ingestion jobs** and the background dispatcher that submits them to the AI service. Forwards search requests and shapes responses (adds playback URLs). Serves the static demo player. | Feature extraction, OCR, embeddings, ML, LLM calls |
+| **ai-service** | Python 3.11, FastAPI, PyTorch, LangGraph | Durable intake of indexing jobs, video analysis (frames, speech, **OCR**), embeddings, vector/text retrieval, agentic RAG, moment-retrieval model inference. | Public API, video catalog, uploads, playback |
+
+**Rule of thumb for the boundary:** anything that needs PyTorch, a model, or an LLM lives in `ai-service`. Anything about the *business state* of a video (does it exist, what is its status, how is it played) lives in `backend`.
+
+Offline training code lives in `ai-service/training/` as a separate **package**, not a separate service. It is run as a CLI, never as a server.
+
+### 2.2 System Context
+
+```mermaid
+flowchart LR
+    client["Client<br/>curl / demo player"]
+
+    subgraph monorepo["Visual Memory - Docker Compose"]
+        backend["backend<br/>Java 21 · Spring Boot<br/>public REST API<br/>job dispatcher · playback"]
+        ai["ai-service<br/>Python 3.11 · FastAPI<br/>job worker · PyTorch · LangGraph"]
+        db[("PostgreSQL + pgvector<br/>schema: core<br/>schema: retrieval")]
+        files[/"Video file storage<br/>local volume"/]
+    end
+
+    llm["LLM provider<br/>external, TBD"]
+
+    client -->|"REST /api/v1"| backend
+    client -->|"GET video content<br/>HTTP Range"| backend
+    backend -->|"internal REST /v1"| ai
+    backend -->|"read/write: core"| db
+    ai -->|"read/write: retrieval"| db
+    backend -->|"write + stream"| files
+    ai -->|"read-only"| files
+    ai -.->|"agentic mode only"| llm
+```
+
+### 2.3 Why two services and not more
+
+- Java and Python have different strengths: Spring Boot for a robust, typed API and business logic; Python for the ML ecosystem.
+- Splitting further (separate "embedding", "OCR", "search", "agent" or "streaming" services) would add network hops, deployments and failure modes without a real benefit at this scale.
+- Inside `ai-service`, modules are kept separate so a later split is possible **if** needed (e.g. GPU workers scaled independently).
+
+---
+
+## 3. Java Backend — Layered Architecture
+
+### 3.1 Layers
+
+Package-by-feature at the top level, layered inside each feature. Dependencies point **inward** only.
+
+```mermaid
+flowchart TB
+    api["api<br/>REST controllers, request/response DTOs,<br/>validation, exception → Problem Details"]
+    app["application<br/>use cases / services, scheduled dispatcher,<br/>transactions, orchestration"]
+    domain["domain<br/>entities, value objects, enums,<br/>ports - interfaces"]
+    infra["infrastructure<br/>JPA repositories, AI service HTTP client,<br/>file storage adapter, config"]
+
+    api --> app
+    app --> domain
+    infra -->|"implements ports"| domain
+```
+
+| Layer | Contains | Depends on |
+|-------|----------|-----------|
+| `api` | `@RestController`s, DTOs (Java `record`s), Bean Validation, `@RestControllerAdvice` | `application` |
+| `application` | Use-case services (`UploadVideoService`, `SearchService`), the `IngestionDispatcher` and `IngestionStatusPoller` (scheduled), transaction boundaries | `domain` |
+| `domain` | `Video`, `IngestionJob`, `JobStatus`, retry policy, ports such as `VideoRepository`, `IngestionJobRepository`, `VideoFileStorage`, `AiIndexingClient` | nothing framework-specific |
+| `infrastructure` | Spring Data JPA adapters, `RestClient`-based AI client, local file storage adapter, Flyway migrations | `domain` |
+
+**Dependency injection:** constructor injection only (no field `@Autowired`). Ports are interfaces in `domain`, so `application` can be unit-tested with fakes and infrastructure can be swapped (e.g. local disk → S3-compatible storage).
+
+**Time is injected** (`java.time.Clock`) so retry/backoff logic is testable without sleeping.
+
+**Pragmatism note:** a port is introduced only where there is a real seam (external system, storage, another service). Simple CRUD reads do not need extra interfaces.
+
+### 3.2 Build tool
+
+**Maven, via the Maven Wrapper** (`./mvnw`). The wrapper script and `.mvn/wrapper/maven-wrapper.properties` are committed, so everyone builds with the same Maven version without installing it. Dependency versions are managed by the Spring Boot parent BOM; plugin versions are pinned explicitly.
+
+### 3.3 Proposed package layout
+
+```
+backend/
+├── mvnw, mvnw.cmd, .mvn/wrapper/
+├── pom.xml
+└── src/main/
+    ├── resources/static/       demo player (index.html, player.js)
+    └── java/dev/visualmemory/
+        ├── VisualMemoryApplication.java
+        ├── video/
+        │   ├── api/            VideoController, VideoContentController, VideoResponse
+        │   ├── application/    VideoService, UploadVideoService, VideoContentService
+        │   ├── domain/         Video, VideoStatus, VideoRepository, VideoFileStorage
+        │   └── infrastructure/ JpaVideoRepository, LocalVideoFileStorage
+        ├── ingestion/
+        │   ├── application/    IngestionDispatcher, IngestionStatusPoller
+        │   ├── domain/         IngestionJob, JobStatus, RetryPolicy,
+        │   │                   IngestionJobRepository, AiIndexingClient (ports)
+        │   └── infrastructure/ JpaIngestionJobRepository, HttpAiIndexingClient
+        ├── search/
+        │   ├── api/            SearchController, SearchRequest, SearchResponse, MomentDto
+        │   ├── application/    SearchService (adds playback URLs)
+        │   ├── domain/         Moment, AiSearchClient (port)
+        │   └── infrastructure/ HttpAiSearchClient
+        └── shared/
+            ├── error/          GlobalExceptionHandler, domain exceptions
+            └── config/         properties, scheduling, HTTP client, correlation ID filter
+```
+
+(The base package name is a placeholder — see Open Decisions.)
+
+---
+
+## 4. Python AI Service — Architecture
+
+### 4.1 Modules
+
+```mermaid
+flowchart TB
+    subgraph api_layer["api - FastAPI routers"]
+        r_index["/v1/index-jobs"]
+        r_search["/v1/search"]
+        r_health["/health"]
+    end
+
+    subgraph jobs_layer["jobs"]
+        intake["job intake<br/>persist, then 202"]
+        worker["job worker<br/>claim, run, record result"]
+    end
+
+    subgraph core_logic["application logic"]
+        indexing["indexing<br/>pipeline steps"]
+        retrieval["retrieval<br/>vector + full-text + fusion"]
+        agent["agent<br/>LangGraph graph"]
+    end
+
+    subgraph ml["ml"]
+        encoders["encoders<br/>image/text embedding"]
+        asr["asr<br/>speech-to-text"]
+        ocr["ocr<br/>on-screen text"]
+        moment["moment_model<br/>custom NN inference - later"]
+    end
+
+    repos["repositories<br/>SQL over 'retrieval' schema"]
+    corecfg["core<br/>settings, logging, errors"]
+
+    r_index --> intake
+    intake --> repos
+    worker --> repos
+    worker --> indexing
+    r_search --> retrieval
+    r_search --> agent
+    agent --> retrieval
+    indexing --> encoders
+    indexing --> asr
+    indexing --> ocr
+    indexing --> repos
+    retrieval --> encoders
+    retrieval --> repos
+    retrieval -.-> moment
+```
+
+### 4.2 Proposed layout
+
+```
+ai-service/
+├── app/
+│   ├── main.py              FastAPI app factory, lifespan (load models, start worker)
+│   ├── api/                 routers + Pydantic request/response schemas
+│   ├── core/                settings (pydantic-settings), logging, error types
+│   ├── jobs/                intake service, worker loop, startup recovery
+│   ├── indexing/            pipeline orchestration + one module per step
+│   ├── retrieval/           query encoding, vector search, full-text search, fusion
+│   ├── agent/               LangGraph state, nodes, tools, graph builder
+│   ├── ml/                  encoder / ASR / OCR / moment-model wrappers behind Protocols
+│   └── repositories/        DB access for the 'retrieval' schema
+├── training/                offline training & evaluation package (CLI only)
+├── tests/
+└── pyproject.toml + lockfile
+```
+
+### 4.3 Design principles
+
+- **Protocols for model wrappers** (`typing.Protocol`): `ImageEncoder`, `TextEncoder`, `SpeechRecognizer`, `TextDetector` (OCR). Tests use tiny fakes; real models are loaded once at startup.
+- **Dependency injection** via FastAPI `Depends` and explicit constructor arguments — no global singletons other than the app-scoped model registry created in `lifespan`.
+- **The worker loop runs inside the ai-service process** (started in `lifespan`), executing heavy model work in a thread pool so the API stays responsive. Exactly one worker in the MVP (Section 5.5); leases allow more later (Section 5.6).
+- **Full type hints**, checked with a type checker in CI (tool TBD).
+- **Serving code never imports training code.** Training may import shared feature-extraction code from `app/ml`, so features at training and inference time are computed identically.
+
+---
+
+## 5. Reliable Job Submission and Processing
+
+**Problem:** an upload must lead to an indexed video even if either service crashes or restarts at any moment, a network call fails, or a request is sent twice — and without a message broker yet.
+
+**Approach:** both sides keep job state in **their own database tables**; every hand-off is **persist first, then act**; and **idempotency** makes every retry safe, so a retry can never create a duplicate effect.
+
+Reliability is delivered in two levels:
+
+- **MVP (Phase 2):** persisted jobs, a recoverable dispatcher with retries, idempotent intake and idempotent results, a **single** ai-service worker with startup recovery. Sections 5.1–5.5.
+- **Incremental improvements (later, when a real need appears):** multi-worker leases, heartbeats and fencing. Section 5.6.
+
+### MVP guarantees
+
+| Guarantee | How |
+|-----------|-----|
+| No lost jobs on the backend side | The ingestion job is committed (`PENDING`) in the same transaction as the video row, **before** any call to ai-service. |
+| Failed submissions are retried | A scheduled **dispatcher** claims due `PENDING` jobs, submits them, and on failure schedules the next attempt with exponential backoff. |
+| Retries never duplicate effects | `jobId` (UUID created by backend) is the **idempotency key** end to end: primary key of `core.ingestion_jobs` and of `retrieval.index_jobs`; intake uses `ON CONFLICT DO NOTHING`; state updates are conditional on the expected current state; the result step **replaces** the video's segments in one transaction. |
+| No lost jobs on the ai-service side | ai-service **commits** the job row before returning `202 Accepted`. If the commit fails, it returns an error and backend retries. |
+| Recovery after restarts | Backend: a `PENDING` job whose claim timed out becomes due again; `SUBMITTED`/`PROCESSING` jobs are polled again. ai-service: on startup, jobs left `RUNNING` by the previous process are reset to `QUEUED`. |
+| No duplicate processing | Exactly **one** worker loop runs (one ai-service process); claims are persisted atomically. If a crash causes a job to be processed again, idempotent output makes the rerun harmless. |
+
+### 5.1 Core rule: short transactions, persisted claims
+
+- `FOR UPDATE SKIP LOCKED` protects claiming **only while the claiming transaction is open**: it locks the selected rows and makes concurrent claimers skip them. On commit, the locks are released.
+- Therefore the claim must be **persisted in the row** (a state or timestamp change) **in the same transaction, before commit**. Otherwise, the moment the lock is released, another claimer could pick the same job.
+- **Never hold a database transaction open during an HTTP request** (or a long pipeline run). It would keep locks and a pooled connection busy for seconds or minutes, block other work, and still could not make the remote call atomic.
+
+Every background operation follows the same three-step pattern:
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant W as Dispatcher / worker
+    participant DB as PostgreSQL
+    participant X as External work<br/>(HTTP call or pipeline)
+
+    W->>DB: TX1 BEGIN · SELECT … FOR UPDATE SKIP LOCKED
+    W->>DB: UPDATE row = persisted claim
+    W->>DB: COMMIT (locks released, claim survives)
+    Note over W,X: no transaction open
+    W->>X: do the slow work
+    X-->>W: outcome
+    W->>DB: TX2 BEGIN · conditional UPDATE with outcome · COMMIT
+```
+
+*Spring note:* the claim and the outcome are two separate `@Transactional` methods on a dedicated bean; the dispatcher cycle that calls them, including the HTTP call, is **not** transactional.
+
+### 5.2 Backend job lifecycle
+
+```mermaid
+stateDiagram-v2
+    [*] --> PENDING: upload committed
+    PENDING --> PENDING: claimed - next_attempt_at pushed forward
+    PENDING --> SUBMITTED: ai-service returned 202
+    PENDING --> PENDING: retryable failure,<br/>attempts < max,<br/>next_attempt_at = now + backoff
+    PENDING --> FAILED: non-retryable failure<br/>OR attempts == max
+    SUBMITTED --> PROCESSING: poll - status RUNNING
+    SUBMITTED --> PENDING: poll - 404 job unknown,<br/>resubmit
+    PROCESSING --> SUCCEEDED: poll - SUCCEEDED
+    PROCESSING --> FAILED: poll - FAILED
+    PROCESSING --> PENDING: poll - 404 job unknown,<br/>resubmit
+    SUCCEEDED --> [*]
+    FAILED --> [*]
+```
+
+- **Retryable** submission errors: connection errors, timeouts, `5xx`, `503`. **Non-retryable**: `4xx` validation errors (`400`, `409` payload mismatch) → `FAILED` immediately with the error recorded.
+- **Backoff:** exponential with jitter and a cap (values configurable; defaults decided at implementation).
+- A temporarily unreachable ai-service during **polling** does not change job state; the poller tries again next cycle.
+- The video's status mirrors its latest job (`PROCESSING` → `INDEXED` / `FAILED`).
+
+### 5.3 Dispatcher
+
+**TX1 — claim and persist the claim (milliseconds):**
+
+```sql
+WITH due AS (
+    SELECT id FROM core.ingestion_jobs
+    WHERE status = 'PENDING' AND next_attempt_at <= now()
+    ORDER BY next_attempt_at
+    LIMIT :batch
+    FOR UPDATE SKIP LOCKED
+)
+UPDATE core.ingestion_jobs j
+SET submit_attempts = j.submit_attempts + 1,
+    next_attempt_at = now() + :claim_timeout,   -- the persisted claim
+    updated_at      = now()
+FROM due
+WHERE j.id = due.id
+RETURNING j.id, j.video_id, j.submit_attempts;
+-- COMMIT
+```
+
+Pushing `next_attempt_at` forward **is** the claim: after commit the row lock is gone, but the job is not due again until `claim_timeout` passes. `claim_timeout` must be longer than the HTTP timeout. If the backend crashes during the HTTP call, the job simply becomes due again later — no separate recovery code is needed.
+
+**No transaction — HTTP call:** `POST /v1/index-jobs {jobId, videoId, storageKey}` with explicit connect/read timeouts.
+
+**TX2 — record the outcome (conditional):**
+
+| Outcome | Update |
+|---------|--------|
+| `202 Accepted` | `status = 'SUBMITTED', submitted_at = now() WHERE id = :id AND status = 'PENDING'` |
+| Retryable error, attempts < max | `next_attempt_at = now() + backoff(submit_attempts), last_error = … WHERE id = :id AND status = 'PENDING'` |
+| Non-retryable error, or attempts == max | `status = 'FAILED', last_error = … WHERE id = :id AND status = 'PENDING'` |
+
+If the backend crashes **after** ai-service accepted a job but **before** TX2, the job is still `PENDING` and is submitted again later; ai-service's idempotent intake returns the existing job instead of creating a second one.
+
+### 5.4 ai-service intake
+
+```sql
+INSERT INTO retrieval.index_jobs (id, video_id, storage_key, status, created_at)
+VALUES (:job_id, :video_id, :storage_key, 'QUEUED', now())
+ON CONFLICT (id) DO NOTHING;
+-- COMMIT, then respond
+```
+
+- `202` is returned **only after the commit**, with the job's current state.
+- Row already existed with the **same** payload → `202` with the existing state (idempotent retry, no new work).
+- Row existed with a **different** `video_id`/`storage_key` → `409 Conflict` (a bug, not a retry).
+
+### 5.5 ai-service worker (MVP: single worker)
+
+**Constraint:** exactly one worker loop in exactly one ai-service process (one Uvicorn worker). This is a documented, configured constraint — the startup recovery below is only correct under it.
+
+**TX1 — claim and persist the claim:**
+
+```sql
+UPDATE retrieval.index_jobs
+SET status = 'RUNNING', attempts = attempts + 1,
+    started_at = now(), current_step = 'probe'
+WHERE id = (
+    SELECT id FROM retrieval.index_jobs
+    WHERE status = 'QUEUED'
+    ORDER BY created_at
+    LIMIT 1
+    FOR UPDATE SKIP LOCKED
+)
+RETURNING *;
+-- COMMIT
+```
+
+**No transaction — run the pipeline.** Progress (`current_step`) is written in separate, tiny transactions.
+
+**TX2 — persist results and finish (one transaction):** delete the video's existing `segments`, insert the new ones, and set `status = 'SUCCEEDED' WHERE id = :id AND status = 'RUNNING'`. On a pipeline error: `status = 'FAILED'` with `current_step` and a sanitized `error_message`.
+
+**Startup recovery:** before the worker loop starts, in one transaction:
+
+- `RUNNING` jobs with `attempts < max` → `QUEUED` (the previous process died while running them).
+- `RUNNING` jobs with `attempts >= max` → `FAILED` (protects against a video that always crashes the worker).
+
+Safe because, with a single worker, any job still `RUNNING` at startup must be orphaned.
+
+**Idempotent output:** results replace all segments of the `video_id` atomically, so processing the same job twice yields the same rows, never duplicates.
+
+```mermaid
+stateDiagram-v2
+    [*] --> QUEUED: intake committed - 202
+    QUEUED --> RUNNING: TX1 claim
+    RUNNING --> SUCCEEDED: TX2 replace segments
+    RUNNING --> FAILED: pipeline error
+    RUNNING --> QUEUED: startup recovery,<br/>attempts < max
+    RUNNING --> FAILED: startup recovery,<br/>attempts >= max
+    SUCCEEDED --> [*]
+    FAILED --> [*]
+```
+
+### 5.6 Incremental improvements (not in the MVP)
+
+Added one at a time, with approval, only when the trigger is real:
+
+| Improvement | Add when | What changes |
+|-------------|----------|--------------|
+| **Leases + heartbeat** | More than one worker or ai-service process, or jobs must recover without restarting the service | Add `lease_owner`, `lease_expires_at`. The claim sets a time-limited lease; the worker extends it periodically; the claim query also picks `RUNNING` jobs whose lease expired. Replaces the startup-reset recovery. |
+| **Fencing** | Together with leases | Progress and result writes add `AND lease_owner = :worker_id`, so a stalled worker that lost its lease cannot overwrite the new owner's results. |
+| **Stuck-job detection (backend)** | Jobs observed staying `PROCESSING` too long | Alert / mark jobs whose processing time exceeds a threshold. |
+| **Message broker** | See Section 12 | Delivery via RabbitMQ; job tables, idempotency and state machines stay. |
+
+The backend dispatcher already supports several instances (persisted claims + `SKIP LOCKED`); nothing extra is needed there.
+
+Reference shape of the leased claim, for when it is introduced:
+
+```sql
+UPDATE retrieval.index_jobs
+SET status = 'RUNNING', lease_owner = :worker_id,
+    lease_expires_at = now() + :lease, attempts = attempts + 1
+WHERE id = (
+    SELECT id FROM retrieval.index_jobs
+    WHERE status = 'QUEUED'
+       OR (status = 'RUNNING' AND lease_expires_at < now())
+    ORDER BY created_at
+    LIMIT 1
+    FOR UPDATE SKIP LOCKED
+)
+RETURNING *;
+```
+
+---
+
+## 6. Video Ingestion and Indexing Pipeline
+
+### 6.1 End-to-end flow (Phase 1–2: REST + polling, DB-backed jobs)
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor C as Client
+    participant B as backend API
+    participant D as backend dispatcher/poller
+    participant FS as File storage
+    participant A as ai-service
+    participant DB as PostgreSQL
+
+    C->>B: POST /api/v1/videos (multipart)
+    B->>B: validate type, size, duration limits
+    B->>FS: store file → storage key
+    B->>DB: TX: insert core.videos (UPLOADED)<br/>+ core.ingestion_jobs (PENDING)
+    B-->>C: 202 Accepted {videoId, jobId}
+
+    D->>DB: TX1: claim due PENDING jobs (SKIP LOCKED)<br/>+ persist claim · COMMIT
+    D->>A: POST /v1/index-jobs {jobId, videoId, storageKey}
+    A->>DB: INSERT index_jobs ON CONFLICT DO NOTHING · COMMIT
+    A-->>D: 202 Accepted {status: QUEUED}
+    D->>DB: TX2: ingestion_jobs → SUBMITTED
+
+    Note over A: worker: TX1 claim · COMMIT<br/>no transaction open while processing
+    A->>FS: read video (read-only)
+    A->>A: probe → segment → keyframes →<br/>visual embed → OCR → ASR → text embed
+    A->>DB: TX2: replace retrieval.segments<br/>+ index_jobs → SUCCEEDED
+
+    loop poller, until terminal state
+        D->>A: GET /v1/index-jobs/{jobId}
+        A-->>D: {status, currentStep, error?}
+    end
+    D->>DB: ingestion_jobs → SUCCEEDED<br/>videos → INDEXED
+    C->>B: GET /api/v1/videos/{videoId}
+    B-->>C: {status: INDEXED, playbackUrl, ...}
+```
+
+### 6.2 Pipeline steps
+
+| # | Step | Output | Notes |
+|---|------|--------|-------|
+| 1 | **Probe** | duration, fps, resolution, audio presence | via `ffprobe`; reject corrupt files early |
+| 2 | **Segment** | list of `[start_ms, end_ms)` windows | start with **fixed windows** (a few seconds, with overlap). Shot-boundary detection is a later, measured improvement. |
+| 3 | **Keyframes** | N frames per segment, each with `frame_ms` | sampled uniformly within each segment; shared by steps 4 and 5 |
+| 4 | **Visual embedding** | one vector per segment | image encoder (CLIP-family model, TBD); frame vectors mean-pooled |
+| 5 | **OCR** | on-screen text per segment | text detection + recognition on the sampled keyframes (engine TBD). Results below a confidence threshold are dropped; identical lines repeated across frames of the same segment are de-duplicated. Each recognized line keeps its `frame_ms`, so the text is tied to the segment's time range. |
+| 6 | **ASR** | timestamped transcript | speech-to-text model (TBD); skipped if no audio |
+| 7 | **Text alignment + embedding** | per segment: transcript text + vector, OCR text + vector | transcript words are assigned to overlapping segments; OCR text is already per segment. Both use the same text-embedding model. |
+| 8 | **Persist** | rows in `retrieval.segments` | single transaction per video; re-indexing replaces rows for that `video_id` |
+
+Each step is a small class/function with a clear input/output, so it can be unit-tested and replaced independently. The job record stores the **current step**, so failures are diagnosable ("failed at OCR"). A step that fails fails the job; partial indexes are never written.
+
+**OCR cost note:** OCR on every keyframe can be the slowest step. It reuses the keyframes from step 3 (no extra decoding), and the sampling rate for OCR is configurable separately if needed — tuned by measurement.
+
+---
+
+## 7. Multimodal RAG and Search Pipeline
+
+Two modes share the same retrieval core. **Baseline mode comes first** and is the reference for every later improvement.
+
+### 7.1 Retrieval modalities
+
+| Modality | Source | Search method | Good for |
+|----------|--------|---------------|----------|
+| Visual | keyframes | vector (CLIP text → image space) | "a dog running on a beach" |
+| Speech — semantic | ASR transcript | vector (text embedding) | paraphrased spoken content |
+| Speech — lexical | ASR transcript | full-text (`tsvector`) | exact spoken words, names |
+| On-screen text — semantic | OCR | vector (text embedding) | paraphrased slide/caption content |
+| On-screen text — lexical | OCR | full-text (`tsvector`) | exact slide titles, signs, code, numbers |
+
+### 7.2 Baseline retrieval (no LLM)
+
+```mermaid
+flowchart LR
+    q["query text"] --> enc_v["text → visual space<br/>CLIP text encoder"]
+    q --> enc_t["text → text-embedding space"]
+    q --> fts["full-text query<br/>PostgreSQL tsquery"]
+
+    enc_v --> s1["vector: visual_embedding"]
+    enc_t --> s2["vector: transcript_embedding"]
+    enc_t --> s3["vector: ocr_embedding"]
+    fts --> s4["full-text: transcript_tsv"]
+    fts --> s5["full-text: ocr_tsv"]
+
+    s1 --> fuse["Reciprocal Rank Fusion"]
+    s2 --> fuse
+    s3 --> fuse
+    s4 --> fuse
+    s5 --> fuse
+    fuse --> merge["merge adjacent segments<br/>into moments"]
+    merge --> out["ranked moments<br/>videoId, startMs, endMs, score,<br/>matched modalities"]
+```
+
+- **Reciprocal Rank Fusion (RRF)** combines ranked lists from different signals without needing their scores to be on the same scale. Per-modality weights are configurable and tuned on the evaluation set, not guessed.
+- Adjacent high-scoring segments of the same video are merged into one moment.
+- Each moment reports which modalities matched (e.g. `["ocr", "speech"]`) — useful for debugging and for the demo player.
+- Deterministic, cheap, and fully measurable — this is the **baseline**.
+
+### 7.3 Agentic RAG mode (LangGraph)
+
+Used when the client requests an answer, or the query is complex (multiple constraints, comparisons, "first time X happens after Y").
+
+```mermaid
+stateDiagram-v2
+    [*] --> AnalyzeQuery
+    AnalyzeQuery --> PlanRetrieval: intent, filters, sub-queries
+    PlanRetrieval --> Retrieve: choose tools / modalities
+    Retrieve --> GradeResults
+    GradeResults --> RewriteQuery: insufficient AND attempts < max
+    RewriteQuery --> Retrieve
+    GradeResults --> GenerateAnswer: sufficient OR attempts == max
+    GenerateAnswer --> [*]: answer + cited moments
+```
+
+- **Tools** are thin wrappers over baseline retrieval: `search_visual`, `search_speech`, `search_onscreen_text`, `search_hybrid`, `get_video_metadata`. The agent never queries the DB directly.
+- **Bounded loop:** a hard maximum number of retrieval attempts and an overall timeout, so cost and latency are predictable.
+- **Grounding:** the answer must cite moment IDs returned by tools; uncited claims are rejected by a final check.
+- **LLM provider** is accessed behind a single interface; the provider is an open decision. If no LLM is configured, agentic mode returns `503` and baseline mode still works.
+
+### 7.4 Search request flow
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor C as Client
+    participant B as backend
+    participant A as ai-service
+    participant DB as PostgreSQL
+
+    C->>B: POST /api/v1/search {query, mode, topK, filters}
+    B->>B: validate, resolve filters against core.videos
+    B->>A: POST /v1/search {query, mode, topK, videoIds?}
+    A->>DB: vector + full-text queries (retrieval schema)
+    opt mode = agentic
+        A->>A: LangGraph loop (LLM + tools)
+    end
+    A-->>B: {moments[videoId, startMs, endMs, score, modalities], answer?}
+    B->>DB: enrich with titles, drop deleted videos (core schema)
+    B->>B: add playbackUrl per moment
+    B-->>C: 200 {moments[videoId, playbackUrl, startMs, endMs, ...], answer?}
+```
+
+---
+
+## 8. Video Playback and Demo Player
+
+### 8.1 Content endpoint with HTTP Range
+
+`GET /api/v1/videos/{videoId}/content` streams the stored file.
+
+- **Range requests** let a browser `<video>` element seek without downloading the whole file. *How it works:* the browser sends `Range: bytes=1000000-`; the server answers `206 Partial Content` with `Content-Range: bytes 1000000-2499999/2500000` and only those bytes.
+- Responses always include `Accept-Ranges: bytes`, `Content-Type` (from the stored metadata) and `Content-Length`.
+- No `Range` header → `200` with the full body. Unsatisfiable range → `416 Range Not Satisfiable` with `Content-Range: bytes */<size>`.
+- Single ranges are required; multi-range requests may be answered with the full content (allowed by HTTP).
+- Spring MVC has built-in Range handling for `Resource` responses; the implementation will verify this against current docs and cover it with tests rather than hand-roll byte slicing.
+- Any video that exists in `core.videos` (whatever its indexing status) can be played; unknown or deleted IDs return `404`. The storage key is looked up from the DB, never taken from the URL.
+- Files are streamed, never loaded into memory.
+
+### 8.2 Playback data in search results
+
+Each moment in `POST /api/v1/search` responses contains:
+
+```json
+{
+  "videoId": "6f1c…",
+  "title": "Lecture 3",
+  "playbackUrl": "/api/v1/videos/6f1c…/content",
+  "startMs": 125000,
+  "endMs": 133000,
+  "score": 0.0312,
+  "matchedModalities": ["ocr", "speech"]
+}
+```
+
+- `playbackUrl` is relative to the backend's base URL and is built by the backend (ai-service knows nothing about URLs).
+- Clients seek using `startMs`/`endMs`. (A client may also append a media-fragment `#t=125,133`; browsers support the start time reliably, the end time less so, so the demo player enforces the end itself.)
+
+### 8.3 Minimal demo player
+
+Purpose: demonstrate timestamp-based navigation end-to-end, not to be a product UI.
+
+- **Plain static HTML + JavaScript**, served by the backend from `src/main/resources/static/` — no frontend framework, no build step, no extra service, no CORS setup.
+- Features: query box → calls `/api/v1/search` → list of moments (title, `mm:ss–mm:ss`, matched modalities) → clicking a moment loads its `playbackUrl` into an HTML5 `<video>`, sets `currentTime = startMs / 1000`, plays, and pauses at `endMs`.
+- Optional: an upload form and video status list, if useful for demos.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor U as User
+    participant P as Demo player (browser)
+    participant B as backend
+
+    U->>P: type query
+    P->>B: POST /api/v1/search
+    B-->>P: moments[videoId, playbackUrl, startMs, endMs]
+    U->>P: click moment
+    P->>B: GET playbackUrl (Range: bytes=0-)
+    B-->>P: 206 Partial Content
+    P->>P: currentTime = startMs / 1000
+    P->>B: GET playbackUrl (Range: bytes=N-) while seeking
+    B-->>P: 206 Partial Content
+    P->>P: pause when currentTime ≥ endMs / 1000
+```
+
+---
+
+## 9. Offline Neural Network Training and Inference
+
+### 9.1 Principle: baseline first
+
+1. Build an **evaluation set** (public moment-retrieval benchmark data and/or a small hand-labelled set of our own videos with query → time span labels, including queries that target on-screen text).
+2. Measure the **baseline** (Section 7.2) on it, overall and per modality.
+3. Only then train a custom model, and adopt it **only if it beats the baseline** on the held-out set.
+
+All reported metrics come from real runs, stored with the run's config. **No benchmark numbers are written in docs before they are measured.**
+
+### 9.2 Metrics
+
+| Task | Metrics |
+|------|---------|
+| Segment retrieval | Recall@K, MRR, nDCG@K |
+| Moment localization | Recall@1 at IoU ≥ 0.5 and ≥ 0.7, mean IoU |
+| System | p50/p95 search latency, indexing time per video-minute (per step, incl. OCR) |
+
+*IoU (Intersection over Union)* measures how much a predicted time span overlaps the ground-truth span.
+
+### 9.3 Model role
+
+The custom network is a **moment-retrieval / re-ranking model**: given a query embedding and the precomputed per-segment features (visual, transcript, OCR), it predicts relevance per segment and refines start/end boundaries. Exact architecture is decided after the baseline exists.
+
+### 9.4 Training → inference flow
+
+```mermaid
+flowchart LR
+    subgraph offline["Offline - training/ CLI, local machine"]
+        ds[("datasets<br/>data/ - not in git")] --> feat["feature extraction<br/>same code as app/ml"]
+        feat --> cache[("feature cache<br/>data/features/")]
+        cache --> train["train"]
+        train --> eval["evaluate vs baseline<br/>on held-out split"]
+        eval --> art[("model artifact<br/>models/name/version/<br/>weights + manifest.json")]
+    end
+
+    subgraph online["Online - ai-service"]
+        load["load at startup<br/>if enabled in settings"] --> rerank["re-rank / refine stage<br/>after baseline retrieval"]
+    end
+
+    art -->|"promote manually<br/>after comparing metrics"| load
+```
+
+- **Manifest** (`manifest.json`) stores model version, training config, dataset version, metrics, and a weights checksum. The service refuses to load weights whose checksum does not match.
+- Weights live under `models/` (git-ignored). Sharing them later uses external storage, not git.
+- Inference is **optional and feature-flagged**; if the model is disabled or fails to load, search falls back to baseline.
+- Reproducibility: fixed random seeds, pinned dependencies, config files committed, data split files committed (IDs only, not data).
+- Experiment tracking tool (e.g. MLflow) is deferred until runs become hard to compare manually.
+
+---
+
+## 10. Database Ownership and File Storage
+
+### 10.1 One PostgreSQL instance, two schemas, strict ownership
+
+| Schema | Owner (only writer) | Tables (initial) | Migrations |
+|--------|---------------------|------------------|-----------|
+| `core` | backend | `videos`, `ingestion_jobs` | Flyway (in backend) |
+| `retrieval` | ai-service | `index_jobs`, `segments` | Alembic (in ai-service) |
+
+- Each service connects with its **own DB user** that has write access only to its schema.
+- **No cross-schema joins or foreign keys.** Services refer to each other's data only by `video_id` / `job_id` (UUIDs), and talk through REST.
+- One instance keeps local development simple; separate schemas + users keep the boundary enforceable and allow splitting into two databases later.
+
+```mermaid
+erDiagram
+    VIDEOS ||--o{ INGESTION_JOBS : has
+    VIDEOS {
+        uuid id PK
+        text title
+        text storage_key
+        text content_type
+        bigint size_bytes
+        bigint duration_ms
+        text status "UPLOADED, PROCESSING, INDEXED, FAILED"
+        timestamptz created_at
+    }
+    INGESTION_JOBS {
+        uuid id PK "jobId - idempotency key"
+        uuid video_id FK
+        text status "PENDING, SUBMITTED, PROCESSING, SUCCEEDED, FAILED"
+        int submit_attempts
+        timestamptz next_attempt_at
+        text last_error
+        timestamptz submitted_at
+        timestamptz updated_at
+    }
+    INDEX_JOBS ||--o{ SEGMENTS : produces
+    INDEX_JOBS {
+        uuid id PK "same jobId from backend"
+        uuid video_id "logical ref, no FK"
+        text storage_key
+        text status "QUEUED, RUNNING, SUCCEEDED, FAILED"
+        text current_step
+        int attempts
+        timestamptz started_at
+        text error_message
+        timestamptz created_at
+    }
+    SEGMENTS {
+        bigint id PK
+        uuid video_id "logical ref, no FK"
+        int start_ms
+        int end_ms
+        vector visual_embedding
+        text transcript
+        tsvector transcript_tsv
+        vector transcript_embedding
+        text ocr_text
+        tsvector ocr_tsv
+        vector ocr_embedding
+        jsonb ocr_lines "frame_ms, text, confidence"
+        text model_version
+    }
+```
+
+(`VIDEOS`/`INGESTION_JOBS` are in `core`; `INDEX_JOBS`/`SEGMENTS` are in `retrieval`.)
+
+**Indexes that the job logic depends on:**
+
+- `core.ingestion_jobs (status, next_attempt_at)` — dispatcher scan.
+- `retrieval.index_jobs (status, created_at)` — worker claim.
+- `retrieval.segments (video_id)` — replace-on-reindex and filtering.
+- GIN indexes on `transcript_tsv` and `ocr_tsv` — full-text search.
+
+**Notes:**
+
+- `ocr_lines` keeps per-frame OCR detail (with `frame_ms`) for debugging and possible finer-grained highlighting later; search uses the aggregated `ocr_text` / `ocr_tsv` / `ocr_embedding`.
+- `transcript_embedding` and `ocr_embedding` may be `NULL` (no speech / no on-screen text); such segments are simply absent from that modality's ranked list.
+- Vector dimensions depend on the chosen encoders and are fixed per `model_version`. Changing encoders means re-indexing.
+- Vector indexes (HNSW/IVFFlat in pgvector) are added once data volume makes exact search slow — measured, not assumed.
+- Full-text configuration (language) is an open decision; `simple` is a safe default for mixed-language OCR text.
+
+### 10.2 File storage
+
+- **Phase 1:** local directory mounted as a Docker volume (`data/videos/`, git-ignored). Backend writes and streams; ai-service mounts it **read-only**.
+- Files are addressed by an opaque **storage key** (e.g. `videos/<uuid>.mp4`), never by user-supplied paths (prevents path traversal).
+- Backend accesses storage through the `VideoFileStorage` port (write, open-for-read, size, delete), so moving to S3-compatible storage (e.g. MinIO locally) later changes only one adapter — playback would then use pre-signed URLs or keep proxying through the backend.
+- Upload limits (max size, allowed container/codec types) are enforced by backend before writing.
+
+---
+
+## 11. REST API Communication
+
+### 11.1 Public API (backend)
+
+| Method | Path | Purpose | Success |
+|--------|------|---------|---------|
+| `POST` | `/api/v1/videos` | Upload a video; video + job committed, dispatch happens in background | `202` `{videoId, jobId, status}` |
+| `GET` | `/api/v1/videos` | List videos (paginated) | `200` |
+| `GET` | `/api/v1/videos/{id}` | Video details, status, `playbackUrl`, latest job status | `200` |
+| `GET` | `/api/v1/videos/{id}/content` | Stream video; supports `Range` | `200` / `206` (`416` on bad range) |
+| `DELETE` | `/api/v1/videos/{id}` | Delete video (and request index removal) | `204` (`409` while processing) |
+| `POST` | `/api/v1/search` | Search moments (`mode`: `baseline` \| `agentic`) | `200` `{moments[], answer?}` |
+| `GET` | `/` | Static demo player | `200` |
+
+### 11.2 Internal API (ai-service) — not exposed outside the Docker network
+
+| Method | Path | Purpose | Success |
+|--------|------|---------|---------|
+| `POST` | `/v1/index-jobs` | Persist job, then accept. Idempotent by `jobId`. | `202` `{jobId, status}`; `409` on same `jobId` with different payload |
+| `GET` | `/v1/index-jobs/{jobId}` | Job status, current step, error | `200`; `404` if unknown (backend resubmits) |
+| `DELETE` | `/v1/videos/{videoId}/segments` | Remove a video's index (idempotent) | `204` |
+| `POST` | `/v1/search` | Run baseline or agentic search | `200` `{moments[videoId, startMs, endMs, score, matchedModalities], answer?}` |
+| `GET` | `/health` | Liveness/readiness (DB reachable, models loaded, worker alive) | `200` / `503` |
+
+### 11.3 Conventions
+
+- **Contracts:** OpenAPI generated by both frameworks (springdoc for Spring, built-in for FastAPI). The ai-service OpenAPI is the contract the backend client is written against; contract tests protect it.
+- **Versioning:** URL prefix (`/api/v1`, `/v1`). Breaking changes require a new version.
+- **Field naming:** `camelCase` in JSON on both services; times as integer milliseconds (`startMs`, `endMs`); IDs as UUID strings.
+- **Errors:** both services return **RFC 9457 Problem Details** (`application/problem+json`) with a stable `code` field.
+- **Idempotency:** job submission uses the `jobId` in the body as the key (no separate header needed, since the ID is part of the resource).
+- **Correlation:** `X-Request-ID` is generated by backend if absent and forwarded to ai-service; the dispatcher uses the `jobId` as correlation ID for background calls. Both services log it.
+- **Timeouts:** backend → ai-service calls have explicit connect/read timeouts (search has a tighter budget than job submission). Automatic retries only for idempotent requests, with backoff.
+- **Security (minimal, for now):** ai-service is reachable only on the internal Docker network; a shared internal token header is added when anything runs outside localhost.
+
+---
+
+## 12. Gradual Introduction of RabbitMQ
+
+**Until the triggers below occur: no broker.** Reliability comes from the DB-backed job tables, the dispatcher and idempotency (Section 5). In effect, `core.ingestion_jobs` already works like a **transactional outbox**: the "message" (job) is written in the same transaction as the business change (video), and a background process delivers it.
+
+**Introduce RabbitMQ only when at least one of these becomes a real, observed problem:**
+
+- Polling ai-service for job status creates noticeable load or latency.
+- We need several independent worker types or GPU workers scaled separately, beyond what DB claiming handles comfortably.
+- We need fan-out: several consumers reacting to the same event (e.g. thumbnails, notifications).
+- Throughput needs backpressure and routing features that DB polling does not provide well.
+
+**Later design (when triggered, with approval):**
+
+```mermaid
+flowchart LR
+    T[("core.ingestion_jobs<br/>outbox")] --> D["backend dispatcher"]
+    D -->|"publish<br/>video.index.requested"| X{{"exchange:<br/>visual-memory"}}
+    X --> Q1[["queue:<br/>ai.index-requests"]]
+    Q1 --> W["ai-service<br/>indexing worker"]
+    W -->|"publish<br/>video.index.completed / failed"| X
+    X --> Q2[["queue:<br/>backend.index-results"]]
+    Q2 --> B["backend result consumer"]
+    Q1 -.->|"after max retries"| DLQ[["dead-letter queue"]]
+```
+
+- The dispatcher's **delivery mechanism** changes (publish instead of HTTP POST); the job table, `jobId` idempotency and state machine stay the same — the migration is small by design.
+- Polling is replaced by result events; search stays synchronous REST.
+- Consumers remain idempotent (keyed by `jobId`), since a message may be delivered more than once.
+
+---
+
+## 13. Development and Testing Environments
+
+### 13.1 Local development
+
+- `infra/docker-compose.yml` runs **PostgreSQL + pgvector** (and later RabbitMQ). Services can run either in Compose or directly from the IDE against the Compose database.
+- Configuration via environment variables only; `.env.example` is committed, `.env` is not.
+- Spring profiles: `dev`, `test`. Python: `pydantic-settings` with an `APP_ENV` variable.
+- Job timing (dispatch interval, claim timeout, backoff, max attempts) is configurable, with short values in tests.
+- Model files and datasets are downloaded by explicit scripts into git-ignored folders; nothing large is committed.
+
+### 13.2 Dependency pinning and isolation
+
+| Service | Decision / proposal |
+|---------|---------------------|
+| backend | **Maven Wrapper** (`./mvnw`) committed; Java 21 enforced (e.g. Maven Enforcer); dependency versions from the Spring Boot parent BOM; plugin versions pinned |
+| ai-service | Python 3.11 in a project-local virtual environment; dependencies in `pyproject.toml` with a committed **lockfile** (tool — open decision) |
+| containers | Base images pinned to explicit version tags |
+
+### 13.3 Testing strategy
+
+| Level | backend | ai-service |
+|-------|---------|-----------|
+| Unit | JUnit 5 + Mockito; domain and application layers with fakes. `RetryPolicy` backoff and state transitions with a fixed `Clock`. | pytest; pipeline steps (incl. OCR de-duplication and segment alignment), RRF fusion, agent nodes with fake encoders/OCR/LLM |
+| Integration | Testcontainers PostgreSQL; JPA, Flyway migrations, controllers (MockMvc). **Range requests:** `206` + correct `Content-Range`, full `200`, `416`, `404`. | Testcontainers PostgreSQL + pgvector; repositories, Alembic migrations, API via FastAPI `TestClient` |
+| Reliability (MVP) | Dispatcher against a stubbed ai-service (WireMock): retry on `5xx`/timeout, no retry on `400`, `FAILED` after max attempts, resubmit on `404` during polling. **Claim persisted:** after TX1 commits, a second dispatcher cycle does not pick the claimed job; a job whose claim timed out (simulated crash during the HTTP call) becomes due again. **No open transaction during HTTP** (verified by a slow stub while another transaction updates the same row). **Idempotent outcome:** TX2 updates are no-ops when the job is no longer `PENDING`. | Intake: row committed before `202`; duplicate `jobId` returns the existing job without new work; `409` on payload mismatch. Worker: claim committed before processing; startup recovery resets orphaned `RUNNING` jobs and fails those over max attempts; **processing the same job twice yields identical segments** (no duplicates). |
+| Contract | client tests against a stubbed ai-service built from its OpenAPI | schema tests ensuring responses match the published OpenAPI |
+| End-to-end | smoke test via Compose: upload a tiny fixture video → wait for `INDEXED` → search by a **spoken phrase** and by **on-screen text** → result has correct `videoId`, `playbackUrl`, `startMs`/`endMs` → `GET playbackUrl` with `Range` returns `206`. Includes restarting ai-service mid-job and verifying the job still completes. | |
+| Demo player | manual checklist (search, click moment, seeks to start, pauses at end); optional browser test later | |
+| ML evaluation | — | separate `training/` evaluation command; not part of the fast unit-test suite |
+
+- Test fixtures are **tiny generated videos** (a few seconds, created with ffmpeg), including one with **burned-in text** (ffmpeg `drawtext`) for OCR and one with generated speech or a tone-only track — no private data.
+- Tests never touch the dev database; each run gets a fresh Testcontainers database.
+- Slow tests that load real models are marked and run separately from the fast suite.
+
+---
+
+## 14. Error Handling and Observability
+
+### 14.1 Error handling
+
+- **Validation errors** → `400` Problem Details with field details. **Not found** → `404`. **Conflicts** (e.g. deleting a video mid-indexing, `jobId` reused with a different payload) → `409`. **Unsatisfiable range** → `416`. **AI service unavailable** during search → backend returns `503` with a clear message; it never leaks stack traces.
+- **Domain exceptions** are typed (`VideoNotFoundException`, `IndexingFailedError`, …) and mapped to HTTP in one place per service.
+- **Background failures are recorded, never swallowed:** submission errors in `ingestion_jobs.last_error` with the attempt count; pipeline failures in `index_jobs` with `current_step` and a sanitized `error_message`.
+- **External calls** (ai-service from backend, LLM from ai-service) have timeouts; the agent degrades to baseline results if the LLM fails, and says so in the response.
+- **Playback** errors mid-stream (client disconnects) are logged at debug level, not as errors.
+
+### 14.2 Observability
+
+| Concern | Phase 1 | Later (when needed) |
+|---------|---------|--------------------|
+| Logs | Structured JSON logs; `X-Request-ID`, `jobId`, `videoId` in every relevant line | Central log aggregation |
+| Health | Spring Actuator `/actuator/health`; ai-service `/health` (DB, models loaded, worker loop alive) | Readiness gates in Compose |
+| Metrics | Request latency; search latency; **job metrics**: pending job count and age of oldest `PENDING`, submission attempts/failures, jobs recovered at startup, duration per pipeline step (incl. OCR) | Prometheus + Grafana dashboards |
+| Tracing | Correlation ID propagation | OpenTelemetry distributed tracing |
+| Agent | Log each LangGraph node, tool call, attempt count and token usage | LLM tracing tool if needed |
+
+---
+
+## 15. Delivery Phases
+
+Each phase is a set of small steps, each approved before implementation.
+
+| Phase | Scope | Exit criterion |
+|-------|-------|----------------|
+| 0 | Architecture approval; repo tooling; Compose with PostgreSQL + pgvector | `docker compose up` gives a working DB |
+| 1 | backend skeleton (Maven Wrapper): upload, video catalog, file storage, `core` schema; ingestion job committed as `PENDING` with the video; **content endpoint with Range** | Upload, list, and seek-play a video in a browser; tests green incl. Range tests |
+| 2 | ai-service skeleton: health, `retrieval` schema, **idempotent durable intake + single worker with startup recovery**, indexing pipeline with fake encoders/OCR/ASR. backend **dispatcher (persisted claims) + poller** with retry/backoff. | Job lifecycle works end-to-end with fakes; MVP reliability tests (idempotent retries, restarts, persisted claims) green |
+| 3 | Real encoders, **OCR** and ASR; baseline hybrid search across all five modalities; search results include `playbackUrl`, `startMs`, `endMs`; **minimal demo player** | Search by spoken phrase and by on-screen text returns playable moments |
+| 4 | Evaluation set + baseline metrics measured and recorded (overall and per modality) | Baseline report committed |
+| 5 | Agentic RAG with LangGraph | Grounded answers with cited, playable moments |
+| 6 | Custom moment-retrieval model: train, evaluate, compare | Adopted only if it beats baseline |
+| 7 | RabbitMQ — only if Section 12 triggers occurred | Same guarantees, delivered via broker |
+| As needed | Reliability increments from Section 5.6 (leases, heartbeat, fencing) — only when moving beyond a single worker | Concurrency tests: two workers never process the same job; stale worker's writes rejected |
+
+---
+
+## 16. Open Decisions
+
+Decided: **Java build tool — Maven with Maven Wrapper.**
+
+Still open (each needs approval before or during the relevant phase):
+
+1. **Python dependency/lock tool:** e.g. uv vs pip-tools vs Poetry.
+2. **Base Java package name** (placeholder: `dev.visualmemory`).
+3. **Visual and text encoder models** (CLIP-family variant; text embedding model) — chosen by baseline evaluation.
+4. **OCR engine** and its language support; CPU vs GPU.
+5. **ASR model** and whether it runs on CPU or GPU locally.
+6. **LLM provider** for agentic mode (hosted API vs local model).
+7. **Evaluation data:** which public benchmark(s) — license must permit use — and/or a self-labelled set.
+8. **Segment length, overlap, and keyframe / OCR sampling rate.**
+9. **Job timing defaults:** dispatch interval, claim timeout, backoff cap, max submit attempts, max processing attempts (lease length and heartbeat interval once leases are added).
+10. **Full-text search language configuration** (e.g. `simple` vs language-specific).
+11. **Type checker / linter** for Python, and static analysis for Java.
