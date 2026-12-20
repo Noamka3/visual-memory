@@ -1,0 +1,198 @@
+# Continuous integration: backend tests + jar, ai-service tests, and end-to-end health tests.
+# No secrets are used: every test database is a throwaway Testcontainers instance with random
+# per-run credentials. Local equivalents of every step are listed in README.md.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  # Superseded pull request runs are cancelled; runs on main always complete.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  JAVA_VERSION: "21" # backend/pom.xml <java.version>
+  UV_VERSION: "0.13.16" # uv used to create ai-service/uv.lock; Python itself comes from ai-service/.python-version
+  ARTIFACT_RETENTION_DAYS: 7
+
+jobs:
+  backend:
+    name: backend (tests + jar)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    outputs:
+      jar-name: ${{ steps.jar.outputs.name }}
+      jar-sha256: ${{ steps.jar.outputs.sha256 }}
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+          cache: maven
+          cache-dependency-path: backend/pom.xml
+
+      # One lifecycle run: compile, test (once), package and repackage the executable jar.
+      - name: Test and package
+        run: ./mvnw --batch-mode --no-transfer-progress verify
+
+      - name: Locate the executable jar
+        id: jar
+        run: |
+          shopt -s nullglob
+          jars=(target/backend-*.jar)
+          if [[ ${#jars[@]} -ne 1 ]]; then
+            echo "Expected exactly one backend jar, found ${#jars[@]}" >&2
+            exit 1
+          fi
+          echo "name=$(basename "${jars[0]}")" >> "$GITHUB_OUTPUT"
+          echo "sha256=$(sha256sum "${jars[0]}" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: backend-jar
+          path: backend/target/${{ steps.jar.outputs.name }}
+          if-no-files-found: error
+          retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
+          overwrite: true # a re-run of this job replaces the jar of the same commit
+
+      - name: Check test reports for credentials
+        id: report-scan
+        if: failure()
+        working-directory: .
+        run: .github/scripts/check-no-credentials.sh backend/target/surefire-reports
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure() && steps.report-scan.outcome == 'success'
+        with:
+          name: backend-test-reports
+          path: backend/target/surefire-reports/
+          if-no-files-found: ignore
+          retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
+          overwrite: true
+
+  ai-service:
+    name: ai-service (unit + integration)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: ai-service
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          working-directory: ai-service
+          enable-cache: true
+          cache-dependency-glob: uv.lock # relative to working-directory
+
+      - name: Install locked dependencies
+        run: uv sync --locked
+
+      # E2E tests are excluded here (they run only in the e2e job); stated explicitly, although
+      # pyproject.toml already deselects them by default.
+      - name: Test
+        run: >-
+          uv run --locked pytest -m "not e2e"
+          -o junit_logging=no
+          --junitxml="${{ runner.temp }}/ai-service-reports/junit.xml"
+
+      - name: Check test reports for credentials
+        id: report-scan
+        if: failure()
+        working-directory: .
+        run: .github/scripts/check-no-credentials.sh "${{ runner.temp }}/ai-service-reports"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure() && steps.report-scan.outcome == 'success'
+        with:
+          name: ai-service-test-reports
+          path: ${{ runner.temp }}/ai-service-reports/
+          if-no-files-found: ignore
+          retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
+          overwrite: true
+
+  e2e:
+    name: e2e (backend jar + ai-service + database)
+    needs: [backend, ai-service]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: ai-service
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          working-directory: ai-service
+          enable-cache: true
+          cache-dependency-glob: uv.lock # relative to working-directory
+
+      # Artifacts are scoped to this workflow run, so this is the jar built by the backend job
+      # above from the same commit; the checksum check makes that explicit.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: backend-jar
+          path: ${{ runner.temp }}/backend-jar
+
+      - name: Verify the jar is the one built in this run
+        env:
+          JAR_NAME: ${{ needs.backend.outputs.jar-name }}
+          JAR_SHA256: ${{ needs.backend.outputs.jar-sha256 }}
+        run: |
+          jar="${RUNNER_TEMP}/backend-jar/${JAR_NAME}"
+          echo "${JAR_SHA256}  ${jar}" | sha256sum --check --strict
+          echo "E2E_BACKEND_JAR=${jar}" >> "$GITHUB_ENV"
+
+      - name: Install locked dependencies
+        run: uv sync --locked
+
+      - name: End-to-end tests
+        run: >-
+          uv run --locked pytest -m e2e
+          -o junit_logging=no
+          --basetemp="${RUNNER_TEMP}/e2e-tmp"
+          --junitxml="${RUNNER_TEMP}/e2e-reports/junit.xml"
+
+      # Service logs are already redacted by the test fixtures; this is the second check.
+      - name: Check logs and reports for credentials
+        id: report-scan
+        if: failure()
+        working-directory: .
+        run: .github/scripts/check-no-credentials.sh "${RUNNER_TEMP}/e2e-tmp" "${RUNNER_TEMP}/e2e-reports"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure() && steps.report-scan.outcome == 'success'
+        with:
+          name: e2e-logs-and-reports
+          path: |
+            ${{ runner.temp }}/e2e-tmp/**/*.log
+            ${{ runner.temp }}/e2e-reports/
+          if-no-files-found: ignore
+          retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
+          overwrite: true
