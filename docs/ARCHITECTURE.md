@@ -868,7 +868,7 @@ flowchart LR
 | Service | Decision / proposal |
 |---------|---------------------|
 | backend | **Maven Wrapper** (`./mvnw`) committed; Java 21 enforced (e.g. Maven Enforcer); dependency versions from the Spring Boot parent BOM; plugin versions pinned |
-| ai-service | Python 3.11 in a project-local virtual environment; dependencies in `pyproject.toml` with a committed **lockfile** (tool — open decision) |
+| ai-service | **uv**: Python 3.11 (`requires-python = ">=3.11,<3.12"`, `.python-version`) in the project-local `.venv`; dependencies declared in `pyproject.toml` (runtime + `dev` dependency group), exact versions and hashes locked in the committed **`uv.lock`**; install with `uv sync`, run with `uv run` |
 | containers | Base images pinned to explicit version tags |
 
 ### 13.3 Testing strategy
@@ -931,18 +931,20 @@ Each phase is a set of small steps, each approved before implementation.
 
 ## 16. Open Decisions
 
-Decided: **Java build tool — Maven with Maven Wrapper.**
+Decided:
+
+- **Java build tool — Maven with Maven Wrapper.**
+- **Python dependency management — uv** with `pyproject.toml` and a committed `uv.lock` (see Section 13.2).
 
 Still open (each needs approval before or during the relevant phase):
 
-1. **Python dependency/lock tool:** e.g. uv vs pip-tools vs Poetry.
-2. **Base Java package name** (placeholder: `dev.visualmemory`).
-3. **Visual and text encoder models** (CLIP-family variant; text embedding model) — chosen by baseline evaluation.
-4. **OCR engine** and its language support; CPU vs GPU.
-5. **ASR model** and whether it runs on CPU or GPU locally.
-6. **LLM provider** for agentic mode (hosted API vs local model).
-7. **Evaluation data:** which public benchmark(s) — license must permit use — and/or a self-labelled set.
-8. **Segment length, overlap, and keyframe / OCR sampling rate.**
-9. **Job timing defaults:** dispatch interval, claim timeout, backoff cap, max submit attempts, max processing attempts (lease length and heartbeat interval once leases are added).
-10. **Full-text search language configuration** (e.g. `simple` vs language-specific).
-11. **Type checker / linter** for Python, and static analysis for Java.
+1. **Base Java package name** (placeholder: `dev.visualmemory`).
+2. **Visual and text encoder models** (CLIP-family variant; text embedding model) — chosen by baseline evaluation.
+3. **OCR engine** and its language support; CPU vs GPU.
+4. **ASR model** and whether it runs on CPU or GPU locally.
+5. **LLM provider** for agentic mode (hosted API vs local model).
+6. **Evaluation data:** which public benchmark(s) — license must permit use — and/or a self-labelled set.
+7. **Segment length, overlap, and keyframe / OCR sampling rate.**
+8. **Job timing defaults:** dispatch interval, claim timeout, backoff cap, max submit attempts, max processing attempts (lease length and heartbeat interval once leases are added).
+9. **Full-text search language configuration** (e.g. `simple` vs language-specific).
+10. **Type checker / linter** for Python, and static analysis for Java.

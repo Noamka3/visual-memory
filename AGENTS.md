@@ -69,7 +69,8 @@ Other top-level folders: `data/` (local datasets, never committed) and `docs/` (
 - Keep code, identifiers and technical documentation in English.
 - Do not add unnecessary dependencies or change the agreed architecture without approval.
 - Run relevant tests and report results honestly.
-- Do not commit, push, deploy or provision paid cloud resources without explicit instruction.
+- All Git commits and pushes are performed manually by the user. Agents never run `git commit` or `git push`; they prepare the changes and may propose a commit message.
+- Do not deploy or provision paid cloud resources without explicit instruction.
 
 ## Precedence
 
