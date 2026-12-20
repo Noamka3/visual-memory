@@ -15,6 +15,17 @@ from contextlib import contextmanager
 QUERY_MESSAGE_TYPES = (b"Q", b"P")
 BUFFER_SIZE = 65536
 ACCEPT_POLL_SECONDS = 0.1
+THREAD_STOP_SECONDS = 5.0
+
+
+def _release(sock: socket.socket) -> None:
+    """Shut down, then close. On Linux, close() alone does not wake a thread blocked in recv()
+    on the same socket (and sends no FIN while that call is in progress); shutdown() does."""
+    try:
+        sock.shutdown(socket.SHUT_RDWR)
+    except OSError:
+        pass  # already disconnected or shut down
+    sock.close()
 
 
 class _ProxiedConnection:
@@ -36,7 +47,7 @@ class _ProxiedConnection:
             pass
         finally:
             self.client_closed.set()
-            self.upstream.close()
+            _release(self.upstream)
 
     def upstream_to_client(self) -> None:
         try:
@@ -48,7 +59,7 @@ class _ProxiedConnection:
 
     def close(self) -> None:
         for sock in (self.client, self.upstream):
-            sock.close()
+            _release(sock)
 
 
 class StallingProxy:
@@ -81,9 +92,14 @@ class StallingProxy:
         self._accept_thread.join()
         for connection in self._connections:
             connection.close()
-        for thread in self._threads:
-            thread.join()
         self._server.close()
+        # Fail loudly instead of hanging the test run if a forwarding thread cannot be stopped.
+        stuck = 0
+        for thread in self._threads:
+            thread.join(THREAD_STOP_SECONDS)
+            stuck += thread.is_alive()
+        if stuck:
+            raise RuntimeError(f"{stuck} proxy thread(s) did not stop within {THREAD_STOP_SECONDS}s")
 
     def _accept_forever(self) -> None:
         while not self._stop.is_set():

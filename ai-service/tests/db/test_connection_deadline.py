@@ -76,13 +76,14 @@ def test_never_aborts_after_the_block_has_exited(socket_pair: tuple[socket.socke
 
 
 def test_leaves_no_thread_behind(socket_pair: tuple[socket.socket, socket.socket]) -> None:
-    client, server = socket_pair
+    client, _server = socket_pair
     threads_before = threading.active_count()
 
-    with ConnectionDeadline(client.fileno(), DEADLINE_SECONDS):
+    with ConnectionDeadline(client.fileno(), DEADLINE_SECONDS):  # expires
         client.recv(1)
-    server.sendall(b"x")
-    with ConnectionDeadline(server.fileno(), DEADLINE_SECONDS):
+    # A fresh pair: the first one is shut down now (and writing to it fails on Linux).
+    fresh, peer = socket.socketpair()
+    with fresh, peer, ConnectionDeadline(fresh.fileno(), DEADLINE_SECONDS):  # cancelled in time
         pass
 
     assert threading.active_count() == threads_before

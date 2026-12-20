@@ -54,6 +54,35 @@ Details:
 - **Backend jar:** found as the single `backend/target/backend-*.jar`. Set `E2E_BACKEND_JAR` to use another one; a missing jar fails the run with a clear message.
 - **Ports:** only loopback ports chosen at runtime, so the run does not clash with services already running on 8080/8000.
 
+## Running the Python suite on Linux locally
+
+CI runs on Linux, and some socket behavior differs from macOS. To reproduce CI before pushing, run the suite in an Ubuntu 24.04 container. Mount the repository read-only at the same path (Testcontainers bind-mounts `infra/postgres` by host path), and keep the virtualenv inside the container:
+
+```bash
+# image: ubuntu:24.04 + the uv binary of the version pinned in CI
+cat > /tmp/Dockerfile.ci-linux <<'DOCKERFILE'
+FROM ghcr.io/astral-sh/uv:0.13.16 AS uv
+FROM ubuntu:24.04
+COPY --from=uv /uv /usr/local/bin/
+RUN apt-get update -qq && apt-get install -y -qq ca-certificates && rm -rf /var/lib/apt/lists/*
+ENV UV_PROJECT_ENVIRONMENT=/opt/venv PYTHONDONTWRITEBYTECODE=1
+DOCKERFILE
+docker build -t ci-linux -f /tmp/Dockerfile.ci-linux /tmp
+
+REPO="$(git rev-parse --show-toplevel)"
+docker run --rm -v "${REPO}:${REPO}:ro" -v /var/run/docker.sock:/var/run/docker.sock \
+  -e TESTCONTAINERS_HOST_OVERRIDE=host.docker.internal -w "${REPO}/ai-service" ci-linux \
+  bash -c 'uv sync --locked -q && uv run --locked pytest -p no:cacheprovider -m "not e2e"'
+```
+
+`TESTCONTAINERS_HOST_OVERRIDE` is needed only on Docker Desktop, where sibling containers are reached through `host.docker.internal`. Write `${REPO}` in braces: in zsh, `$REPO:ro` would be read as a `:r` modifier.
+
+**Socket rule for test helpers:** on Linux, `close()` does not wake a thread blocked in `recv()` on the same socket. While that call is in progress, it does not even send a FIN. On macOS it does both. Code that must release a blocked reader calls `shutdown(SHUT_RDWR)` first:
+- `ConnectionDeadline` does this in production code.
+- The stalling proxy does it in the tests.
+
+Writing to a socket whose peer was shut down raises `BrokenPipeError` on Linux, while macOS accepts it silently. If a test hangs, pytest dumps every thread's stack after `faulthandler_timeout` (120 s, `pyproject.toml`).
+
 ## Keeping credentials out of reports and logs
 
 Test passwords are random per run, so no pattern scan can recognize them. The tests keep them out of anything that is kept or uploaded:
@@ -71,4 +100,4 @@ The workflow runs exactly the commands above; see the CI section of the [README]
 - the workflow was checked with actionlint;
 - the scan script was tested with both BSD and GNU grep.
 
-The first run on a GitHub runner is still pending: the repository has no remote yet.
+The first run on a GitHub runner exposed the two macOS/Linux differences described above. Both are fixed and were verified in the Ubuntu 24.04 container.

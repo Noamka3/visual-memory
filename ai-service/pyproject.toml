@@ -29,6 +29,8 @@ testpaths = ["tests"]
 pythonpath = ["."]
 # End-to-end tests are opt-in (they need the backend jar and Java): run them with `-m e2e`.
 addopts = "-ra --strict-markers -m 'not e2e'"
+# Diagnostics only: if a test runs longer than this, dump every thread's stack (nothing fails).
+faulthandler_timeout = 120
 markers = [
     "integration: needs Docker; runs against an isolated PostgreSQL container",
     "e2e: needs Docker, Java 21 and the built backend jar; runs the backend and ai-service end to end",
