@@ -1,0 +1,114 @@
+# Process Log
+
+The project's memory: what was built in each phase, which decisions were made and why, and what went wrong along the way. It complements [ARCHITECTURE.md](ARCHITECTURE.md), which describes the system as it is, and [TESTING.md](TESTING.md), which explains how to run the tests. Add a section at the end of every phase.
+
+## Working agreement
+
+These rules held throughout and still apply. The binding source is [AGENTS.md](../AGENTS.md).
+
+- **Small steps.** Each step is explained in Hebrew before it is implemented and needs explicit approval. Major changes wait for a separate approval.
+- **Language.** Code, identifiers and technical documentation are in English.
+- **Commits.** The developer commits and pushes manually. Agents prepare changes and propose commit messages.
+- **No secrets anywhere.** Secrets never appear in code, logs, tool output or prompts. They live only in the git-ignored `.env`, and agents check them by presence or length only. Error messages never echo configuration values.
+- **Tests never touch the development database.** Every database test uses a throwaway Testcontainers instance with random per-run credentials.
+- **No new dependency without approval.** No retries, caches or circuit breakers unless asked for.
+- **Honest reporting.** Report the actual test results. Never claim a guarantee the code cannot enforce.
+
+---
+
+## Phase 0 — Foundations
+
+**Status:** complete (2026-12-20). The first green CI run on GitHub is [run 50662471724](https://github.com/Noamka3/visual-memory/actions/runs/50662471724): backend 43 s, ai-service 38 s, e2e 40 s.
+
+**Scope.** Phase 0 grew beyond its row in ARCHITECTURE.md §15, which says "Compose with PostgreSQL + pgvector". In addition, it produced:
+- runnable skeletons of both services;
+- each service's own database access;
+- health communication between the services;
+- a CI pipeline.
+
+No business logic yet: no video upload, jobs or search.
+
+### Timeline
+
+| Commit | Step | Result |
+|--------|------|--------|
+| `17a60ce` | Infrastructure + backend database integration | Docker Compose with PostgreSQL 17 + pgvector 0.8.2 on `127.0.0.1:5434`. Schema isolation: `core` (backend, Flyway) and `retrieval` (ai-service, Alembic) under separate least-privilege roles. Spring Boot 4.1 backend with JPA and Flyway. |
+| `999030f` | ai-service skeleton | FastAPI app factory, `/health`, uv with a locked environment (`uv.lock`). |
+| `8b11580` | ai-service database integration | Sync SQLAlchemy 2 + psycopg 3. Alembic for the `retrieval` schema only, never on startup. Liveness/readiness separation. Integration tests on Testcontainers. |
+| `14b3a81` | Backend → ai-service health integration | Spring RestClient over a Spring-managed JDK `HttpClient`, with a 2 s connect timeout and a 5 s whole-response deadline. Bounded body reading (64 KiB), and every failure classified as *unavailable* or *invalid*. Actuator groups: `liveness`, `readiness`, `ai-service`. |
+| `089bd62` | Bounded ai-service readiness | Each probe uses a direct psycopg connection with a 3 s budget enforced on the socket (`ConnectionDeadline`). At most two probes run at once; further calls fail fast. The pooled engine is created only when needed. Opt-in E2E tests. |
+| `b5e6b0a` | CI | GitHub Actions on `ubuntu-24.04`, three jobs: `backend`, `ai-service`, `e2e`. |
+| `e5855df` | Linux CI fix | Test helpers fixed for Linux socket semantics (see the incidents below). |
+
+### Key decisions
+
+| Decision | Why | Rejected alternatives |
+|----------|-----|-----------------------|
+| One PostgreSQL instance, two schemas, one role per service | Strict ownership without operating two databases | Shared schema; a database per service (too heavy for now) |
+| Host port `5434`, bound to `127.0.0.1` | The planned `5433` was already used by another local project's PostgreSQL container. The loopback bind keeps the database unreachable from the network. | `5433` (conflict); binding on all interfaces |
+| Spring **RestClient**, synchronous | Simple, and enough for the health checks and job calls planned | WebClient (would add WebFlux/Reactor for no need); HTTP Interface `@HttpExchange` (handling "`503` is a valid answer" is less clear; possible later) |
+| The read timeout is a deadline for the whole response | A trickling or stalled body must not hold a request beyond 5 s. Verified with real sockets. | A per-read socket timeout (lets a trickling body run indefinitely) |
+| Classify failures by phase (transport vs parsing) | The same Java exception type can mean either. Classifying by exception type misclassified a stalled body and a UTF-32 body. | Classification by exception type |
+| Liveness never depends on PostgreSQL or the ai-service | A dependency outage must not get the backend restarted | — |
+| Root `/actuator/health` is `DOWN` while the ai-service is down | Accepted explicitly: it is a diagnostic view, and probes use the groups | Hiding the ai-service from the root view |
+| Readiness: a **synchronous** direct psycopg connection per probe, plus a socket shutdown at the deadline | The only option shown in experiments to release a thread blocked on a half-open connection | psycopg `AsyncConnection` (a 1 s deadline returned after about 11 s, because cancellation waits for the server); `statement_timeout` alone (needs a reachable server); TCP keepalives (minutes); a coroutine timeout (leaves the thread blocked) |
+| Readiness concurrency limit of 2, non-blocking | Fail fast with `503` instead of piling up threads and connections | A blocking semaphore; an unbounded number of probes |
+| `DB_HOST` default `127.0.0.1`, configurable | `localhost` may resolve to several addresses, and each one costs a full connect timeout. Containers set the service name. | `localhost` |
+| E2E tests live under `ai-service/tests/e2e/`, opt-in (`-m e2e`) | They reuse the Testcontainers setup, the database bootstrap and the stalling proxy, and need no new top-level folder | A new top-level `e2e/` folder |
+| One CI workflow, three jobs, actions pinned by full SHA | Least privilege (`contents: read`), no secrets, reproducible actions. E2E checks the SHA-256 of the jar built in the same run. | Floating action tags; rebuilding the jar in the e2e job |
+
+### Incidents and lessons
+
+1. **Secrets printed during agent work (early in the phase).**
+   - The values were rotated.
+   - Lesson: check secrets by presence or length only, never print them. The rule is now in AGENTS.md and is followed in every step.
+2. **Passwords in pytest output.**
+   - Cause: a dataclass `repr` printed the test passwords.
+   - Fix: `field(repr=False)`.
+   - Lesson: anything that may appear in a traceback must not contain secrets. Leak checks use `leaked_secrets(...) == []` instead of `secret not in text`, because a failing `in` assertion prints the secret.
+3. **`model_copy` skips validation.** `Settings.model_copy(update=...)` left a password as a plain `str` instead of `SecretStr`. Tests build settings through validation instead.
+4. **Misclassified HTTP failures (Java).**
+   - A stalled body was reported as *invalid* because the I/O error arrived wrapped in a `RestClientException`.
+   - A UTF-32 body was reported as *unavailable* because the decoding error is an `IOException`.
+   - Fix: read the body (bounded) first and parse it second, and classify by phase.
+5. **Async psycopg was not a simpler deadline.** Measured, not assumed: cancellation during a query waited for the server (about 11 s against a 1 s deadline). This decided the synchronous `ConnectionDeadline` design.
+6. **CI failed on Linux, although everything passed on macOS.** Both causes were reproduced in an Ubuntu 24.04 container.
+   - **The 15-minute hang:** on Linux, `close()` does not wake a thread blocked in `recv()` on the same socket, so the test proxy's teardown waited forever. On macOS it does wake it.
+   - **The failing test:** writing to a socket whose peer was shut down raises `BrokenPipeError` on Linux, while macOS accepts it silently.
+   - **Fix:** `shutdown()` before `close()` in the test proxy (production code already did this), and the proxy fails fast if a thread does not stop.
+   - **Diagnostics:** `faulthandler_timeout` now dumps every thread's stack if a test hangs.
+   - **Lesson:** run the suite on Linux before trusting macOS results. The command is in TESTING.md.
+7. **Shell quoting in zsh.** In `-v "$R:$R:ro"`, zsh reads `:r` as a modifier of `$R`. Always write `${VAR}` before a colon.
+8. **A flaky thread-count assertion.** It counted the stalling proxy's own threads. It now checks that no `threading.Timer` is left alive, which is what the test means to verify.
+
+### State at the end of Phase 0
+
+| Suite | Result |
+|-------|--------|
+| Backend (`./mvnw verify`) | 104 tests, 0 failures, 1 skipped (the opt-in network test, `-Dtests.network=true`) |
+| ai-service (`pytest -m "not e2e"`) | 77 passed |
+| E2E (`pytest -m e2e`) | 3 passed |
+| CI on GitHub | all three jobs green |
+
+### Deferred items and known risks
+
+Each is deferred by decision and documented where it belongs.
+
+| Item | Where documented | Handle when |
+|------|------------------|-------------|
+| **L1** — a `WARN` on every failed ai-service probe floods the log while the service is down; log only UP↔DOWN transitions | — | Before running health checks at a high frequency |
+| **L2** — every health call reaches the ai-service, with no short-TTL cache | — | If health traffic grows |
+| **L6** — Actuator runs on the application port and shows component names | ARCHITECTURE §14.2 | Before the public API is exposed |
+| **M4** — the pooled application engine has no client-side query deadline | ARCHITECTURE §11.4 | With the first ai-service repository |
+| Connect time grows per resolved address; DNS resolution is bounded only by the OS resolver | ARCHITECTURE §11.4 | Accepted. `DB_HOST` defaults to one address. |
+| Orphan PostgreSQL backends after a network partition | ARCHITECTURE §11.4 | Server keepalive / `client_connection_check_interval` settings, with approval |
+| The uv version is pinned only in the workflow (`UV_VERSION`) | README | Update it when upgrading uv locally |
+| No branch protection yet | README | Configure required status checks on GitHub (manual) |
+| Action SHAs are updated manually (no Dependabot) | README | Periodically, or by adding Dependabot with approval |
+
+### Next
+
+**Phase 1** (ARCHITECTURE §15):
+- backend video upload and catalog, with file storage in the `core` schema;
+- the ingestion job, committed as `PENDING` together with the video;
+- a content endpoint with HTTP Range support, so a video can be played and seeked in the browser.

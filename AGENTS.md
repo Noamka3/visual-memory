@@ -69,6 +69,9 @@ Other top-level folders: `data/` (local datasets, never committed) and `docs/` (
 - Keep code, identifiers and technical documentation in English.
 - Do not add unnecessary dependencies or change the agreed architecture without approval.
 - Run relevant tests and report results honestly.
+- CI runs on Linux: before claiming that CI will pass, run the affected suites in an Ubuntu container (see `docs/TESTING.md`). macOS results alone are not enough.
+- Verify factual claims against a source (docs, an experiment, the code or the project history) before writing them in code, docs or reports. Say explicitly what could not be verified.
+- At the end of every phase, add its summary, decisions and lessons to `docs/PROCESS.md`.
 - All Git commits and pushes are performed manually by the user. Agents never run `git commit` or `git push`; they prepare the changes and may propose a commit message.
 - Do not deploy or provision paid cloud resources without explicit instruction.
 
