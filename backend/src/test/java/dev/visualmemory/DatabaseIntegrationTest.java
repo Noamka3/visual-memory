@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.zaxxer.hikari.HikariDataSource;
 import dev.visualmemory.support.TestcontainersConfiguration;
+import dev.visualmemory.support.UnreachableAiServiceConfiguration;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -21,7 +22,7 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
  * real bootstrap: connection identity, schema ownership, least privilege, Flyway and health.
  */
 @SpringBootTest
-@Import(TestcontainersConfiguration.class)
+@Import({TestcontainersConfiguration.class, UnreachableAiServiceConfiguration.class})
 class DatabaseIntegrationTest {
 
     private static final String INSUFFICIENT_PRIVILEGE = "42501";
@@ -101,7 +102,9 @@ class DatabaseIntegrationTest {
 
     @Test
     void healthReportsDatabaseUp() {
-        assertThat(healthEndpoint.health().getStatus()).isEqualTo(Status.UP);
+        // The root aggregate also contains the (here unreachable) ai-service, so check the
+        // backend's own readiness group instead.
+        assertThat(healthEndpoint.healthForPath("readiness").getStatus()).isEqualTo(Status.UP);
         assertThat(healthEndpoint.healthForPath("db").getStatus()).isEqualTo(Status.UP);
     }
 

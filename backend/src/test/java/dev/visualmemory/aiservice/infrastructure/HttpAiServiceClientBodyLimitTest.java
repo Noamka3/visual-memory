@@ -1,0 +1,102 @@
+package dev.visualmemory.aiservice.infrastructure;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import com.sun.net.httpserver.HttpHandler;
+import dev.visualmemory.aiservice.AiServiceClient;
+import dev.visualmemory.aiservice.AiServiceInvalidResponseException;
+import dev.visualmemory.support.AiServiceStub;
+import java.net.http.HttpClient;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.Arrays;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.web.client.RestClient;
+import tools.jackson.databind.json.JsonMapper;
+
+/** The response body is capped at 64 KiB, whether or not the server declares its length. */
+class HttpAiServiceClientBodyLimitTest {
+
+    private static final int LIMIT = BoundedJsonBodyReader.MAX_BODY_BYTES;
+    private static final byte[] UP_BODY =
+            "{\"status\":\"UP\",\"checks\":{\"database\":\"UP\"}}".getBytes(StandardCharsets.UTF_8);
+    private static final Duration TIMEOUT = Duration.ofSeconds(5);
+    private static final Duration UPPER_BOUND = Duration.ofSeconds(2);
+
+    private final AiServiceStub stub = AiServiceStub.start();
+    private HttpClient httpClient;
+
+    @AfterEach
+    void stopStubAndClient() {
+        stub.close();
+        if (httpClient != null) {
+            httpClient.shutdownNow();
+        }
+    }
+
+    private AiServiceClient client() {
+        AiServiceProperties properties = new AiServiceProperties(stub.baseUrl(), TIMEOUT, TIMEOUT);
+        httpClient = AiServiceClientConfiguration.httpClient(properties);
+        return new HttpAiServiceClient(
+                AiServiceClientConfiguration.aiServiceRestClient(RestClient.builder(), httpClient, properties),
+                JsonMapper.shared());
+    }
+
+    /** Valid JSON preceded by whitespace, so the body has exactly the requested size. */
+    private static byte[] paddedBody(int size) {
+        byte[] body = new byte[size];
+        Arrays.fill(body, (byte) ' ');
+        System.arraycopy(UP_BODY, 0, body, size - UP_BODY.length, UP_BODY.length);
+        return body;
+    }
+
+    private static HttpHandler chunked(byte[] body) {
+        return exchange -> {
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, 0);
+            try {
+                exchange.getResponseBody().write(body);
+            } catch (java.io.IOException clientClosedEarly) {
+                // expected when the client stops reading at the limit
+            }
+            exchange.close();
+        };
+    }
+
+    @Test
+    void acceptsABodyOfExactlyTheLimit() {
+        stub.on("/health/ready", AiServiceStub.json(200, new String(paddedBody(LIMIT), StandardCharsets.UTF_8)));
+
+        assertThat(client().checkReadiness().isReady()).isTrue();
+    }
+
+    @Test
+    void rejectsADeclaredLengthAboveTheLimitWithoutReadingIt() {
+        stub.on("/health/ready", AiServiceStub.json(200, new String(paddedBody(LIMIT + 1), StandardCharsets.UTF_8)));
+
+        assertThatThrownBy(client()::checkReadiness)
+                .isInstanceOf(AiServiceInvalidResponseException.class)
+                .hasMessage("Invalid AI service response: body exceeds 64 KiB.");
+    }
+
+    @Test
+    void rejectsAnUndeclaredLengthAboveTheLimit() {
+        stub.on("/health/ready", chunked(paddedBody(LIMIT + 1)));
+
+        assertThatThrownBy(client()::checkReadiness)
+                .isInstanceOf(AiServiceInvalidResponseException.class)
+                .hasMessage("Invalid AI service response: body exceeds 64 KiB.");
+    }
+
+    @Test
+    void stopsReadingAHugeBodyAtTheLimit() {
+        stub.on("/health/ready", chunked(paddedBody(40 * 1024 * 1024)));
+
+        long started = System.nanoTime();
+        assertThatThrownBy(client()::checkReadiness).isInstanceOf(AiServiceInvalidResponseException.class);
+
+        assertThat(Duration.ofNanos(System.nanoTime() - started)).isLessThan(UPPER_BOUND);
+    }
+}
