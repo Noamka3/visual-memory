@@ -4,11 +4,14 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.zaxxer.hikari.HikariDataSource;
+import jakarta.persistence.EntityManagerFactory;
+import jakarta.persistence.metamodel.EntityType;
 import dev.visualmemory.support.TestcontainersConfiguration;
 import dev.visualmemory.support.UnreachableAiServiceConfiguration;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.health.actuate.endpoint.HealthEndpoint;
 import org.springframework.boot.health.contributor.Status;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -38,6 +41,12 @@ class DatabaseIntegrationTest {
 
     @Autowired
     private HealthEndpoint healthEndpoint;
+
+    @Autowired
+    private EntityManagerFactory entityManagerFactory;
+
+    @Value("${spring.jpa.hibernate.ddl-auto}")
+    private String ddlAuto;
 
     @Test
     void connectsAsBackendAppNotAsAdmin() {
@@ -98,6 +107,17 @@ class DatabaseIntegrationTest {
         Integer tablesOutsideCore = jdbc.queryForObject(
                 "select count(*) from pg_tables where schemaname in ('public', 'retrieval')", Integer.class);
         assertThat(tablesOutsideCore).isZero();
+    }
+
+    @Test
+    void hibernateValidatesEveryEntityAgainstTheMigratedSchema() {
+        // Hibernate validates every entity against its table while the context starts, and the
+        // start fails on a mismatch. So this test proves validation passed by running at all; the
+        // assertions guard that validation is switched on and that the entities were picked up.
+        assertThat(ddlAuto).isEqualTo("validate");
+        assertThat(entityManagerFactory.getMetamodel().getEntities())
+                .extracting(EntityType::getName)
+                .contains("VideoJpaEntity", "IngestionJobJpaEntity");
     }
 
     @Test
