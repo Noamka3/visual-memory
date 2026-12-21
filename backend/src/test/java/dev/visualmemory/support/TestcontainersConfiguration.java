@@ -66,6 +66,12 @@ public class TestcontainersConfiguration {
         return new BackendAppConnectionDetails(jdbcUrl, BACKEND_ROLE, backendPassword);
     }
 
+    /** Depends on the backend connection details, so the bootstrap has created ai_app first. */
+    @Bean
+    AiAppJdbc aiAppJdbc(JdbcConnectionDetails backendAppConnectionDetails) {
+        return new AiAppJdbc(backendAppConnectionDetails.getJdbcUrl(), aiPassword);
+    }
+
     private static String randomPassword() {
         byte[] bytes = new byte[PASSWORD_BYTES];
         RANDOM.nextBytes(bytes);
