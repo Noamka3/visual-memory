@@ -14,9 +14,15 @@ Monorepo with independent services, introduced gradually — add a service only 
 | AI service (`ai-service/`) | Python 3.11, FastAPI, PyTorch, LangGraph |
 | Storage and retrieval | PostgreSQL with pgvector |
 | Infrastructure (`infra/`) | Docker |
+| CI | GitHub Actions (`.github/workflows/ci.yml`) |
 | Messaging | RabbitMQ — introduce only when a real need arises, with approval |
 
 Other top-level folders: `data/` (local datasets, never committed) and `docs/` (technical documentation).
+
+Documentation map:
+- `docs/ARCHITECTURE.md`: the system and its decisions.
+- `docs/TESTING.md`: how to run every test suite, including on Linux.
+- `docs/PROCESS.md`: what was done in each phase, and the lessons learned. Read it for context before starting a new phase.
 
 ## Engineering Rules
 
@@ -24,6 +30,7 @@ Other top-level folders: `data/` (local datasets, never committed) and `docs/` (
 - Prefer simple, maintainable solutions. Avoid unnecessary abstractions and overengineering.
 - Use meaningful names, type hints, proper error handling and automated tests.
 - Keep development and test environments isolated, and pin dependencies.
+- Automated tests never connect to the development database. Every database test uses a throwaway Testcontainers instance with random per-run credentials.
 - Establish a measurable retrieval baseline before training a custom neural network. Never invent benchmark results.
 - Never commit secrets, private datasets, large videos or model weights.
 
@@ -40,6 +47,8 @@ Other top-level folders: `data/` (local datasets, never committed) and `docs/` (
 **Secrets**
 - Never hard-code, log, print or echo secret values — including in tool output during agent work. Check secrets by presence/length only.
 - Secrets live only in the git-ignored `.env`; `.env.example` holds placeholders.
+- Error and validation messages never echo configuration values or credentials.
+- Test reports and logs never contain secrets. Leak assertions must not print the secret when they fail, e.g. compare a list of leaked positions instead of `secret not in text`.
 
 **Injection**
 - SQL: always use parameterized queries or ORM bindings. Never build SQL by concatenating or formatting user input. Dynamic identifiers (sort columns, table names) come only from an allow-list.
@@ -63,7 +72,8 @@ Other top-level folders: `data/` (local datasets, never committed) and `docs/` (
 
 ## Workflow
 
-- Before implementing, explain the proposed changes and their purpose **in Hebrew**.
+- Communicate with the user **in Hebrew**: plans, explanations, status updates and summaries.
+- Before implementing, explain the proposed changes and their purpose.
 - Work one small step at a time. Wait for approval before implementing major changes.
 - Explain unfamiliar engineering concepts — this is also a learning project.
 - Keep code, identifiers and technical documentation in English.
@@ -74,6 +84,8 @@ Other top-level folders: `data/` (local datasets, never committed) and `docs/` (
 - At the end of every phase, add its summary, decisions and lessons to `docs/PROCESS.md`.
 - All Git commits and pushes are performed manually by the user. Agents never run `git commit` or `git push`; they prepare the changes and may propose a commit message.
 - Do not deploy or provision paid cloud resources without explicit instruction.
+- Preserve development data: never modify or delete it. Access to the development database is read-only unless explicitly approved.
+- Stop only the processes you started, by their PID. Leave other local services and containers alone.
 
 ## Precedence
 
