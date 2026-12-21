@@ -1,0 +1,682 @@
+package dev.visualmemory.video.infrastructure;
+
+import static dev.visualmemory.video.infrastructure.LocalVideoFileStorage.INCOMING_DIRECTORY;
+import static dev.visualmemory.video.infrastructure.LocalVideoFileStorage.VIDEOS_DIRECTORY;
+import static java.nio.charset.StandardCharsets.UTF_8;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatNoException;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.catchThrowable;
+import static org.junit.jupiter.api.Assumptions.assumeFalse;
+
+import dev.visualmemory.video.application.VideoContentReadException;
+import dev.visualmemory.video.application.VideoFileTooLargeException;
+import dev.visualmemory.video.application.VideoStorageException;
+import dev.visualmemory.video.domain.StorageKey;
+import dev.visualmemory.video.domain.VideoFormat;
+import dev.visualmemory.video.domain.VideoId;
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.UncheckedIOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.util.List;
+import java.util.Comparator;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.stream.Stream;
+import java.util.zip.CRC32;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Nested;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.core.io.Resource;
+
+/**
+ * File-level tests of the local storage. The time limit turns a hang (for example, a broken size
+ * check that loops forever) into a failure; a separate thread is needed because a busy loop
+ * ignores interruption.
+ */
+@Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+class LocalVideoFileStorageTest {
+
+    private static final long NO_LIMIT = Long.MAX_VALUE;
+    private static final long TIMEOUT_SECONDS = 10;
+
+    @TempDir
+    private Path root;
+
+    private LocalVideoFileStorage storage;
+    private ExecutorService executor;
+
+    @BeforeEach
+    void setUp() {
+        storage = new LocalVideoFileStorage(root);
+        executor = Executors.newFixedThreadPool(2);
+    }
+
+    @AfterEach
+    void tearDown() {
+        executor.shutdownNow();
+    }
+
+    @Nested
+    class Store {
+
+        @Test
+        void storesTheContentUnderItsKeyAndLeavesNoTemporaryFile() throws IOException {
+            StorageKey key = newKey(VideoFormat.MP4);
+            byte[] content = "video bytes".getBytes(UTF_8);
+
+            long size = storage.store(key, new ByteArrayInputStream(content), NO_LIMIT);
+
+            assertThat(size).isEqualTo(content.length);
+            assertThat(Files.readAllBytes(pathOf(key))).isEqualTo(content);
+            assertThat(incomingFiles()).isEmpty();
+        }
+
+        @Test
+        void streamsContentLargerThanTheBufferWithoutChangingIt() throws IOException {
+            StorageKey key = newKey(VideoFormat.WEBM);
+            long length = 20L * 1024 * 1024 + 7; // many buffers plus a partial one
+
+            long size = storage.store(key, new PatternStream(length), NO_LIMIT);
+
+            assertThat(size).isEqualTo(length);
+            assertThat(Files.size(pathOf(key))).isEqualTo(length);
+            assertThat(crc(Files.newInputStream(pathOf(key)))).isEqualTo(crc(new PatternStream(length)));
+        }
+
+        @Test
+        void acceptsContentOfExactlyTheMaximumSize() throws IOException {
+            StorageKey key = newKey(VideoFormat.MP4);
+
+            assertThat(storage.store(key, new PatternStream(100), 100)).isEqualTo(100);
+            assertThat(Files.size(pathOf(key))).isEqualTo(100);
+        }
+
+        @ParameterizedTest
+        @ValueSource(longs = {1, 100, 64 * 1024 - 1, 64 * 1024, 64 * 1024 + 1, 3 * 64 * 1024})
+        void rejectsContentOverTheMaximumAndReadsAtMostOneByteMore(long maxBytes) throws IOException {
+            StorageKey key = newKey(VideoFormat.MP4);
+            PatternStream content = new PatternStream(maxBytes + 1_000_000);
+
+            assertThatThrownBy(() -> storage.store(key, content, maxBytes))
+                    .isInstanceOf(VideoFileTooLargeException.class)
+                    .hasMessage("video file is larger than " + maxBytes + " bytes");
+
+            assertThat(content.bytesRead()).isEqualTo(maxBytes + 1);
+            assertThat(pathOf(key)).doesNotExist();
+            assertThat(incomingFiles()).isEmpty();
+        }
+
+        @Test
+        void aMaximumOfLongMaxValueDoesNotOverflow() throws IOException {
+            StorageKey key = newKey(VideoFormat.MP4);
+
+            assertThat(storage.store(key, new PatternStream(10), Long.MAX_VALUE)).isEqualTo(10);
+            assertThat(Files.size(pathOf(key))).isEqualTo(10);
+        }
+
+        @Test
+        void rejectsEmptyContentAndLeavesNoFile() throws IOException {
+            StorageKey key = newKey(VideoFormat.MP4);
+
+            assertThatThrownBy(() -> storage.store(key, InputStream.nullInputStream(), NO_LIMIT))
+                    .isExactlyInstanceOf(VideoStorageException.class)
+                    .hasMessage("video content is empty");
+
+            assertThat(pathOf(key)).doesNotExist();
+            assertThat(incomingFiles()).isEmpty();
+        }
+
+        @ParameterizedTest
+        @ValueSource(longs = {Long.MIN_VALUE, -1, 0})
+        void rejectsAMaximumBelowOne(long maxBytes) {
+            assertThatThrownBy(() -> storage.store(newKey(VideoFormat.MP4), new PatternStream(1), maxBytes))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessage("max bytes must be at least 1");
+        }
+
+        @Test
+        void aFailingStreamLeavesNoFileAndKeepsTheCause() throws IOException {
+            StorageKey key = newKey(VideoFormat.MP4);
+            IOException broken = new IOException("connection reset");
+            InputStream content = new FailingStream(200_000, broken);
+
+            assertThatThrownBy(() -> storage.store(key, content, NO_LIMIT))
+                    .isExactlyInstanceOf(VideoContentReadException.class)
+                    .hasMessage("could not read the video content for storage key " + key)
+                    .hasCause(broken);
+
+            assertThat(pathOf(key)).doesNotExist();
+            assertThat(incomingFiles()).isEmpty();
+        }
+
+        @Test
+        void aFailedStoreRemovesOnlyItsOwnTemporaryFile() throws IOException {
+            Path foreign = Files.writeString(root.resolve(INCOMING_DIRECTORY).resolve("other-upload.part"), "keep");
+            StorageKey used = newKey(VideoFormat.MP4);
+            storage.store(used, new PatternStream(3), NO_LIMIT);
+
+            assertThatThrownBy(() -> storage.store(newKey(VideoFormat.MP4), new PatternStream(50), 10))
+                    .isInstanceOf(VideoFileTooLargeException.class);
+            assertThatThrownBy(() -> storage.store(newKey(VideoFormat.MP4), new FailingStream(5, new IOException()), NO_LIMIT))
+                    .isInstanceOf(VideoContentReadException.class);
+            assertThatThrownBy(() -> storage.store(used, new PatternStream(3), NO_LIMIT))
+                    .hasMessageStartingWith("a file already exists");
+
+            assertThat(incomingFiles()).containsExactly(foreign);
+            assertThat(Files.readString(foreign)).isEqualTo("keep");
+        }
+
+        @Test
+        void aFailedLinkLeavesNoFileAndReportsAPublishFailure() throws IOException {
+            assumeFalse("root".equals(System.getProperty("user.name")), "root ignores file permissions");
+            Path videos = root.resolve(VIDEOS_DIRECTORY);
+            StorageKey key = newKey(VideoFormat.MP4);
+            Files.setPosixFilePermissions(videos, PosixFilePermissions.fromString("r-xr-xr-x"));
+            try {
+                assertThatThrownBy(() -> storage.store(key, new PatternStream(10), NO_LIMIT))
+                        .isExactlyInstanceOf(VideoStorageException.class)
+                        .hasMessage("could not publish the video file for storage key " + key)
+                        .hasCauseInstanceOf(IOException.class);
+            } finally {
+                Files.setPosixFilePermissions(videos, PosixFilePermissions.fromString("rwxr-xr-x"));
+            }
+            assertThat(pathOf(key)).doesNotExist();
+            assertThat(incomingFiles()).isEmpty();
+        }
+
+        @Test
+        void doesNotCloseTheCallersStream() throws IOException {
+            CloseTrackingStream content = new CloseTrackingStream("abc".getBytes(UTF_8));
+
+            storage.store(newKey(VideoFormat.MP4), content, NO_LIMIT);
+
+            assertThat(content.closed).isFalse();
+        }
+
+        @Test
+        void noFileAppearsUnderTheKeyWhileTheContentIsStillBeingWritten() throws Exception {
+            StorageKey key = newKey(VideoFormat.MP4);
+            byte[] firstPart = new byte[1000];
+            PausingStream content = new PausingStream(firstPart, "rest".getBytes(UTF_8));
+
+            Future<Long> stored = executor.submit(() -> storage.store(key, content, NO_LIMIT));
+            content.awaitPaused();
+
+            assertThat(pathOf(key)).doesNotExist();
+            assertThat(incomingFiles()).singleElement()
+                    .satisfies(part -> assertThat(Files.size(part)).isEqualTo(firstPart.length));
+
+            content.resume();
+            assertThat(stored.get(TIMEOUT_SECONDS, TimeUnit.SECONDS)).isEqualTo(firstPart.length + 4L);
+            assertThat(pathOf(key)).exists();
+            assertThat(incomingFiles()).isEmpty();
+        }
+    }
+
+    @Nested
+    class NoOverwrite {
+
+        @Test
+        void storingToAUsedKeyFailsAndKeepsTheOriginalFile() throws IOException {
+            StorageKey key = newKey(VideoFormat.MP4);
+            storage.store(key, new ByteArrayInputStream("original".getBytes(UTF_8)), NO_LIMIT);
+
+            assertThatThrownBy(() -> storage.store(key, new ByteArrayInputStream("other".getBytes(UTF_8)), NO_LIMIT))
+                    .isExactlyInstanceOf(VideoStorageException.class)
+                    .hasMessage("a file already exists for storage key " + key);
+
+            assertThat(Files.readString(pathOf(key))).isEqualTo("original");
+            assertThat(incomingFiles()).isEmpty();
+        }
+
+        @Test
+        void ofTwoConcurrentWritesToOneKeyExactlyOneSucceeds() throws Exception {
+            StorageKey key = newKey(VideoFormat.MP4);
+            PausingStream first = new PausingStream("first-".getBytes(UTF_8), "a".getBytes(UTF_8));
+            PausingStream second = new PausingStream("second".getBytes(UTF_8), "b".getBytes(UTF_8));
+            Future<Long> one = executor.submit(() -> storage.store(key, first, NO_LIMIT));
+            Future<Long> two = executor.submit(() -> storage.store(key, second, NO_LIMIT));
+            first.awaitPaused();
+            second.awaitPaused(); // both writes are in progress at the same time
+
+            first.resume();
+            second.resume();
+            List<Boolean> succeeded = Stream.of(one, two).map(LocalVideoFileStorageTest::succeeded).toList();
+
+            assertThat(succeeded).containsExactlyInAnyOrder(true, false);
+            assertThat(Files.readString(pathOf(key))).isIn("first-a", "secondb");
+            assertThat(incomingFiles()).isEmpty();
+        }
+    }
+
+    @Nested
+    class SymbolicLinks {
+
+        @TempDir
+        private Path outside;
+
+        @Test
+        void storeDoesNotWriteThroughALinkPlantedUnderTheKey() throws IOException {
+            StorageKey key = newKey(VideoFormat.MP4);
+            Path secret = Files.writeString(outside.resolve("secret.txt"), "untouched");
+            Files.createSymbolicLink(pathOf(key), secret);
+
+            assertThatThrownBy(() -> storage.store(key, new PatternStream(10), NO_LIMIT))
+                    .isExactlyInstanceOf(VideoStorageException.class)
+                    .hasMessage("a file already exists for storage key " + key);
+
+            assertThat(Files.readString(secret)).isEqualTo("untouched");
+            assertThat(incomingFiles()).isEmpty();
+        }
+
+        @Test
+        void openRejectsALinkUnderTheKey() throws IOException {
+            StorageKey key = newKey(VideoFormat.MP4);
+            Files.createSymbolicLink(pathOf(key), Files.writeString(outside.resolve("secret.txt"), "secret"));
+
+            assertThatThrownBy(() -> storage.open(key))
+                    .isExactlyInstanceOf(VideoStorageException.class)
+                    .hasMessage("the stored file for storage key " + key + " is not a regular file");
+        }
+
+        @Test
+        void deleteRemovesOnlyTheLinkNotItsTarget() throws IOException {
+            StorageKey key = newKey(VideoFormat.MP4);
+            Path secret = Files.writeString(outside.resolve("secret.txt"), "untouched");
+            Files.createSymbolicLink(pathOf(key), secret);
+
+            storage.delete(key);
+
+            assertThat(pathOf(key)).doesNotExist();
+            assertThat(Files.readString(secret)).isEqualTo("untouched");
+        }
+
+        @Test
+        void startupRejectsAVideosDirectoryThatIsALink() throws IOException {
+            Path newRoot = Files.createDirectory(outside.resolve("root"));
+            Files.createSymbolicLink(newRoot.resolve(VIDEOS_DIRECTORY), Files.createDirectory(outside.resolve("elsewhere")));
+
+            assertThatThrownBy(() -> new LocalVideoFileStorage(newRoot))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessage("VIDEO_STORAGE_DIR (app.video-storage.dir) must contain 'videos' as a directory,"
+                            + " not a file or a symbolic link.");
+        }
+
+        @Test
+        void startupRejectsAnIncomingDirectoryThatIsALink() throws IOException {
+            Path newRoot = Files.createDirectory(outside.resolve("root"));
+            Files.createSymbolicLink(newRoot.resolve(INCOMING_DIRECTORY), Files.createDirectory(outside.resolve("elsewhere")));
+
+            assertThatThrownBy(() -> new LocalVideoFileStorage(newRoot))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("must contain '.incoming' as a directory");
+        }
+
+        @Test
+        void theRootItselfMayBeALinkChosenByTheOperator() throws IOException {
+            Path realRoot = Files.createDirectory(outside.resolve("real"));
+            Path linkedRoot = Files.createSymbolicLink(outside.resolve("linked"), realRoot);
+            LocalVideoFileStorage linked = new LocalVideoFileStorage(linkedRoot);
+            StorageKey key = newKey(VideoFormat.MP4);
+
+            linked.store(key, new PatternStream(5), NO_LIMIT);
+
+            assertThat(realRoot.resolve(key.value())).exists();
+        }
+    }
+
+    @Nested
+    class OpenAndDelete {
+
+        @Test
+        void openReturnsAReadableResourceWithTheStoredBytes() throws IOException {
+            StorageKey key = newKey(VideoFormat.WEBM);
+            storage.store(key, new ByteArrayInputStream("playable".getBytes(UTF_8)), NO_LIMIT);
+
+            Resource resource = storage.open(key);
+
+            assertThat(resource.contentLength()).isEqualTo(8);
+            try (InputStream in = resource.getInputStream()) {
+                assertThat(in.readAllBytes()).isEqualTo("playable".getBytes(UTF_8));
+            }
+        }
+
+        @Test
+        void openFailsForAMissingFile() {
+            StorageKey key = newKey(VideoFormat.MP4);
+
+            assertThatThrownBy(() -> storage.open(key))
+                    .isExactlyInstanceOf(VideoStorageException.class)
+                    .hasMessage("no stored file for storage key " + key);
+        }
+
+        @Test
+        void openRejectsADirectoryUnderTheKey() throws IOException {
+            StorageKey key = newKey(VideoFormat.MP4);
+            Files.createDirectory(pathOf(key));
+
+            assertThatThrownBy(() -> storage.open(key))
+                    .hasMessage("the stored file for storage key " + key + " is not a regular file");
+        }
+
+        @Test
+        void deleteRemovesTheFileAndIsIdempotent() throws IOException {
+            StorageKey key = newKey(VideoFormat.MP4);
+            storage.store(key, new PatternStream(3), NO_LIMIT);
+
+            storage.delete(key);
+            assertThat(pathOf(key)).doesNotExist();
+            assertThatNoException().isThrownBy(() -> storage.delete(key));
+        }
+
+        @Test
+        void deleteLeavesOtherFilesAlone() throws IOException {
+            StorageKey kept = newKey(VideoFormat.MP4);
+            StorageKey removed = newKey(VideoFormat.MP4);
+            storage.store(kept, new PatternStream(3), NO_LIMIT);
+            storage.store(removed, new PatternStream(3), NO_LIMIT);
+
+            storage.delete(removed);
+
+            assertThat(pathOf(kept)).exists();
+        }
+
+        @Test
+        void requiresAKey() {
+            assertThatThrownBy(() -> storage.open(null)).isInstanceOf(NullPointerException.class);
+            assertThatThrownBy(() -> storage.delete(null)).isInstanceOf(NullPointerException.class);
+            assertThatThrownBy(() -> storage.store(null, new PatternStream(1), 1))
+                    .isInstanceOf(NullPointerException.class);
+            assertThatThrownBy(() -> storage.store(newKey(VideoFormat.MP4), null, 1))
+                    .isInstanceOf(NullPointerException.class);
+        }
+    }
+
+    @Nested
+    class PathResolution {
+
+        @ParameterizedTest
+        @ValueSource(strings = {"../escape.mp4", "../../etc/passwd", "a/../../escape.mp4", ".", ""})
+        void rejectsAnyPathOutsideTheDirectory(String relativePath) {
+            Path directory = root.resolve(VIDEOS_DIRECTORY);
+
+            assertThatThrownBy(() -> LocalVideoFileStorage.resolveInside(directory, relativePath))
+                    .isExactlyInstanceOf(VideoStorageException.class)
+                    .hasMessage("storage key resolves outside the storage directory");
+        }
+
+        @Test
+        void resolvesAFileNameInsideTheDirectory() {
+            Path directory = root.resolve(VIDEOS_DIRECTORY);
+
+            assertThat(LocalVideoFileStorage.resolveInside(directory, "a.mp4")).isEqualTo(directory.resolve("a.mp4"));
+        }
+    }
+
+    @Nested
+    class Startup {
+
+        @Test
+        void createsTheLayoutAndLeavesNoProbeFiles() throws IOException {
+            Path newRoot = root.resolve("fresh").resolve("nested");
+
+            new LocalVideoFileStorage(newRoot);
+
+            assertThat(newRoot.resolve(VIDEOS_DIRECTORY)).isEmptyDirectory();
+            assertThat(newRoot.resolve(INCOMING_DIRECTORY)).isEmptyDirectory();
+        }
+
+        @Test
+        void keepsFilesThatAreAlreadyStored() throws IOException {
+            StorageKey key = newKey(VideoFormat.MP4);
+            storage.store(key, new ByteArrayInputStream("kept".getBytes(UTF_8)), NO_LIMIT);
+
+            LocalVideoFileStorage restarted = new LocalVideoFileStorage(root);
+
+            try (InputStream in = restarted.open(key).getInputStream()) {
+                assertThat(in.readAllBytes()).isEqualTo("kept".getBytes(UTF_8));
+            }
+        }
+
+        @Test
+        void resolvesARelativeRootAgainstTheWorkingDirectory() throws IOException {
+            Path relative = Path.of("target", "storage-test-" + VideoId.newId());
+            try {
+                new LocalVideoFileStorage(relative);
+
+                assertThat(Path.of("").toAbsolutePath().resolve(relative).resolve(VIDEOS_DIRECTORY)).isDirectory();
+            } finally {
+                deleteTree(relative);
+            }
+        }
+
+        @Test
+        void rejectsARootThatIsAFile() throws IOException {
+            Path file = Files.writeString(root.resolve("not-a-directory"), "x");
+
+            assertThatThrownBy(() -> new LocalVideoFileStorage(file))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessage("VIDEO_STORAGE_DIR (app.video-storage.dir) must be a directory that can be created"
+                            + " and read.");
+        }
+
+        @Test
+        void rejectsARootWithoutWritePermission() throws IOException {
+            assumeFalse("root".equals(System.getProperty("user.name")), "root ignores file permissions");
+            Path readOnly = Files.createDirectory(root.resolve("read-only"));
+            Files.createDirectory(readOnly.resolve(VIDEOS_DIRECTORY));
+            Files.createDirectory(readOnly.resolve(INCOMING_DIRECTORY));
+            Files.setPosixFilePermissions(readOnly.resolve(INCOMING_DIRECTORY), PosixFilePermissions.fromString("r-xr-xr-x"));
+            try {
+                assertThatThrownBy(() -> new LocalVideoFileStorage(readOnly))
+                        .isInstanceOf(IllegalStateException.class)
+                        .hasMessage("VIDEO_STORAGE_DIR (app.video-storage.dir) must be writable and support hard"
+                                + " links between its subdirectories.");
+            } finally {
+                Files.setPosixFilePermissions(readOnly.resolve(INCOMING_DIRECTORY), PosixFilePermissions.fromString("rwxr-xr-x"));
+            }
+        }
+
+        @Test
+        void messagesNeverContainTheConfiguredPath() throws IOException {
+            Path file = Files.writeString(root.resolve("not-a-directory"), "x");
+            StorageKey key = newKey(VideoFormat.MP4);
+
+            List<String> paths = List.of(root.toString(), root.toRealPath().toString());
+
+            Throwable startup = catchThrowable(() -> new LocalVideoFileStorage(file));
+            Throwable open = catchThrowable(() -> storage.open(key));
+
+            assertThat(List.of(startup.getMessage(), open.getMessage()))
+                    .noneMatch(message -> paths.stream().anyMatch(message::contains));
+        }
+    }
+
+    private StorageKey newKey(VideoFormat format) {
+        return StorageKey.forVideo(VideoId.newId(), format);
+    }
+
+    private Path pathOf(StorageKey key) {
+        return root.resolve(key.value());
+    }
+
+    private List<Path> incomingFiles() throws IOException {
+        try (Stream<Path> files = Files.list(root.resolve(INCOMING_DIRECTORY))) {
+            return files.toList();
+        }
+    }
+
+    private static boolean succeeded(Future<Long> future) {
+        try {
+            future.get(TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            return true;
+        } catch (ExecutionException ex) {
+            assertThat(ex.getCause()).isExactlyInstanceOf(VideoStorageException.class)
+                    .hasMessageStartingWith("a file already exists for storage key");
+            return false;
+        } catch (Exception ex) {
+            throw new AssertionError("store did not finish", ex);
+        }
+    }
+
+    private static long crc(InputStream in) throws IOException {
+        CRC32 crc = new CRC32();
+        try (in) {
+            byte[] buffer = new byte[8192];
+            for (int read; (read = in.read(buffer)) > 0; ) {
+                crc.update(buffer, 0, read);
+            }
+        }
+        return crc.getValue();
+    }
+
+    private static void deleteTree(Path directory) throws IOException {
+        try (Stream<Path> paths = Files.walk(directory)) {
+            paths.sorted(Comparator.reverseOrder()).forEach(path -> {
+                try {
+                    Files.delete(path);
+                } catch (IOException ex) {
+                    throw new UncheckedIOException(ex);
+                }
+            });
+        }
+    }
+
+    /** Generates {@code length} bytes on the fly (never held in memory) and counts what was read. */
+    private static final class PatternStream extends InputStream {
+
+        private final long length;
+        private long position;
+
+        PatternStream(long length) {
+            this.length = length;
+        }
+
+        long bytesRead() {
+            return position;
+        }
+
+        @Override
+        public int read() {
+            return position < length ? (int) (position++ % 251) : -1;
+        }
+
+        @Override
+        public int read(byte[] buffer, int offset, int count) {
+            if (position >= length) {
+                return -1;
+            }
+            int n = (int) Math.min(count, length - position);
+            for (int i = 0; i < n; i++) {
+                buffer[offset + i] = (byte) (position++ % 251);
+            }
+            return n;
+        }
+    }
+
+    /** Delivers some bytes, then fails like a dropped connection. */
+    private static final class FailingStream extends InputStream {
+
+        private final PatternStream prefix;
+        private final IOException failure;
+
+        FailingStream(long prefixLength, IOException failure) {
+            this.prefix = new PatternStream(prefixLength);
+            this.failure = failure;
+        }
+
+        @Override
+        public int read() throws IOException {
+            int value = prefix.read();
+            if (value < 0) {
+                throw failure;
+            }
+            return value;
+        }
+
+        @Override
+        public int read(byte[] buffer, int offset, int count) throws IOException {
+            int read = prefix.read(buffer, offset, count);
+            if (read < 0) {
+                throw failure;
+            }
+            return read;
+        }
+    }
+
+    /**
+     * Delivers {@code first}, then blocks on the next read until resumed, then delivers {@code rest}.
+     * When it reports paused, {@code first} has been handed over and written.
+     */
+    private static final class PausingStream extends InputStream {
+
+        private final ByteArrayInputStream first;
+        private final ByteArrayInputStream rest;
+        private final CountDownLatch paused = new CountDownLatch(1);
+        private final CountDownLatch resumed = new CountDownLatch(1);
+
+        PausingStream(byte[] first, byte[] rest) {
+            this.first = new ByteArrayInputStream(first);
+            this.rest = new ByteArrayInputStream(rest);
+        }
+
+        void awaitPaused() throws InterruptedException {
+            assertThat(paused.await(TIMEOUT_SECONDS, TimeUnit.SECONDS)).as("store reached the pause").isTrue();
+        }
+
+        void resume() {
+            resumed.countDown();
+        }
+
+        @Override
+        public int read() throws IOException {
+            byte[] one = new byte[1];
+            return read(one, 0, 1) < 0 ? -1 : one[0] & 0xff;
+        }
+
+        @Override
+        public int read(byte[] buffer, int offset, int count) throws IOException {
+            if (first.available() > 0) {
+                return first.read(buffer, offset, count);
+            }
+            paused.countDown();
+            try {
+                if (!resumed.await(TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
+                    throw new IOException("test stream was never resumed");
+                }
+            } catch (InterruptedException ex) {
+                Thread.currentThread().interrupt();
+                throw new IOException("interrupted", ex);
+            }
+            return rest.read(buffer, offset, count);
+        }
+    }
+
+    private static final class CloseTrackingStream extends ByteArrayInputStream {
+
+        private boolean closed;
+
+        CloseTrackingStream(byte[] bytes) {
+            super(bytes);
+        }
+
+        @Override
+        public void close() {
+            closed = true;
+        }
+    }
+}

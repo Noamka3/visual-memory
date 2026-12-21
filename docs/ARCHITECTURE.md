@@ -110,8 +110,8 @@ flowchart TB
 | Layer | Contains | Depends on |
 |-------|----------|-----------|
 | `api` | `@RestController`s, DTOs (Java `record`s), Bean Validation, `@RestControllerAdvice` | `application` |
-| `application` | Use-case services (`UploadVideoService`, `SearchService`), the `IngestionDispatcher` and `IngestionStatusPoller` (scheduled), transaction boundaries | `domain` |
-| `domain` | `Video`, `IngestionJob`, `JobStatus`, retry policy, ports such as `VideoRepository`, `IngestionJobRepository`, `VideoFileStorage`, `AiIndexingClient` | nothing framework-specific |
+| `application` | Use-case services (`UploadVideoService`, `SearchService`), the `IngestionDispatcher` and `IngestionStatusPoller` (scheduled), transaction boundaries; ports whose signatures need Spring types (`VideoFileStorage`, see 10.2) | `domain` |
+| `domain` | `Video`, `IngestionJob`, `JobStatus`, retry policy, ports such as `VideoRepository`, `IngestionJobRepository`, `AiIndexingClient` | nothing framework-specific |
 | `infrastructure` | Spring Data JPA adapters, `RestClient`-based AI client, local file storage adapter, Flyway migrations | `domain` |
 
 **Dependency injection:** constructor injection only (no field `@Autowired`). Ports are interfaces in `domain`, so `application` can be unit-tested with fakes and infrastructure can be swapped (e.g. local disk → S3-compatible storage).
@@ -136,10 +136,12 @@ backend/
         ├── VisualMemoryApplication.java
         ├── video/
         │   ├── api/            VideoController, VideoContentController, VideoResponse
-        │   ├── application/    VideoService, UploadVideoService, VideoContentService
+        │   ├── application/    VideoService, UploadVideoService, VideoContentService,
+        │   │                   VideoFileStorage (port), VideoStorageException and subclasses
         │   ├── domain/         Video, VideoId, VideoTitle, StorageKey, VideoFormat, VideoStatus,
-        │   │                   VideoRepository, VideoFileStorage
-        │   └── infrastructure/ JpaVideoRepository, VideoJpaEntity, VideoMapper, LocalVideoFileStorage
+        │   │                   VideoRepository
+        │   └── infrastructure/ JpaVideoRepository, VideoJpaEntity, VideoMapper, LocalVideoFileStorage,
+        │                       VideoStorageProperties, VideoStorageConfiguration
         ├── ingestion/
         │   ├── application/    IngestionDispatcher, IngestionStatusPoller
         │   ├── domain/         IngestionJob, JobId, JobStatus, RetryPolicy,
@@ -838,9 +840,28 @@ The database repeats the application's validation as a last line of defence, so 
 
 ### 10.2 File storage
 
-- **Phase 1:** local directory mounted as a Docker volume (`data/videos/`, git-ignored). Backend writes and streams; ai-service mounts it **read-only**.
-- Files are addressed by an opaque **storage key** (e.g. `videos/<uuid>.mp4`), never by user-supplied paths (prevents path traversal).
-- Backend accesses storage through the `VideoFileStorage` port (write, open-for-read, size, delete), so moving to S3-compatible storage (e.g. MinIO locally) later changes only one adapter — playback would then use pre-signed URLs or keep proxying through the backend.
+- **Phase 1:** a local directory, `VIDEO_STORAGE_DIR` (`app.video-storage.dir`), default `../data/storage`, which is `<repo>/data/storage` (git-ignored) when the backend starts from `backend/`. A relative path depends on the working directory; the resolved path is logged at startup. Backend writes and streams; ai-service will mount it **read-only**.
+- Layout: `videos/<uuid>.<ext>` holds complete files only, one per storage key; `.incoming/<random uuid>.part` holds files while they are written.
+- Files are addressed by an opaque **storage key** (e.g. `videos/<uuid>.mp4`), never by user-supplied paths (prevents path traversal). The adapter also checks that the resolved path stays inside `videos/`.
+- Backend accesses storage through the `VideoFileStorage` port (`store`, `open`, `delete`), so moving to S3-compatible storage (e.g. MinIO locally) later changes only one adapter — playback would then use pre-signed URLs or keep proxying through the backend.
+- **The port is in `application`, not `domain`:** `open` returns Spring's `Resource`, so Spring MVC can serve HTTP Range requests (Section 8.1) without hand-written byte slicing. The domain stays free of Spring.
+
+**How `LocalVideoFileStorage` stores a file:**
+1. Streams the content through a fixed 64 KiB buffer into a new temporary file in `.incoming/` (`CREATE_NEW`, which never follows a symbolic link). The whole video is never in memory.
+2. Reads at most `maxBytes + 1` bytes: one byte past the limit is enough to detect it, and the arithmetic cannot overflow. Empty content is rejected. Every buffer is written fully, even if the channel writes it in parts.
+3. Asks the operating system to flush the data to the device (`FileChannel.force`, an fsync).
+4. Publishes it with a **hard link** to `videos/<key>`. Creating a link is atomic and fails if the name is taken, so a partial file is never visible under a key and an existing file is never overwritten. `ATOMIC_MOVE` is not used: on both Linux and macOS it silently replaces an existing target (verified with a probe on both systems).
+5. Removes the temporary name. On a failure it removes only the temporary file that this call created.
+
+**Startup checks (fail fast, messages never echo the configured value):** the root is created if missing and resolved with `toRealPath()` (the root itself may be a symbolic link, chosen by the operator). `videos/` and `.incoming/` must be real directories, not symbolic links, and a probe file must be linkable from `.incoming/` into `videos/`. This proves the directory is writable and supports hard links between the two directories.
+
+**Failures:** `VideoStorageException` (unchecked), with `VideoFileTooLargeException` (limit exceeded) and `VideoContentReadException` (the caller's stream failed, e.g. a client disconnect, so not a storage fault) as subclasses. Messages name at most the storage key. Causes, and a returned `Resource`'s description, may contain absolute paths, so client responses are built only from fixed texts and typed values.
+
+**Limits (threat model: bugs and malformed keys, not a local attacker who can write to the storage directory):**
+- **Check, then use:** `open` checks with `NOFOLLOW_LINKS` that the entry is a regular file, then returns a resource that opens it later. A process that can write to the directory could swap the file in between. Only the backend writes there.
+- **Durability:** the file's data is flushed before it is published, but the directory entry created by the link is not flushed. After an operating system crash or power loss, a file can be missing even though `store` returned. A disk that acknowledges writes it has only cached is not covered either.
+- **Leftovers in `.incoming/`:** a file is left there if the process is killed while writing, or if removing the temporary name fails. When that happens after the link was created, the leftover is a second name of the stored file, so `delete` does not free its space until the leftover is removed. There is no automatic cleanup yet: it is risky if two instances ever share the directory. It is a future recovery task, together with orphan files from uploads whose transaction did not commit (step 1.6).
+- `delete` removes whatever entry is under the key; on a symbolic link it removes the link itself, never its target.
 - Upload limits (max size, allowed container types) are enforced by backend before writing. Codec validation is deferred to the processing phase (see the adjustment in 10.1).
 
 ---

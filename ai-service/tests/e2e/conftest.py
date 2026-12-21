@@ -146,9 +146,16 @@ def ai_service_port() -> int:
 
 
 @pytest.fixture(scope="module")
+def video_storage_dir(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """A fresh storage directory per module; the backend never uses the development one."""
+    return tmp_path_factory.mktemp("video-storage")
+
+
+@pytest.fixture(scope="module")
 def backend(
     isolated_database: IsolatedDatabase,  # noqa: F811
     ai_service_port: int,
+    video_storage_dir: Path,
     tmp_path_factory: pytest.TempPathFactory,
 ) -> Iterator[RunningService]:
     port = unused_local_port()
@@ -157,6 +164,7 @@ def backend(
         "DB_PORT": str(isolated_database.port),
         "BACKEND_DB_PASSWORD": isolated_database.backend_password,
         "AI_SERVICE_BASE_URL": f"http://127.0.0.1:{ai_service_port}",
+        "VIDEO_STORAGE_DIR": str(video_storage_dir),
     }
     log_path = tmp_path_factory.mktemp("e2e") / "backend.log"
     command = [find_java(), "-jar", str(find_backend_jar()), f"--server.port={port}", "--server.address=127.0.0.1"]

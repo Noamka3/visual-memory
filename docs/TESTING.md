@@ -32,6 +32,14 @@ Run from the repository root:
 (cd ai-service && uv run pytest -m e2e)
 ```
 
+## Video storage in tests
+
+- **Unit tests** of `LocalVideoFileStorage` use JUnit's `@TempDir`.
+- **Spring tests** get `app.video-storage.dir=${java.io.tmpdir}/visual-memory-tests/<random uuid>` from `backend/src/test/resources/config/application.properties`. That file is only on the test classpath and overrides the main configuration. `BackendApplicationTests` fails if a test context points anywhere else. Each context leaves an empty directory there; it is safe to delete.
+- **Permission tests** (an unwritable `.incoming/` or `videos/`) are skipped when the tests run as `root`, as in the Linux container command below, because root ignores file permissions. They run on macOS and in CI.
+- **Not covered by tests:** a `FileChannel` that writes only part of a buffer. `FileChannel` cannot be replaced in a test, so the loop in `writeFully` is checked by reading the code only. A hard-link failure across two filesystems cannot be tested either; the startup probe is there for that case. For the same reason, no test notices if the probe links inside one directory instead of from `.incoming/` into `videos/`: the deliberate-defect check confirmed this, so that detail is checked by reading the code.
+- **Time limit:** `LocalVideoFileStorageTest` has a class-level `@Timeout` in a separate thread. A broken size check can loop forever, and without the limit the suite would hang instead of failing (found by the deliberate-defect check).
+
 ## End-to-end tests
 
 `ai-service/tests/e2e/` checks the backend jar, the ai-service and an isolated database together. It lives in the ai-service test tree because it reuses that tree's Testcontainers setup, the database bootstrap and the stalling TCP proxy, along with the pinned Python dependencies. It needs no extra tooling.
@@ -50,6 +58,7 @@ What a run does:
 Details:
 
 - **Child process environment:** the child processes get only `PATH`, `HOME`, `JAVA_HOME`, `TMPDIR`, `LANG` and `SYSTEMROOT` from the parent environment, plus their test configuration.
+- **Video storage:** the backend gets `VIDEO_STORAGE_DIR` set to a fresh pytest temporary directory, never the development `data/storage`. Without it, the default `../data/storage` would resolve from the backend's working directory (`ai-service/`) to the development directory. `test_backend_video_storage_e2e.py` checks that the backend prepared and logged that directory.
 - **Logs:** written to pytest's temporary directory (`--basetemp` to choose it).
 - **Backend jar:** found as the single `backend/target/backend-*.jar`. Set `E2E_BACKEND_JAR` to use another one; a missing jar fails the run with a clear message.
 - **Ports:** only loopback ports chosen at runtime, so the run does not clash with services already running on 8080/8000.

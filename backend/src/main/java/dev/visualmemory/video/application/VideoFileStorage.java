@@ -1,0 +1,51 @@
+package dev.visualmemory.video.application;
+
+import dev.visualmemory.video.domain.StorageKey;
+import java.io.InputStream;
+import org.springframework.core.io.Resource;
+
+/**
+ * Stores and serves video files by their server-generated {@link StorageKey}.
+ *
+ * <p>This port lives in the application layer, not in the domain: {@link #open} returns a
+ * Spring {@link Resource} so that Spring MVC can serve HTTP Range requests without hand-written
+ * byte slicing. The domain stays free of Spring.
+ *
+ * <p>Failures:
+ * <ul>
+ *   <li>Input and storage failures throw a {@link VideoStorageException} (unchecked); invalid
+ *       arguments throw {@link NullPointerException} or {@link IllegalArgumentException}.</li>
+ *   <li>Exception messages name at most the storage key, but causes may contain absolute paths,
+ *       and so may a returned resource's description or file. None of these is ever sent to a
+ *       client: client responses are built from fixed texts and typed values, such as
+ *       {@link VideoFileTooLargeException#maxBytes()}.</li>
+ * </ul>
+ */
+public interface VideoFileStorage {
+
+    /**
+     * Streams {@code content} into a new file for {@code key} and returns the number of bytes stored.
+     *
+     * <ul>
+     *   <li>The file appears under its key only when it is complete; no partial file is ever visible.</li>
+     *   <li>An existing file is never overwritten: storing to a used key fails.</li>
+     *   <li>At most {@code maxBytes + 1} bytes are read. More than {@code maxBytes} fails with
+     *       {@link VideoFileTooLargeException}; empty content fails too.</li>
+     *   <li>A failure while reading {@code content} (for example, the client disconnected) throws
+     *       {@link VideoContentReadException}, so it can be told apart from a storage failure.</li>
+     *   <li>The caller owns {@code content} and closes it.</li>
+     * </ul>
+     *
+     * @param maxBytes the largest accepted size, at least 1
+     */
+    long store(StorageKey key, InputStream content, long maxBytes);
+
+    /** Opens the stored file for reading; fails if it is missing or is not a regular file. */
+    Resource open(StorageKey key);
+
+    /**
+     * Deletes whatever is stored under {@code key}; deleting a missing file does nothing. A symbolic
+     * link under the key is removed itself, never the file it points to.
+     */
+    void delete(StorageKey key);
+}
