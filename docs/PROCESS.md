@@ -1,6 +1,10 @@
 # Process Log
 
-The project's memory: what was built in each phase, which decisions were made and why, and what went wrong along the way. It complements [ARCHITECTURE.md](ARCHITECTURE.md), which describes the system as it is, and [TESTING.md](TESTING.md), which explains how to run the tests. Add a section at the end of every phase.
+The project's memory: what was built in each phase, which decisions were made and why, and what went wrong along the way. It complements [ARCHITECTURE.md](ARCHITECTURE.md), which describes the system as it is, and [TESTING.md](TESTING.md), which explains how to run the tests.
+
+**How to maintain it:**
+- At the end of every phase, add a section with the same structure: status, scope, timeline, key decisions, incidents and lessons, state at the end, deferred items, next.
+- When later work changes something recorded here (a reversed decision, a handled deferred item), add a dated note to the original entry. Do not rewrite history.
 
 ## Working agreement
 
@@ -11,8 +15,11 @@ These rules held throughout and still apply. The binding source is [AGENTS.md](.
 - **Commits.** The developer commits and pushes manually. Agents prepare changes and propose commit messages.
 - **No secrets anywhere.** Secrets never appear in code, logs, tool output or prompts. They live only in the git-ignored `.env`, and agents check them by presence or length only. Error messages never echo configuration values.
 - **Tests never touch the development database.** Every database test uses a throwaway Testcontainers instance with random per-run credentials.
-- **No new dependency without approval.** No retries, caches or circuit breakers unless asked for.
-- **Honest reporting.** Report the actual test results. Never claim a guarantee the code cannot enforce.
+- **Development data is preserved.** Agents never modify or delete it, and never change the PostgreSQL admin password. Manual checks against the development database in Phase 0 were read-only, verified with before/after snapshots. Later checks moved to isolated Testcontainers databases.
+- **Agents stop only the processes they started**, by PID. Other local services are left alone, such as the Java process on port 8080 and other projects' containers.
+- **No new dependency without approval.** Retries, caches and circuit breakers are added only on explicit request.
+- **Honest reporting.** Report the actual test results. Never claim a guarantee the code cannot enforce. Verify facts against a source before writing them down.
+- **Linux before CI claims.** CI runs on Linux; run the affected suites in an Ubuntu container before claiming that CI will pass (added after incident 6).
 
 ---
 
@@ -32,7 +39,7 @@ No business logic yet: no video upload, jobs or search.
 
 | Commit | Step | Result |
 |--------|------|--------|
-| `17a60ce` | Infrastructure + backend database integration | Docker Compose with PostgreSQL 17 + pgvector 0.8.2 on `127.0.0.1:5434`. Schema isolation: `core` (backend, Flyway) and `retrieval` (ai-service, Alembic) under separate least-privilege roles. Spring Boot 4.1 backend with JPA and Flyway. |
+| `17a60ce` | Repository setup, infrastructure and backend database integration | `.gitignore`, `AGENTS.md` (with `CLAUDE.md` pointing to it), the approved `ARCHITECTURE.md`, `.env.example` with placeholders. Docker Compose with PostgreSQL 17 + pgvector 0.8.2 on `127.0.0.1:5434`. Schema isolation: `core` (backend, Flyway) and `retrieval` (ai-service, Alembic) under separate least-privilege roles, created by an idempotent bootstrap script (`infra/postgres/bootstrap`). Spring Boot 4.1 backend with JPA and Flyway. |
 | `999030f` | ai-service skeleton | FastAPI app factory, `/health`, uv with a locked environment (`uv.lock`). |
 | `8b11580` | ai-service database integration | Sync SQLAlchemy 2 + psycopg 3. Alembic for the `retrieval` schema only, never on startup. Liveness/readiness separation. Integration tests on Testcontainers. |
 | `14b3a81` | Backend → ai-service health integration | Spring RestClient over a Spring-managed JDK `HttpClient`, with a 2 s connect timeout and a 5 s whole-response deadline. Bounded body reading (64 KiB), and every failure classified as *unavailable* or *invalid*. Actuator groups: `liveness`, `readiness`, `ai-service`. |
@@ -61,7 +68,7 @@ No business logic yet: no video upload, jobs or search.
 
 1. **Secrets printed during agent work (early in the phase).**
    - The values were rotated.
-   - Lesson: check secrets by presence or length only, never print them. The rule is now in AGENTS.md and is followed in every step.
+   - Lesson: check secrets by presence or length only, never print them (AGENTS.md, Security).
 2. **Passwords in pytest output.**
    - Cause: a dataclass `repr` printed the test passwords.
    - Fix: `field(repr=False)`.
@@ -90,21 +97,31 @@ No business logic yet: no video upload, jobs or search.
 | E2E (`pytest -m e2e`) | 3 passed |
 | CI on GitHub | all three jobs green |
 
+Documentation at the end of the phase:
+- [README.md](../README.md): repository layout, local commands, CI structure;
+- [ARCHITECTURE.md](ARCHITECTURE.md): §11.3 (HTTP client), §11.4 (readiness budget), §14.2 (health groups) and §16 (decisions);
+- [TESTING.md](TESTING.md): all suites, E2E, running on Linux, keeping credentials out of reports;
+- this log.
+
 ### Deferred items and known risks
 
 Each is deferred by decision and documented where it belongs.
 
 | Item | Where documented | Handle when |
 |------|------------------|-------------|
-| **L1** — a `WARN` on every failed ai-service probe floods the log while the service is down; log only UP↔DOWN transitions | — | Before running health checks at a high frequency |
-| **L2** — every health call reaches the ai-service, with no short-TTL cache | — | If health traffic grows |
-| **L6** — Actuator runs on the application port and shows component names | ARCHITECTURE §14.2 | Before the public API is exposed |
+| **L1** — a `WARN` on every failed ai-service probe floods the log while the service is down; log only UP↔DOWN transitions | only here | Before running health checks at a high frequency |
+| **L2** — every health call reaches the ai-service, with no short-TTL cache | only here | If health traffic grows |
+| **L6** — Actuator runs on the application port and shows component names (`show-components=always`) | only here | Before the public API is exposed |
 | **M4** — the pooled application engine has no client-side query deadline | ARCHITECTURE §11.4 | With the first ai-service repository |
 | Connect time grows per resolved address; DNS resolution is bounded only by the OS resolver | ARCHITECTURE §11.4 | Accepted. `DB_HOST` defaults to one address. |
 | Orphan PostgreSQL backends after a network partition | ARCHITECTURE §11.4 | Server keepalive / `client_connection_check_interval` settings, with approval |
 | The uv version is pinned only in the workflow (`UV_VERSION`) | README | Update it when upgrading uv locally |
 | No branch protection yet | README | Configure required status checks on GitHub (manual) |
 | Action SHAs are updated manually (no Dependabot) | README | Periodically, or by adding Dependabot with approval |
+| Default database host differs: backend `localhost`, ai-service `127.0.0.1` | ARCHITECTURE §13.1 | When the backend gets the same multi-address concern, or when the services are containerized |
+| The services are not containerized yet (no Dockerfiles). In containers, `DB_HOST`, `DB_PORT` and `AI_SERVICE_BASE_URL` must be set. | ARCHITECTURE §13.1 | When the services move into Compose |
+| No linter, formatter or type checker chosen yet (Python and Java) | ARCHITECTURE §16, item 10 | Before the codebase grows; then add them to CI |
+| ARCHITECTURE §15 still describes Phase 0 as "Compose with PostgreSQL + pgvector" only | — | Update the row to match the actual scope, with approval |
 
 ### Next
 
@@ -112,3 +129,36 @@ Each is deferred by decision and documented where it belongs.
 - backend video upload and catalog, with file storage in the `core` schema;
 - the ingestion job, committed as `PENDING` together with the video;
 - a content endpoint with HTTP Range support, so a video can be played and seeked in the browser.
+
+## Phase 1 — Video upload, catalog and playback (in progress)
+
+The full summary, decisions and lessons are written when the phase ends. This log records each approved step.
+
+### Steps
+
+| Step | Status | Summary |
+|------|--------|---------|
+| 1.1 Flyway migrations | done (not yet committed) | `V1__create_videos.sql`, `V2__create_ingestion_jobs.sql`: NOT NULL, named CHECK/UNIQUE/FK constraints, two job indexes, `REVOKE ALL FROM PUBLIC`. `CoreSchemaMigrationTest` (58 tests) covers every constraint, the indexes and the privileges of both roles. Backend suite: 162 tests, 1 skipped, on macOS and in Ubuntu 24.04. |
+| 1.2 Domain model | done (not yet committed) | `video.domain`: `Video`, `VideoId`, `VideoTitle`, `StorageKey`, `VideoFormat`, `VideoStatus`, `VideoRepository`. `ingestion.domain`: `IngestionJob`, `JobId`, `JobStatus`, `IngestionJobRepository`. Immutable records, no framework imports (guarded by `DomainIndependenceTest`), transition tables from ARCHITECTURE §5.2. `DomainSchemaAlignmentTest` checks the domain against the schema in both directions. A review round (own re-read plus an independent reviewer) led to fixes: storage key tied to the video id, visible-character title rule, `submittedAt` rule for submitted jobs, stricter alignment and independence tests, dead `isFinal`/`matches` removed, repository paging contract. A second independent review led to: valid-Unicode rules for `title` and `last_error` (NUL rejected by PostgreSQL, unpaired surrogates silently turned into `?` by the driver, both verified), enum-mapping cases moved out of the alignment test, missing alignment cases added. |
+| 1.3 JPA persistence | done (not yet committed) | `VideoJpaEntity`/`IngestionJobJpaEntity` (enums as text), `VideoMapper`/`IngestionJobMapper` (microsecond truncation, unknown stored values are data errors), `JpaVideoRepository`/`JpaIngestionJobRepository` on `EntityManager.persist` + `flush`, `REQUIRED` transactions. Tests: mapper unit tests; Testcontainers tests for round trip, duplicate ids (no overwrite), paging order with ties, latest job, FK, video + job in one transaction, errors raised before commit, schema validation. An independent review led to: `nullable = false` on NOT NULL columns, `getResultList` instead of unclosed result streams, documented rollback-only and read-only behaviour (both tested), plain-SQL checks of stored values in UTC, a 2000-code-point `last_error` round trip, cleanup after each test, and one weak test removed. Before closing: a page-size cap (`VideoRepository.MAX_PAGE_SIZE` = 100) with boundary tests. Backend suite: 353 tests, 1 skipped, on macOS and in Ubuntu 24.04. |
+
+### Development database
+
+- **2026-12-22: V1 and V2 applied to the local development database (approved by the user).**
+  - **Checked first (read-only session):** the container is the `visual-memory` Compose project from `infra/`, on port 5434. Flyway's history table existed but was empty, there were no other objects in `core` or `retrieval`, and there was no data.
+  - **Backup:** `pg_dump -Fc` to `data/backups/visual_memory-before-V1-V2-20261222-002236.dump` (git-ignored), checked with `pg_restore --list`.
+  - **Run:** the backend jar ran on port 8091 with only `BACKEND_DB_PASSWORD` in its environment. Flyway applied V1 and V2 as `backend_app`; liveness, readiness and db were `UP`.
+  - **Verified afterwards:** both tables and their indexes are in `core`, owned by `backend_app`; `ai_app` has no `USAGE` on `core`; `PUBLIC` has no grants; the tables are empty; `retrieval` is unchanged. No clean, repair or data change. The process was stopped by its PID, and its log contained none of the three passwords.
+
+### Lessons so far
+
+- **Surefire `.txt` summaries undercount `@Nested` tests.** The outer class reports `Tests run: 0`; the XML report and Maven's final summary line are the reliable counts. Found when a summing script reported 104 instead of 162. Now noted in TESTING.md.
+- **A role without `USAGE` on a schema cannot even resolve names in it.** `has_table_privilege('core.videos', ...)` run as `ai_app` fails with a permission error instead of returning `false`. Privilege checks for another role run as `backend_app` with the role as an argument.
+- **A guard test that has never failed proves little.** The new domain tests passed on the first run, so two deliberate defects were introduced (a Spring import in the domain, a 201-character title limit) to confirm the guards catch them, then reverted.
+- **Match the database's measuring rules, not Java's defaults.** `char_length` counts code points and `btrim` trims only spaces, while `String.length()` counts UTF-16 units and `strip()` trims all whitespace. The domain uses code points and space-only trimming.
+- **Review before reporting, not after being asked.** Step 1.2 was reported done, and only a later review (prompted by the user) found a test that could pass while the code was wrong, an invariant the domain did not tie (storage key vs. id) and dead code. Every step now ends with a re-read, an independent review and deliberate-defect checks, repeated until nothing is left to fix.
+- **Verify a reviewer's claims against the database, both ways.** The second review said NUL and C1 control characters might behave differently in PostgreSQL. A probe showed: NUL is rejected, unpaired surrogates are silently corrupted to `?` (worse than suspected), and C1 characters are treated exactly like the domain treats them (not a problem). Each result is now pinned by a test.
+- **Java and PostgreSQL order UUIDs differently.** `UUID.compareTo` compares signed numbers; PostgreSQL compares unsigned bytes (the order of the lowercase text). A tie-break test failed until its expectation used the text order.
+- **`@Repository` translates every exception, not only database errors.** An argument check's `IllegalArgumentException` became `InvalidDataAccessApiUsageException`, so the domain contract now promises only "an unchecked exception".
+- **The deliberate-defect check found a missing test.** Removing `flush()` from the video adapter broke no test; the "error before commit" test existed only for jobs. A matching video test was added.
+- **The explicit flush is what makes a misuse fail loudly.** With the adapter's `flush()` removed, `add` inside a read-only transaction wrote nothing and reported success. Spring's default ("soft") read-only mode suppresses flushing (`HibernateJpaDialect.prepareFlushMode`) and marks the connection read-only. So without the explicit flush nothing is sent, and with it PostgreSQL refuses the insert. A test now pins the loud failure.

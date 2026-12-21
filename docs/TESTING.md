@@ -77,6 +77,17 @@ docker run --rm -v "${REPO}:${REPO}:ro" -v /var/run/docker.sock:/var/run/docker.
 
 `TESTCONTAINERS_HOST_OVERRIDE` is needed only on Docker Desktop, where sibling containers are reached through `host.docker.internal`. Write `${REPO}` in braces: in zsh, `$REPO:ro` would be read as a `:r` modifier.
 
+The backend suite runs the same way in the official Temurin image (Ubuntu 24.04). The repository is mounted read-only and copied inside the container, so Maven's `target/` stays in the container:
+
+```bash
+REPO="$(git rev-parse --show-toplevel)"
+docker run --rm -v "${REPO}:/repo:ro" -v /var/run/docker.sock:/var/run/docker.sock \
+  -e TESTCONTAINERS_HOST_OVERRIDE=host.docker.internal eclipse-temurin:21-jdk-noble \
+  bash -c 'mkdir /work && cd /repo && tar --exclude=./backend/target --exclude=./ai-service/.venv --exclude=./.git --exclude=./data -cf - . | tar -xf - -C /work && cd /work/backend && ./mvnw -B verify'
+```
+
+Read the result from Maven's final `Tests run:` line. Surefire's per-class `.txt` summaries show `0` for a class whose tests are all in `@Nested` classes; the XML reports list every test case.
+
 **Socket rule for test helpers:** on Linux, `close()` does not wake a thread blocked in `recv()` on the same socket. While that call is in progress, it does not even send a FIN. On macOS it does both. Code that must release a blocked reader calls `shutdown(SHUT_RDWR)` first:
 - `ConnectionDeadline` does this in production code.
 - The stalling proxy does it in the tests.
