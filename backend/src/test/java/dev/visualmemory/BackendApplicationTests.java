@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import dev.visualmemory.support.TestcontainersConfiguration;
 import dev.visualmemory.support.UnreachableAiServiceConfiguration;
 import dev.visualmemory.video.infrastructure.VideoStorageProperties;
+import jakarta.servlet.MultipartConfigElement;
 import java.nio.file.Path;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -17,6 +18,9 @@ class BackendApplicationTests {
 
 	@Autowired
 	private VideoStorageProperties videoStorage;
+
+	@Autowired
+	private MultipartConfigElement multipartConfig;
 
 	@Test
 	void contextLoads() {
@@ -31,6 +35,15 @@ class BackendApplicationTests {
 
 		assertThat(storageRoot.getParent()).isEqualTo(temporaryRoot);
 		assertThat(storageRoot.getFileName().toString()).matches("[0-9a-f-]{36}");
+	}
+
+	/** The application's only multipart configuration is the one derived from the 1GB upload limit. */
+	@Test
+	void multipartLimitsAreDerivedFromTheUploadLimit() {
+		long oneGib = 1024L * 1024 * 1024;
+
+		assertThat(multipartConfig.getMaxFileSize()).isEqualTo(oneGib);
+		assertThat(multipartConfig.getMaxRequestSize()).isEqualTo(oneGib + 1024 * 1024);
 	}
 
 }

@@ -137,11 +137,13 @@ backend/
         ├── video/
         │   ├── api/            VideoController, VideoContentController, VideoResponse
         │   ├── application/    VideoService, UploadVideoService, VideoContentService,
-        │   │                   VideoFileStorage (port), VideoStorageException and subclasses
+        │   │                   VideoFileStorage (port), VideoStorageException and subclasses,
+        │   │                   VideoUploadValidator, VideoFormatDetector, VideoUploadRejectedException
         │   ├── domain/         Video, VideoId, VideoTitle, StorageKey, VideoFormat, VideoStatus,
         │   │                   VideoRepository
         │   └── infrastructure/ JpaVideoRepository, VideoJpaEntity, VideoMapper, LocalVideoFileStorage,
-        │                       VideoStorageProperties, VideoStorageConfiguration
+        │                       VideoStorageProperties, VideoStorageConfiguration,
+        │                       VideoUploadProperties, VideoUploadConfiguration
         ├── ingestion/
         │   ├── application/    IngestionDispatcher, IngestionStatusPoller
         │   ├── domain/         IngestionJob, JobId, JobStatus, RetryPolicy,
@@ -863,6 +865,42 @@ The database repeats the application's validation as a last line of defence, so 
 - **Leftovers in `.incoming/`:** a file is left there if the process is killed while writing, or if removing the temporary name fails. When that happens after the link was created, the leftover is a second name of the stored file, so `delete` does not free its space until the leftover is removed. There is no automatic cleanup yet: it is risky if two instances ever share the directory. It is a future recovery task, together with orphan files from uploads whose transaction did not commit (step 1.6).
 - `delete` removes whatever entry is under the key; on a symbolic link it removes the link itself, never its target.
 - Upload limits (max size, allowed container types) are enforced by backend before writing. Codec validation is deferred to the processing phase (see the adjustment in 10.1).
+
+### 10.3 Upload validation (backend)
+
+`VideoUploadValidator` (application layer, plain Java) runs before anything is stored. Checks, cheapest first, so an invalid title or type reads no content:
+
+1. **Title:** `VideoTitle`'s rules, reused as they are, never duplicated.
+2. **Declared content type:** must be `video/mp4` or `video/webm`. Letter case, surrounding spaces and parameters (`; codecs=...`) are ignored.
+3. **Not empty.**
+4. **Container format** from the first 4 KiB (`VideoFormatDetector`):
+   - **MP4:** the first box is `ftyp`. Its size, read as an unsigned 32-bit number, is at least 16, fits inside the prefix, and leaves the compatible-brands area a multiple of 4 bytes. The **major brand** is one of `isom`, `iso2`, `iso4`, `iso5`, `iso6`, `mp41`, `mp42`, `avc1`, `dash` (video brands registered at mp4ra.org). Compatible brands are ignored: an audio-only M4A file lists `isom` among them (checked with a real file).
+   - **WebM:** an EBML header (RFC 8794) that fits inside the prefix, with exactly one DocType equal to `webm` (trailing 0x00 bytes allowed). The parser is bounded. Unknown sizes, children ending outside the header and invalid length markers reject the file; malformed input never throws.
+5. **Declared = detected.** Otherwise the upload is rejected. The stored `content_type` is the detected format.
+
+Rejections are `VideoUploadRejectedException` with a reason: `INVALID_TITLE`, `UNSUPPORTED_CONTENT_TYPE`, `EMPTY_FILE`, `UNRECOGNIZED_CONTENT`, `CONTENT_TYPE_MISMATCH`. Messages are fixed texts and never contain the submitted title, type or content. A read failure is `VideoContentReadException`. The file name and extension are never used.
+
+**What the signature check proves, and what it does not:** it is an initial identification of the container, not a validation of the video and not a complete security control. A match proves only that the file starts like an MP4 or WebM file. It does not prove:
+- that the rest of the file is valid or complete, or that it is not also another format (a polyglot);
+- that it contains video at all: an MP4 with the `isom` brand can be audio-only;
+- that its codecs play in a browser;
+- that it is safe for a decoder.
+
+WebM is a subset of Matroska in the same EBML container; the DocType is the only difference visible in the header. So a Matroska file renamed to `.webm` is rejected, but a `webm` DocType says nothing about the codecs. The file stays untrusted input: real validation happens when ai-service decodes it. Playback (step 1.9) will send the stored content type with `X-Content-Type-Options: nosniff`, so a browser does not guess another type from the content.
+
+**Deliberate MVP policy, which may reject valid files:**
+- The declared type must match the content. A client that sends `application/octet-stream`, for example `curl` without `;type=video/mp4`, is rejected.
+- Only the listed MP4 major brands are accepted. A valid MP4 with another major brand, or one whose `ftyp` box is not first, is rejected.
+- An EBML header larger than 4 KiB is rejected.
+
+**Streams and memory:** the caller opens and closes the upload stream. The validator reads at most 4 KiB (`readNBytes`, which keeps reading across partial reads) and returns a stream that replays those bytes and then continues with the caller's stream, so no byte is lost. `SequenceInputStream` closes each inner stream once it reaches its end (checked in the JDK source), so the caller's stream is wrapped to ignore `close()`: the caller stays its only closer.
+
+**Size limits, one setting:** `VIDEO_MAX_UPLOAD_SIZE` (`app.video-upload.max-size`), default `1GB`. The units are binary: 1 GB = 1,073,741,824 bytes. The allowed range is 1 MB to 10 GB. `VideoUploadConfiguration` derives the servlet `MultipartConfigElement` from it. Spring Boot creates its own only when none is defined, so `spring.servlet.multipart.*` sizes are not used (the multipart resolver still comes from Boot):
+- file part limit: the upload limit;
+- request limit: the upload limit plus 1 MiB, for boundaries, part headers (Tomcat default 512 bytes each) and the title field;
+- size threshold 0: file parts always go to a temporary file in the container's temporary directory, never to memory. The upload is therefore written to disk twice (temporary file, then video storage).
+
+Tomcat enforces these limits while parsing, on the bytes it actually receives. The validator does not check size. `VideoFileStorage.store` enforces the limit again on the complete content, including the replayed prefix. Tomcat also limits text fields to `maxPostSize` (2 MiB by default) and a request to 50 parts. Step 1.7 verifies the multipart limits with real HTTP requests: a large file, a large text field, and cleanup of temporary files.
 
 ---
 
