@@ -21,6 +21,7 @@ Other top-level folders: `data/` (local datasets, never committed) and `docs/` (
 
 Documentation map:
 - `docs/ARCHITECTURE.md`: the system and its decisions.
+- `docs/PRODUCT.md`: the product vision, user-facing requirements and use cases, with the status of each. Not an implementation plan.
 - `docs/TESTING.md`: how to run every test suite, including on Linux.
 - `docs/PROCESS.md`: what was done in each phase, and the lessons learned. Read it for context before starting a new phase.
 

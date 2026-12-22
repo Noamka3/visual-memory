@@ -2,8 +2,14 @@
 
 > **Status: APPROVED (2026-12-20).**
 > Approved in principle as the target architecture. Implementation proceeds phase by phase (Section 15), one small approved step at a time.
-> Changing an approved decision requires approval. Nothing in this document is implemented yet.
-> Open decisions are listed in [Section 16](#16-open-decisions).
+> Changing an approved decision requires approval.
+> Open decisions are listed in [Section 16](#16-open-decisions). [Section 17](#17-long-term-direction) is long-term direction, not part of the approved implementation plan.
+>
+> **Implementation status (as of 2026-12-22).** The step-by-step record is in [PROCESS.md](PROCESS.md).
+> - **Phase 0: complete**, committed and green in GitHub Actions.
+> - **Phase 1, steps 1.1 to 1.7: complete**, committed and green in GitHub Actions (latest commit `4436a6b`): the `core` schema migrations, the domain model, persistence, local file storage, upload validation, the upload service and the upload endpoint (Section 11.5).
+> - **Phase 1, remaining:** the catalog endpoints and the content endpoint with Range (Sections 8.1 and 11.1) are not implemented.
+> - **Phases 2 to 7: not started**, except the ai-service skeleton and health checks that Phase 0 delivered early. Everything else this document says about them is design.
 
 ## Table of Contents
 
@@ -23,6 +29,7 @@
 14. [Error Handling and Observability](#14-error-handling-and-observability)
 15. [Delivery Phases](#15-delivery-phases)
 16. [Open Decisions](#16-open-decisions)
+17. [Long-Term Direction](#17-long-term-direction)
 
 ---
 
@@ -40,6 +47,8 @@
 - Background jobs must survive restarts of either service **without** a message broker in the early phases.
 
 **Non-goals (for now):** user accounts and auth beyond a basic placeholder, multi-tenant isolation, horizontal scaling, live streaming, adaptive bitrate (HLS/DASH), transcoding, and a production UI. A **minimal demo player** is in scope (Section 8).
+
+**Long-term direction:** the product is meant to grow beyond these phases, and some of the constraints and non-goals above would change later. That direction is recorded in [Section 17](#17-long-term-direction) and in [PRODUCT.md](PRODUCT.md). It does not change the goal, the constraints or the non-goals of the approved phases.
 
 ---
 
@@ -1203,6 +1212,8 @@ Each phase is a set of small steps, each approved before implementation.
 | 7 | RabbitMQ — only if Section 12 triggers occurred | Same guarantees, delivered via broker |
 | As needed | Reliability increments from Section 5.6 (leases, heartbeat, fencing) — only when moving beyond a single worker | Concurrency tests: two workers never process the same job; stale worker's writes rejected |
 
+**Status of Phase 0 (note added 2026-12-22):** complete. The row above is the approved scope and is unchanged. In practice the phase also delivered runnable skeletons of both services with their own database access, health communication between them, and the CI pipeline; the record is in [PROCESS.md](PROCESS.md), Phase 0. Phase 1 is in progress; see the status block at the top of this document.
+
 ---
 
 ## 16. Open Decisions
@@ -1213,6 +1224,8 @@ Decided:
 - **Python dependency management — uv** with `pyproject.toml` and a committed `uv.lock` (see Section 13.2).
 - **Backend → ai-service HTTP client — Spring RestClient** (synchronous, JDK `HttpClient`), see Section 11.3.
 - **ai-service readiness — synchronous, direct psycopg connection per probe with a socket-level deadline** (async psycopg evaluated and rejected), see Section 11.4.
+
+- **Language of the first AI pipeline and its evaluation — English first** (approved 2026-12-22 as product direction), see Section 17.2. Hebrew and cross-language support stay deferred until the English pipeline is built and measured.
 
 Still open (each needs approval before or during the relevant phase):
 
@@ -1226,3 +1239,191 @@ Still open (each needs approval before or during the relevant phase):
 8. **Job timing defaults:** dispatch interval, claim timeout, backoff cap, max submit attempts, max processing attempts (lease length and heartbeat interval once leases are added).
 9. **Full-text search language configuration** (e.g. `simple` vs language-specific).
 10. **Type checker / linter** for Python, and static analysis for Java.
+
+Added on 2026-12-22 with the long-term direction (Section 17). None of these changes an approved phase. Decisions 11 and 12 record alternatives for Phases 5 and 6. Both phases stay as planned in Section 15, and whether a change is justified is evaluated before the implementation of each:
+
+11. **Agentic retrieval in Phase 5.** Section 17.3 asks for agents only where they show a measurable benefit over a fixed retrieval pipeline. Alternative on record: Phase 5 includes a comparison against a simpler grounded-answer pipeline. To be evaluated before Phase 5 is implemented.
+12. **Task of the custom network (Phase 6).** Section 9.3 names moment retrieval and re-ranking. Section 17.9 keeps that as the plan. Alternative on record: the baseline's failure analysis points to a different task (temporal localization only, multimodal fusion, cross-language alignment). To be evaluated before Phase 6 is implemented.
+13. **Video deletion.** `DELETE /api/v1/videos/{id}` is in the target API (Section 11.1), but no phase includes it, and the schema has no delete behaviour (Section 10.1). The approved semantics stay: `409` while processing (Sections 11.1, 14.1) and index removal through ai-service (Section 11.2). Open: the phase, the removal of future derived data (Sections 17.3 and 17.4), and whether a video can be renamed (no endpoint exists in Section 11.1).
+14. **Transcript, summary and chapter data and API** (Section 17.3): where they are stored, which service owns them, and their endpoints.
+15. **Authentication, authorization and ownership model** (Section 17.7), including how existing videos get an owner.
+16. **Product frontend technology** (Section 17.6). The demo player of Section 8.3 stays plain static HTML.
+17. **Multilingual models and configuration** (Section 17.2). English first is decided (see above), so decisions 2, 3, 4 and 9 are first made and measured for English. Open: which models and which full-text configuration serve Hebrew and cross-language retrieval, chosen later by evaluation.
+18. **External source model** (Section 17.5): source types, their capabilities, and the SSRF rules for any server-side fetch.
+19. **Hosting target, storage backend and processing infrastructure** for a hosted deployment (Section 17.6).
+20. **Assessment data model and grading approach** (Section 17.4).
+21. **Training data sources and their licences** (Section 17.9).
+
+---
+
+## 17. Long-Term Direction
+
+> **Status: product direction, approved as documentation on 2026-12-22. Not approved for implementation.**
+> [PRODUCT.md](PRODUCT.md) is the source of truth for user-facing requirements and use cases. This section describes only their engineering implications, so that today's decisions do not block them. It adds no phase, changes no phase in Section 15, and overrides no decision in Sections 1 to 16. The one binding decision in it is English first (Section 17.2), which is recorded under "Decided" in Section 16.
+> Where it differs from an earlier section, the earlier section stays in force until the difference is resolved by an approved decision. The known differences are listed in Section 17.10.
+
+### 17.1 How the direction relates to the approved design
+
+The list of capabilities, the status of each and the section that designs it are kept in one place: [PRODUCT.md, Section 3](PRODUCT.md#3-capabilities-and-their-status). This section does not repeat them. It covers only what the capabilities without a phase would mean for the system.
+
+No deferred capability is assigned to a phase here. Assigning one is a roadmap change and needs approval.
+
+**Design rule for the meantime:** current work must not add tables, interfaces, configuration or dependencies for these capabilities. It only has to avoid closing them off. The existing design already keeps the main doors open: storage sits behind the `VideoFileStorage` port (Section 10.2), each service owns its schema (Section 10.1), and models sit behind interfaces in ai-service (Section 4.3).
+
+### 17.2 Languages: English first, Hebrew later
+
+**Approved on 2026-12-22:** the first real pipeline (models, evaluation set and baseline, from Phase 3 on) is built, tested and measured in **English first**. This keeps the first evaluation simple: one language, one set of models, one benchmark. Sections 1 to 15 named no language, so this adds a requirement to the approved phases without changing their scope (Section 17.10, row 8). The user-facing language requirements are in [PRODUCT.md, Section 6](PRODUCT.md#6-languages).
+
+Hebrew and cross-language support are added afterwards, based on measurements. They affect these parts of the design:
+
+| Area | What changes |
+|------|--------------|
+| Speech recognition | Hebrew accuracy, and speech that switches between Hebrew and English |
+| OCR | Hebrew script, and frames with both scripts |
+| Embeddings | A text or multimodal representation that places both languages in one space, so that a query in one language finds content in the other |
+| Full-text search | The PostgreSQL text configuration (open decision 9) is per language |
+| Generation | Summaries and answers in the user's preferred language, with evidence that may be in another language |
+| Interface | Right-to-left layout |
+| Evaluation | A Hebrew and a cross-language test set, separate from the English one |
+
+Rules: no model is assumed to work equally well in both languages; models are chosen by evaluation; no multilingual infrastructure is built before it is needed. A language column, a per-language index or a translation step is a design decision for that later time.
+
+### 17.3 Summaries, transcripts and grounded answers
+
+**Transcript.** Phase 3 stores transcript text per segment for retrieval (Section 10.1). A transcript view needs the text in reading order with finer timestamps. Whether the per-segment text is enough, or a separate transcript record is needed, is open (decision 14).
+
+**Summary, topics, chapters.** These are generated from the indexed content of one video. Each chapter and each topic must point to the time span it was derived from, in the same way an answer cites moments.
+
+**Grounding rule for everything generated.** Section 7.3 requires an answer to cite moments returned by tools. The direction applies that to summaries, chapters and, later, assessment content, and adds two requirements that Section 7.3 does not have (an explicit "not enough evidence" reply, and marking generated text). Both are listed in Section 17.10, row 9:
+
+- generated text is based on retrieved content of the video, not on the model's general knowledge;
+- every timestamp shown to a user comes from stored data, never from model output;
+- when the evidence is insufficient, the system says so;
+- generated text is marked as AI-generated;
+- video-derived text stays untrusted input, as AGENTS.md requires.
+
+**Agents only where they earn their place.** A fixed pipeline (retrieve, then generate from the retrieved moments) is the simplest way to produce a grounded answer. Agentic orchestration is worth its cost and unpredictability where a task needs several steps or tools: multi-step reasoning, choosing between retrieval modalities, checking an answer against its evidence, or guiding assessment and feedback. The direction is to adopt it where it shows a measurable benefit over the fixed pipeline, and not for its own sake. Phase 5 and Section 7.3 stay as approved; how this applies to them is open decision 11.
+
+### 17.4 Knowledge assessment and adaptive learning (deferred)
+
+Deferred until retrieval and evidence grounding are validated, because every part of it depends on them: a question, its reference answer and the feedback all cite video evidence.
+
+What it would add:
+
+- generation of questions from one video, a chapter or a topic, in multiple-choice and open formats, each with stored supporting evidence;
+- a reference answer and a grading rubric per question;
+- semantic grading of open answers (correct, partially correct, incorrect) with an explanation and a confidence, and an explicit "cannot judge" result;
+- feedback that names the misunderstood concepts and links to the supporting moments;
+- per-user results over time, used to generate follow-up questions on weak topics.
+
+Quality controls it needs before any user sees it: detection of ambiguous or unsupported questions, a check that each reference answer is supported by the cited evidence, and a measure of grading consistency against human judgement.
+
+It stores personal learning data, so it depends on accounts and on the privacy requirements of Section 17.7. Its data model and grading approach are open (decision 20).
+
+### 17.5 External video sources (deferred)
+
+Direct upload of MP4 and WebM is the only ingestion path. Other sources are deferred until the core pipeline is built and validated.
+
+An external source is not one capability. [PRODUCT.md, Section 7](PRODUCT.md#7-external-video-sources) defines six separate activities, each needing its own permission. The table adds what each means for the system:
+
+| Level | Activity | Touches the media file |
+|-------|----------|------------------------|
+| 1 | Playback in the provider's official embedded player | No |
+| 2 | Reading metadata through a permitted API | No |
+| 3 | Navigating to a timestamp in the embedded player | No |
+| 4 | Reading an authorized transcript | No |
+| 5 | Accessing picture and sound for AI analysis | Yes |
+| 6 | Training on the content or creating derived datasets | Yes |
+
+Permission for one level does not imply any other. In particular, being able to play or embed a video (levels 1 to 3) does not permit transcribing it, level 5 or level 6. For YouTube in particular, an arbitrary link must not be assumed to allow full analysis.
+
+Rules. The second exists already; the other two are recorded with this direction:
+
+- no downloader, scraper or mechanism that works around a platform's restrictions is built;
+- the system does not fetch user-supplied URLs (AGENTS.md, SSRF). A source integration that needs a server-side fetch requires that rule to be revisited explicitly, with an allow-list of hosts;
+- no source-specific tables, interfaces or dependencies are added now.
+
+A later design would describe each source by the levels it really supports, and the interface would show the user exactly those.
+
+### 17.6 From local development to a web application and a hosted deployment
+
+Direction: the product works locally first (Section 13), and a hosted deployment is considered only after that. Section 1 limits the approved phases to one developer machine with no paid cloud resources and no horizontal scaling; everything below is outside them (Section 17.10, row 3). No cloud provider, hosting platform or frontend technology is chosen.
+
+- **Web application.** The library and the video workspace of PRODUCT.md are a product frontend. It is separate from the demo player of Section 8.3, which stays a plain static page for Phase 3. The frontend talks only to the backend's public API (Section 11.1), as the demo player does.
+- **Storage.** A hosted deployment would move video files to object storage behind the existing `VideoFileStorage` port (Section 10.2), and playback might need signed URLs or a CDN in place of the backend streaming bytes (Section 8.1).
+- **Processing.** Indexing is the expensive part. A hosted deployment needs a decision about where models run (CPU, GPU, or a hosted API), and separately scaled GPU workers are one of the triggers of Section 12 for introducing a broker.
+- **Constraint that stays:** no paid cloud resource is provisioned without explicit instruction (AGENTS.md).
+
+### 17.7 Prerequisites for public exposure
+
+The current system is for local development on a trusted network. It has no accounts, no access control and no rate limiting, and Section 11.5 lists what the upload endpoint lacks. **It is not ready for unrestricted public use.** What this means for a user is in [PRODUCT.md, Section 8](PRODUCT.md#8-before-public-exposure).
+
+Before any public exposure, a separate security and operations review must cover at least:
+
+| Area | Requirement |
+|------|-------------|
+| Identity | Authentication, session handling, and authorization on every request |
+| Ownership | Every video, and everything derived from it, belongs to a user; no user can read, search or cite another user's content. This includes vector search and generated answers. |
+| Abuse limits | Rate limiting, upload quotas, storage quotas, and limits on processing cost per user |
+| Uploads | The existing validation (Section 10.3), plus a decision on malware scanning; media files stay untrusted input to decoders |
+| Deletion and retention | Removing a video removes its file, its rows in both schemas, and all derived data; a stated retention policy |
+| Privacy | What is stored about users and their learning results, and for how long; what is sent to an external model provider, if one is used |
+| Transport and secrets | TLS, credential rotation, and secret management suited to a hosted deployment. Today secrets live only in the git-ignored `.env` (AGENTS.md); changing that needs a change to AGENTS.md (Section 17.10, row 10). |
+| Operations | Monitoring, alerting, backup and restore, recovery of failed background jobs, request correlation (Section 11.3, not implemented yet) |
+| AI safety | The prompt-injection rules of AGENTS.md, tested against real video-derived text |
+| Legal | Terms of use, and the content rights rules of Sections 17.5 and 17.9 |
+
+This list is a starting point for that review, not its result.
+
+### 17.8 Candidate evaluation metrics
+
+Section 9.2 lists the metrics of the approved phases, and they keep their approved definitions. The table below repeats them for context and adds **candidates** for the wider direction. No candidate is a commitment or has a threshold: which ones are used, and what counts as good enough, is decided when each capability is designed. The rule of Section 9.1 applies to all of them: no number is written before it is measured.
+
+| Capability | Candidate metrics |
+|------------|-------------------|
+| Speech recognition | Word error rate (WER), character error rate (CER), per language |
+| OCR | Character and word accuracy on labelled frames |
+| Retrieval | Recall@K, MRR, nDCG@K (as in Section 9.2); candidates: Precision@K, and a breakdown per language |
+| Moment localization | Temporal overlap (IoU), Recall@1 at IoU thresholds (as in Section 9.2) |
+| Cross-language retrieval | The retrieval metrics, with the query and the content in different languages |
+| Grounded answers | Groundedness (share of statements supported by the cited moments), citation correctness, rate of correct "not enough evidence" replies |
+| Summaries and chapters | Factual consistency with the source, coverage of the main topics, chapter boundary accuracy against human labels |
+| Assessment | Share of questions supported by evidence, ambiguity rate, agreement between automatic and human grading |
+| System | Indexing time per video-minute and search latency, p50 and p95 (as in Section 9.2); candidates: answer latency, cost per processed hour |
+
+### 17.9 Custom neural network: strategy
+
+Section 9 already fixes the principle (baseline first, adopt only if better) and the training-to-inference flow. This section adds the order of work and the limits on data.
+
+**Order:**
+
+1. Build the pipeline with existing pretrained models.
+2. Build an evaluation set.
+3. Measure the baseline, overall and per modality.
+4. Analyse the failures: where and why the baseline is wrong.
+5. Choose the task for a custom model from that analysis.
+6. Choose or build an authorized dataset for that task.
+7. Train, with the reproducibility rules of Section 9.4.
+8. Compare with the baseline on the held-out set.
+9. Adopt the model only if it is measurably better.
+
+**The task.** Section 9.3 names a moment-retrieval and re-ranking model, and Phase 6 is planned around it. That remains the approved plan. The direction asks that step 5 be allowed to point somewhere else, for example temporal localization only, multimodal fusion, or cross-language alignment. A change of task is a change to Section 9.3 and Phase 6, and needs approval (open decision 12).
+
+**Training data must be authorized.** Allowed sources are datasets whose licence permits the intended use, content the project owns, and content whose owner gave permission. **A video being publicly accessible is not permission to train on it.** User uploads are not used for training unless the user agreed to it explicitly. Dataset choice and its licence are recorded before training starts (open decisions 6 and 21).
+
+### 17.10 Differences from earlier sections
+
+Each line names a place where this direction and an earlier section do not fully agree. The earlier section stays in force until the proposed resolution is approved.
+
+| # | Earlier text | Direction | Proposed resolution |
+|---|--------------|-----------|---------------------|
+| 1 | Section 9.3 and Phase 6: the custom model is a moment-retrieval / re-ranking model. The same is stated in Section 2.1, the AGENTS.md project goal and the README. | The task should follow from failure analysis | Phase 6 and Section 9.3 stay as planned. The alternative is recorded as open decision 12 and evaluated before Phase 6 is implemented |
+| 2 | Phase 5 and Section 7.3: "Agentic RAG with LangGraph", used when the client requests an answer. Agentic RAG is also in the AGENTS.md project goal and the README. | Agents only with a measurable benefit | Phase 5 and Section 7.3 stay as planned. The alternative is recorded as open decision 11 and evaluated before Phase 5 is implemented |
+| 3 | Section 1: constraint "single developer machine, no paid cloud resources"; non-goals: accounts, multi-tenant isolation, horizontal scaling, production UI | A hosted product needs all of them changed | No change. They stay in force for the approved phases. Public exposure and hosting need their own approval (17.6, 17.7) |
+| 4 | Section 8.3: the player is a plain static page | A full web application | No change. The demo player stays; the product frontend is separate and future (17.6) |
+| 5 | Sections 11.1, 11.2, 7.4 and 14.1 define deletion (`409` while processing, index removal); Section 10.1 says it is not part of Phase 1; no phase includes it. No rename endpoint exists. | Users manage, rename and remove their content | Keep the approved semantics; decide the phase, future derived data and renaming (decision 13) |
+| 6 | Sections 6.2 and 10.1 store transcript text per segment for search | A readable transcript, summaries and chapters | Future design (decision 14) |
+| 7 | AGENTS.md: do not fetch user-supplied URLs | External sources | The rule stays. Revisit it explicitly if a source integration is ever approved (decision 18) |
+| 8 | Sections 1 to 16 name no language. Section 10.1 calls the `simple` text configuration a safe default for mixed-language OCR text. | English first for models, evaluation data and the baseline | **Resolved 2026-12-22:** English first is approved (Section 16, decided). The `simple` default is not changed by this |
+| 9 | Section 7.2 returns the top results with no relevance threshold. Section 7.3 generates an answer when the attempts run out. Section 11.1 exposes a status, with no failure explanation. | PRODUCT.md asks that search does not present weak matches as good ones (UC-06), that an answer can say "not enough evidence" (UC-10), that generated text is marked, and that a failed video shows a reason and next steps (UC-04) | Treat these as product requirements to be designed when the steps of Phases 2, 3 and 5 are planned. Until then the approved sections stand |
+| 10 | AGENTS.md: secrets live only in the git-ignored `.env` | A hosted deployment needs another form of secret management | The rule stays. Change it, with approval, only when a hosted deployment is approved |

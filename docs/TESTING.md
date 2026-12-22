@@ -55,7 +55,7 @@ Run from the repository root:
   - before a handler is chosen (Spring's own parse): a missing boundary, a body without its closing boundary and an invalid chunked encoding are `400`, while an unwritable Tomcat temporary directory (`VideoUploadHttpTest$ServerSideFailure`, permissions removed for the test and restored afterwards) is `500 UPLOAD_FAILED`, logged with class names only;
   - in the controller, after Tomcat recorded a read error: in `VideoUploadControllerTest`, `getParts()` failing with `BadRequestException` is `400 MALFORMED_MULTIPART` and not logged as a server error, with `FileNotFoundException` it is `500 UPLOAD_FAILED`; over real HTTP, a test-only filter records the error the way Tomcat does, and with the temporary directory unwritable the answer is `500` with the upload route as `instance` (the controller's mapping answered). The real client case on this path is the disconnect test.
 
-  The temporary directory tests are skipped when directory permissions are not enforced, that is when the tests run as root (as in the Ubuntu container command below). GitHub Actions is expected to run them, because it runs as a normal user (its last run, which predates these tests, skipped 1 test, like macOS); this is confirmed only by the first CI run that includes them. To run them on Linux locally, use the container as a normal user; the Docker socket on Docker Desktop is group `root`, hence `--group-add 0`:
+  The temporary directory tests are skipped when directory permissions are not enforced, that is when the tests run as root (as in the Ubuntu container command below). GitHub Actions runs them, because it runs as a normal user (the first run that included them skipped 1 test of 660, like macOS). To run them on Linux locally, use the container as a normal user; the Docker socket on Docker Desktop is group `root`, hence `--group-add 0`:
 
   ```bash
   REPO="$(git rev-parse --show-toplevel)"
@@ -172,3 +172,11 @@ The workflow runs exactly the commands above; see the CI section of the [README]
 - the scan script was tested with both BSD and GNU grep.
 
 The first run on a GitHub runner exposed the two macOS/Linux differences described above. Both are fixed and were verified in the Ubuntu 24.04 container.
+
+## Future: evaluation of AI capabilities (not implemented)
+
+**Nothing in this section exists yet.** No test, dataset, script or measured result covers search quality, speech recognition, OCR, answers, summaries or assessment. Every suite described above tests the backend and the ai-service skeleton only.
+
+AI evaluation starts with Phase 4 (ARCHITECTURE.md, Section 15). The planned metrics are in ARCHITECTURE.md, Section 9.2, and the candidate metrics for later capabilities are in Section 17.8. No number is written down before it is measured (Section 9.1).
+
+When evaluation is added, this section is replaced by the commands that run it.
