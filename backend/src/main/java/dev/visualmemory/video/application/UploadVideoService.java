@@ -22,36 +22,25 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 
 /**
  * Uploads a video: validates it, stores the file, then saves the video (UPLOADED) and its
- * ingestion job (PENDING) in one database transaction. It only orchestrates; validation, storage
- * and persistence are done by its collaborators.
+ * ingestion job (PENDING) in one new database transaction. It only orchestrates; the rules live in
+ * its collaborators. Flow and failure table: ARCHITECTURE §10.4.
  *
- * <p>Order and transactions (ARCHITECTURE §10.4):
  * <ol>
- *   <li>It refuses to run inside an existing transaction, before reading any input. Joining one
- *       would make its commit a no-op: the caller's transaction could still roll back after this
- *       service had reported success.</li>
- *   <li>Validation and the file write run without a transaction, so no database connection is
- *       held while a large file is received.</li>
- *   <li>The size saved is the number of bytes actually stored, never a size the client declared.</li>
- *   <li>Both rows are written in a new transaction, which is committed explicitly. The result is
- *       returned only after the commit returned.</li>
+ *   <li>Refuses to run inside an existing transaction, before reading any input.</li>
+ *   <li>Validates and stores the file with no transaction and no database connection held.</li>
+ *   <li>Saves the number of bytes actually stored, never a size the client declared.</li>
+ *   <li>Writes both rows in a new transaction and returns only after its commit returned.</li>
  * </ol>
  *
- * <p>The file and the database share no transaction, so this is not atomic. What it guarantees:
- * the stored file is deleted only when this upload created it (its {@code store} call returned)
- * and nothing of it can be committed: either no SQL of the upload ran, or its transaction was
- * rolled back successfully, without COMMIT ever being sent. Any failure once
- * the commit has started counts as an unknown outcome, whatever its type, and the file is kept: an
- * orphan file is better than a row pointing to a deleted file. Orphan files are not cleaned up
- * automatically, and nothing is retried.
+ * <p>Not atomic: the file and the database share no transaction. The guarantee is that the file
+ * is deleted only when this upload stored it and nothing of it can be committed; whenever that is
+ * not proven, the file is kept (an orphan file is better than a row pointing to a deleted file).
+ * Nothing is retried or cleaned up automatically.
  *
- * <p>Failures are thrown unchanged, except an unknown commit outcome
- * ({@link VideoUploadOutcomeUnknownException}). When the compensating delete fails, the original
- * failure is still the one thrown, with the delete failure added as suppressed. Logs name only
- * the video id or storage key and exception classes: exception messages may contain database
- * values or paths.
- *
- * <p>Stream ownership: the caller opens and closes {@code content}; this service never closes it.
+ * <p>Failures are rethrown unchanged, except an unknown commit outcome
+ * ({@link VideoUploadOutcomeUnknownException}). Logs name only the video id or storage key and
+ * exception classes, never exception messages, which may contain database values or paths. The
+ * caller owns {@code content} and closes it.
  */
 public class UploadVideoService {
 
@@ -108,22 +97,18 @@ public class UploadVideoService {
         StorageKey key = StorageKey.forVideo(videoId, upload.format());
 
         long storedBytes = storage.store(key, upload.content(), maxUploadBytes);
-        TransactionStatus transaction = saveInNewTransaction(key, upload, videoId, jobId, storedBytes);
+        TransactionStatus transaction = beginAndWriteRows(key, upload, videoId, jobId, storedBytes);
         commit(transaction, videoId);
         return new UploadedVideo(videoId, jobId, VideoStatus.UPLOADED);
     }
 
     /**
-     * Writes both rows in a new transaction and returns it open, ready to commit. Each repository
-     * call flushes, so the SQL has run. Covers every failure between the stored file and the commit:
-     * <ul>
-     *   <li>before the transaction began (clock, domain objects, begin): no SQL of this upload ran,
-     *       so the file is deleted;</li>
-     *   <li>inside the transaction: it is rolled back and, once the rollback succeeded, the file is
-     *       deleted. COMMIT was never sent.</li>
-     * </ul>
+     * Begins a new transaction, writes both rows (each repository call flushes) and returns the
+     * transaction ready to commit. The two catch blocks differ on purpose: a failure before the
+     * transaction began ran no SQL, so the file is deleted; a failure inside it is rolled back first,
+     * and the file is deleted only if the rollback succeeded. COMMIT is never sent here.
      */
-    private TransactionStatus saveInNewTransaction(
+    private TransactionStatus beginAndWriteRows(
             StorageKey key, ValidatedVideoUpload upload, VideoId videoId, JobId jobId, long storedBytes) {
         Video video;
         IngestionJob job;
@@ -150,11 +135,9 @@ public class UploadVideoService {
     }
 
     /**
-     * Joining a transaction would let the caller roll back after this service reported success.
-     * The guard in {@link #upload} prevents it; this check stops before any database write if it
-     * happens anyway. The status is then rolled back, which completes it as Spring requires for
-     * every status it returns; for a joined transaction that marks the caller's transaction
-     * rollback-only and never commits it.
+     * A joined transaction could still be rolled back by its owner after this service reported
+     * success. The guard in {@link #upload} prevents it; this stops before any write if it happens
+     * anyway. The rollback that follows completes the status, as Spring requires.
      */
     private static void requireNewTransaction(TransactionStatus transaction) {
         if (!transaction.isNewTransaction()) {
@@ -163,9 +146,8 @@ public class UploadVideoService {
     }
 
     /**
-     * A commit of a rollback-only transaction rolls back instead; for a locally marked one, Spring
-     * does that without throwing (AbstractPlatformTransactionManager#commit), which would look
-     * like success. So a rollback-only transaction is never committed here, but rolled back.
+     * Spring's commit of a status marked rollback-only locally rolls back without throwing
+     * (AbstractPlatformTransactionManager#commit), which would look like success.
      */
     private static void requireNotRollbackOnly(TransactionStatus transaction) {
         if (transaction.isRollbackOnly()) {

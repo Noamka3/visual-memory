@@ -1,13 +1,13 @@
 package dev.visualmemory.video.application;
 
+import static dev.visualmemory.video.application.TestVideoContent.mp4;
+import static dev.visualmemory.video.application.TestVideoContent.webm;
 import static dev.visualmemory.video.application.VideoUploadValidator.PREFIX_BYTES;
-import static dev.visualmemory.video.application.VideoUploadValidatorTest.mp4;
-import static dev.visualmemory.video.application.VideoUploadValidatorTest.webm;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-import dev.visualmemory.video.application.VideoUploadValidatorTest.TrackingStream;
-import dev.visualmemory.video.application.VideoUploadValidatorTest.TricklingStream;
+import dev.visualmemory.video.application.TestVideoContent.TrackingStream;
+import dev.visualmemory.video.application.TestVideoContent.TricklingStream;
 import dev.visualmemory.video.domain.StorageKey;
 import dev.visualmemory.video.domain.VideoId;
 import dev.visualmemory.video.infrastructure.LocalVideoFileStorage;

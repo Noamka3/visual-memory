@@ -1,7 +1,9 @@
 package dev.visualmemory.video.application;
 
+import static dev.visualmemory.video.application.TestVideoContent.mp4;
+import static dev.visualmemory.video.application.TestVideoContent.stream;
+import static dev.visualmemory.video.application.TestVideoContent.webm;
 import static dev.visualmemory.video.application.VideoHeaders.REAL_MKV;
-import static dev.visualmemory.video.application.VideoHeaders.REAL_MP4;
 import static dev.visualmemory.video.application.VideoHeaders.REAL_WEBM;
 import static dev.visualmemory.video.application.VideoHeaders.concat;
 import static dev.visualmemory.video.application.VideoHeaders.hex;
@@ -9,13 +11,15 @@ import static dev.visualmemory.video.application.VideoUploadValidator.PREFIX_BYT
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import dev.visualmemory.video.application.TestVideoContent.TrackingStream;
+import dev.visualmemory.video.application.TestVideoContent.TricklingStream;
 import dev.visualmemory.video.application.VideoUploadRejectedException.Reason;
 import dev.visualmemory.video.domain.VideoFormat;
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.Arrays;
-import java.util.Random;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -272,89 +276,13 @@ class VideoUploadValidatorTest {
                 .satisfies(ex -> assertThat(((VideoUploadRejectedException) ex).reason()).isEqualTo(reason));
     }
 
-    /** A valid MP4 start followed by deterministic pseudo-random bytes, {@code length} in total. */
-    static byte[] mp4(int length) {
-        return padded(REAL_MP4, length);
-    }
-
-    static byte[] webm(int length) {
-        return padded(REAL_WEBM, length);
-    }
-
-    private static byte[] padded(byte[] header, int length) {
-        byte[] bytes = new byte[length];
-        new Random(length).nextBytes(bytes);
-        System.arraycopy(header, 0, bytes, 0, Math.min(header.length, length));
-        return bytes;
-    }
-
-    private static InputStream stream(byte[] bytes) {
-        return new ByteArrayInputStream(bytes);
-    }
-
     private static byte[] readInSmallChunks(InputStream in) throws IOException {
-        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
         byte[] chunk = new byte[13];
         for (int read; (read = in.read(chunk, 0, chunk.length)) != -1; ) {
             out.write(chunk, 0, read);
         }
         return out.toByteArray();
-    }
-
-    /** Returns at most {@code maxPerRead} bytes per call, like a slow network stream. */
-    static final class TricklingStream extends InputStream {
-
-        private final ByteArrayInputStream source;
-        private final int maxPerRead;
-
-        TricklingStream(byte[] bytes, int maxPerRead) {
-            this.source = new ByteArrayInputStream(bytes);
-            this.maxPerRead = maxPerRead;
-        }
-
-        @Override
-        public int read() {
-            return source.read();
-        }
-
-        @Override
-        public int read(byte[] buffer, int offset, int count) {
-            return source.read(buffer, offset, Math.min(count, maxPerRead));
-        }
-    }
-
-    /** Counts the bytes read and records whether it was closed. */
-    static final class TrackingStream extends ByteArrayInputStream {
-
-        long bytesRead;
-        boolean closed;
-
-        TrackingStream(byte[] bytes) {
-            super(bytes);
-        }
-
-        @Override
-        public synchronized int read() {
-            int value = super.read();
-            if (value >= 0) {
-                bytesRead++;
-            }
-            return value;
-        }
-
-        @Override
-        public synchronized int read(byte[] buffer, int offset, int count) {
-            int read = super.read(buffer, offset, count);
-            if (read > 0) {
-                bytesRead += read;
-            }
-            return read;
-        }
-
-        @Override
-        public void close() {
-            closed = true;
-        }
     }
 
     /** Delivers {@code prefix}, then fails like a dropped connection. */

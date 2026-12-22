@@ -1,6 +1,6 @@
 package dev.visualmemory.video.application;
 
-import static dev.visualmemory.video.application.VideoUploadValidatorTest.mp4;
+import static dev.visualmemory.video.application.TestVideoContent.mp4;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;

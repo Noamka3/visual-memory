@@ -1,8 +1,9 @@
 package dev.visualmemory.video.application;
 
+import static dev.visualmemory.video.application.TestVideoContent.mp4;
+import static dev.visualmemory.video.application.TestVideoContent.stream;
+import static dev.visualmemory.video.application.TestVideoContent.webm;
 import static dev.visualmemory.video.application.VideoUploadValidator.PREFIX_BYTES;
-import static dev.visualmemory.video.application.VideoUploadValidatorTest.mp4;
-import static dev.visualmemory.video.application.VideoUploadValidatorTest.webm;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -12,8 +13,8 @@ import dev.visualmemory.ingestion.domain.IngestionJobRepository;
 import dev.visualmemory.ingestion.domain.JobStatus;
 import dev.visualmemory.support.TestcontainersConfiguration;
 import dev.visualmemory.support.UnreachableAiServiceConfiguration;
-import dev.visualmemory.video.application.VideoUploadValidatorTest.TrackingStream;
-import dev.visualmemory.video.application.VideoUploadValidatorTest.TricklingStream;
+import dev.visualmemory.video.application.TestVideoContent.TrackingStream;
+import dev.visualmemory.video.application.TestVideoContent.TricklingStream;
 import dev.visualmemory.video.domain.StorageKey;
 import dev.visualmemory.video.domain.Video;
 import dev.visualmemory.video.domain.VideoFormat;
@@ -42,7 +43,6 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.function.Consumer;
-import java.util.function.Supplier;
 import java.util.stream.Stream;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.AfterEach;
@@ -221,15 +221,18 @@ class UploadVideoServiceIntegrationTest {
 
             UploadedVideo result = uploadVideoService.upload(TITLE, MP4, stream(content));
 
+            // The context's storage is a per-run temporary directory (test application.properties).
             StorageKey key = StorageKey.forVideo(result.videoId(), VideoFormat.MP4);
             try (InputStream stored = contextStorage.open(key).getInputStream()) {
                 assertThat(stored.readAllBytes()).isEqualTo(content);
+                Video saved = videos.findById(result.videoId()).orElseThrow();
+                assertThat(saved.createdAt()).isBetween(before.minusSeconds(1), Instant.now());
+                assertThat(saved.createdAt().getNano() % 1000).as("the clock ticks in microseconds").isZero();
+                assertThat(jobs.findLatestForVideo(result.videoId())).map(IngestionJob::status)
+                        .contains(JobStatus.PENDING);
+            } finally {
+                contextStorage.delete(key);
             }
-            Video saved = videos.findById(result.videoId()).orElseThrow();
-            assertThat(saved.createdAt()).isBetween(before.minusSeconds(1), Instant.now());
-            assertThat(saved.createdAt().getNano() % 1000).as("the clock ticks in microseconds").isZero();
-            assertThat(jobs.findLatestForVideo(result.videoId())).map(IngestionJob::status).contains(JobStatus.PENDING);
-            contextStorage.delete(key);
         }
     }
 
@@ -240,46 +243,37 @@ class UploadVideoServiceIntegrationTest {
         void writesTheFileWithoutATransactionOrADatabaseConnection() throws SQLException {
             HikariDataSource pool = dataSource.unwrap(HikariDataSource.class);
             assertThat(pool.getPoolName()).isEqualTo(POOL);
-            List<String> duringStore = new ArrayList<>();
-            List<Object> duringAdd = new ArrayList<>();
+            List<TransactionSnapshot> duringStore = new ArrayList<>();
+            List<TransactionSnapshot> duringAdd = new ArrayList<>();
             VideoFileStorage recordingStorage = new ForwardingStorage(storage) {
                 @Override
                 public long store(StorageKey key, InputStream content, long maxBytes) {
-                    duringStore.add("transaction active: " + TransactionSynchronizationManager.isActualTransactionActive());
-                    duringStore.add("synchronization active: " + TransactionSynchronizationManager.isSynchronizationActive());
-                    duringStore.add("bound resources: " + TransactionSynchronizationManager.getResourceMap().size());
-                    duringStore.add("active connections: " + pool.getHikariPoolMXBean().getActiveConnections());
+                    duringStore.add(TransactionSnapshot.take(pool, entityManagerFactory));
                     return super.store(key, content, maxBytes);
                 }
             };
-            Supplier<Object> recordTransaction = () -> List.of(
-                    TransactionSynchronizationManager.isActualTransactionActive(),
-                    TransactionSynchronizationManager.getResource(entityManagerFactory),
-                    pool.getHikariPoolMXBean().getActiveConnections());
             VideoRepository recordingVideos = new ForwardingVideos(videos) {
                 @Override
                 public void add(Video video) {
-                    duringAdd.add(recordTransaction.get());
+                    duringAdd.add(TransactionSnapshot.take(pool, entityManagerFactory));
                     super.add(video);
                 }
             };
             IngestionJobRepository recordingJobs = jobsAdding(job -> {
-                duringAdd.add(recordTransaction.get());
+                duringAdd.add(TransactionSnapshot.take(pool, entityManagerFactory));
                 jobs.add(job);
             });
 
             service(recordingStorage, recordingVideos, recordingJobs, transactionManager, FIXED_CLOCK)
                     .upload(TITLE, MP4, stream(mp4(PREFIX_BYTES)));
 
-            assertThat(duringStore).containsExactly("transaction active: false", "synchronization active: false",
-                    "bound resources: 0", "active connections: 0");
+            assertThat(duringStore).containsExactly(TransactionSnapshot.NONE);
             assertThat(duringAdd).hasSize(2);
-            @SuppressWarnings("unchecked")
-            List<Object> first = (List<Object>) duringAdd.get(0);
-            assertThat(first.get(0)).as("transaction active during add").isEqualTo(true);
-            assertThat(first.get(1)).as("an entity manager is bound to the transaction").isNotNull();
-            assertThat((Integer) first.get(2)).as("the measurement sees the connection in use").isPositive();
-            assertThat(duringAdd.get(1)).as("both rows are written in the same transaction").isEqualTo(first);
+            TransactionSnapshot videoInsert = duringAdd.get(0);
+            assertThat(videoInsert.transactionActive()).isTrue();
+            assertThat(videoInsert.entityManager()).as("an entity manager is bound to the transaction").isNotNull();
+            assertThat(videoInsert.activeConnections()).as("the measurement sees the connection in use").isPositive();
+            assertThat(duringAdd.get(1)).as("both rows are written in the same transaction").isEqualTo(videoInsert);
         }
 
         @Test
@@ -596,6 +590,25 @@ class UploadVideoServiceIntegrationTest {
         }
     }
 
+    /**
+     * What the current thread holds at one moment: an active transaction, the entity manager bound
+     * to it (if any), the number of bound transaction resources, and the pool's connections in use.
+     */
+    private record TransactionSnapshot(boolean transactionActive, boolean synchronizationActive,
+            Object entityManager, int boundResources, int activeConnections) {
+
+        static final TransactionSnapshot NONE = new TransactionSnapshot(false, false, null, 0, 0);
+
+        static TransactionSnapshot take(HikariDataSource pool, EntityManagerFactory entityManagerFactory) {
+            return new TransactionSnapshot(
+                    TransactionSynchronizationManager.isActualTransactionActive(),
+                    TransactionSynchronizationManager.isSynchronizationActive(),
+                    TransactionSynchronizationManager.getResource(entityManagerFactory),
+                    TransactionSynchronizationManager.getResourceMap().size(),
+                    pool.getHikariPoolMXBean().getActiveConnections());
+        }
+    }
+
     private UploadVideoService service() {
         return service(storage, videos, jobs, transactionManager, FIXED_CLOCK);
     }
@@ -618,10 +631,6 @@ class UploadVideoServiceIntegrationTest {
                 return jobs.findLatestForVideo(videoId);
             }
         };
-    }
-
-    private static InputStream stream(byte[] bytes) {
-        return new ByteArrayInputStream(bytes);
     }
 
     private void assertNothingSaved() {

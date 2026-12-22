@@ -1,7 +1,7 @@
 package dev.visualmemory.video.application;
 
+import static dev.visualmemory.video.application.TestVideoContent.mp4;
 import static dev.visualmemory.video.application.VideoUploadValidator.PREFIX_BYTES;
-import static dev.visualmemory.video.application.VideoUploadValidatorTest.mp4;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
@@ -15,7 +15,7 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import dev.visualmemory.ingestion.domain.IngestionJobRepository;
-import dev.visualmemory.video.application.VideoUploadValidatorTest.TrackingStream;
+import dev.visualmemory.video.application.TestVideoContent.TrackingStream;
 import dev.visualmemory.video.domain.StorageKey;
 import dev.visualmemory.video.domain.Video;
 import dev.visualmemory.video.domain.VideoRepository;
@@ -74,7 +74,7 @@ class UploadVideoServiceTest {
         TransactionStatus joined = new SimpleTransactionStatus(false);
         when(transactionManager.getTransaction(any(TransactionDefinition.class))).thenReturn(joined);
 
-        assertThatThrownBy(() -> service.upload("Lecture", "video/mp4", new TrackingStream(content)))
+        assertThatThrownBy(this::upload)
                 .isExactlyInstanceOf(IllegalStateException.class)
                 .hasMessage("upload must run in its own new transaction");
 
@@ -91,7 +91,7 @@ class UploadVideoServiceTest {
         doThrow(insertFailure).when(videos).add(any(Video.class));
         doThrow(rollbackFailure).when(transactionManager).rollback(newTransaction);
 
-        assertThatThrownBy(() -> service.upload("Lecture", "video/mp4", new TrackingStream(content)))
+        assertThatThrownBy(this::upload)
                 .isSameAs(insertFailure)
                 .satisfies(failure -> assertThat(failure.getSuppressed()).containsExactly(rollbackFailure));
 
@@ -104,7 +104,7 @@ class UploadVideoServiceTest {
         StackOverflowError error = new StackOverflowError("simulated");
         doThrow(error).when(jobs).add(any());
 
-        assertThatThrownBy(() -> service.upload("Lecture", "video/mp4", new TrackingStream(content))).isSameAs(error);
+        assertThatThrownBy(this::upload).isSameAs(error);
 
         verify(transactionManager).rollback(newTransaction);
         verify(storage).delete(any(StorageKey.class));
@@ -114,7 +114,7 @@ class UploadVideoServiceTest {
     void aFailedCommitIsNeverFollowedByARollbackOrADelete() {
         doThrow(new TransactionSystemException("simulated")).when(transactionManager).commit(newTransaction);
 
-        assertThatThrownBy(() -> service.upload("Lecture", "video/mp4", new TrackingStream(content)))
+        assertThatThrownBy(this::upload)
                 .isExactlyInstanceOf(VideoUploadOutcomeUnknownException.class);
 
         verify(transactionManager, never()).rollback(any());
@@ -128,7 +128,7 @@ class UploadVideoServiceTest {
         doThrow(insertFailure).when(videos).add(any(Video.class));
         doThrow(rollbackError).when(transactionManager).rollback(newTransaction);
 
-        assertThatThrownBy(() -> service.upload("Lecture", "video/mp4", new TrackingStream(content)))
+        assertThatThrownBy(this::upload)
                 .isSameAs(insertFailure)
                 .satisfies(failure -> assertThat(failure.getSuppressed()).containsExactly(rollbackError));
 
@@ -142,7 +142,7 @@ class UploadVideoServiceTest {
         doThrow(insertFailure).when(videos).add(any(Video.class));
         doThrow(deleteError).when(storage).delete(any(StorageKey.class));
 
-        assertThatThrownBy(() -> service.upload("Lecture", "video/mp4", new TrackingStream(content)))
+        assertThatThrownBy(this::upload)
                 .isSameAs(insertFailure)
                 .satisfies(failure -> assertThat(failure.getSuppressed()).containsExactly(deleteError));
     }
@@ -152,7 +152,7 @@ class UploadVideoServiceTest {
         OutOfMemoryError error = new OutOfMemoryError("simulated");
         doThrow(error).when(transactionManager).commit(newTransaction);
 
-        assertThatThrownBy(() -> service.upload("Lecture", "video/mp4", new TrackingStream(content))).isSameAs(error);
+        assertThatThrownBy(this::upload).isSameAs(error);
 
         verify(transactionManager, never()).rollback(any());
         verify(storage, never()).delete(any());
@@ -165,5 +165,9 @@ class UploadVideoServiceTest {
                 new VideoUploadValidator(), storage, videos, jobs, transactionManager, CLOCK, limit))
                 .isExactlyInstanceOf(IllegalArgumentException.class)
                 .hasMessage("max upload size must be at least 1 byte");
+    }
+
+    private UploadedVideo upload() {
+        return service.upload("Lecture", "video/mp4", new TrackingStream(content));
     }
 }
