@@ -47,6 +47,49 @@ Run from the repository root:
 - **Connection timeout:** the class also sets `spring.datasource.hikari.connection-timeout=2000`. A defect that leaves transactions open exhausts the pool; with the default 30 seconds per test the suite hangs instead of failing (found by the deliberate-defect check). Keep it.
 - **Not covered by a real database failure:** a COMMIT that fails inside PostgreSQL (for example a deferred constraint) is simulated with a wrapped transaction manager; the schema has no deferred constraints.
 
+## Upload API tests
+
+- **`VideoUploadControllerTest`** (`@WebMvcTest`, mocked `UploadVideoService`): the response, the request-shape rules, the stream handling and every failure → status, `code`, fixed `detail` and `instance`. Each failure carries a marker string in its message and in the request; the test asserts it never reaches a response body or the log. MockMvc's multipart builder reads every part's content itself while building the request, so the parts that fail to open or to close are "armed" only after the request is built.
+- **`VideoUploadHttpTest`** (real embedded Tomcat on a random port, Testcontainers database): multipart parsing, limits, malformed bodies (also an invalid chunked encoding over a raw socket), a client that disconnects, and the container error page, which MockMvc cannot show. A client that disconnects gets no response, so the test waits until the server has finished that request (a `ServletRequestListener` bean counts finished requests that carry a test header, so a late notice from another test's request cannot satisfy the wait) before it checks the result and the log. After every rejected request it checks that no rows were added, that `videos/` and `.incoming/` gained no file, and that no multipart temporary file (`upload_*`) is left in Tomcat's temporary directory (`ServletContext.TEMPDIR`; Tomcat deletes them when the request ends, which can be just after the response, so the check polls for up to 5 s).
+- **Client fault or server failure.** A failure to receive the upload is not mapped to `400` as a whole. The tests pair each client case with an internal one on both paths:
+  - before a handler is chosen (Spring's own parse): a missing boundary, a body without its closing boundary and an invalid chunked encoding are `400`, while an unwritable Tomcat temporary directory (`VideoUploadHttpTest$ServerSideFailure`, permissions removed for the test and restored afterwards) is `500 UPLOAD_FAILED`, logged with class names only;
+  - in the controller, after Tomcat recorded a read error: in `VideoUploadControllerTest`, `getParts()` failing with `BadRequestException` is `400 MALFORMED_MULTIPART` and not logged as a server error, with `FileNotFoundException` it is `500 UPLOAD_FAILED`; over real HTTP, a test-only filter records the error the way Tomcat does, and with the temporary directory unwritable the answer is `500` with the upload route as `instance` (the controller's mapping answered). The real client case on this path is the disconnect test.
+
+  The temporary directory tests are skipped when directory permissions are not enforced, that is when the tests run as root (as in the Ubuntu container command below). GitHub Actions is expected to run them, because it runs as a normal user (its last run, which predates these tests, skipped 1 test, like macOS); this is confirmed only by the first CI run that includes them. To run them on Linux locally, use the container as a normal user; the Docker socket on Docker Desktop is group `root`, hence `--group-add 0`:
+
+  ```bash
+  REPO="$(git rev-parse --show-toplevel)"
+  docker run --rm -u 1000:0 --group-add 0 -e HOME=/tmp/home -v "${REPO}:/repo:ro" -v /var/run/docker.sock:/var/run/docker.sock \
+    -e TESTCONTAINERS_HOST_OVERRIDE=host.docker.internal eclipse-temurin:21-jdk-noble \
+    bash -c 'mkdir -p /tmp/home /tmp/work && cd /repo && tar --exclude=./backend/target --exclude=./ai-service/.venv --exclude=./.git --exclude=./data -cf - . | tar -xf - -C /tmp/work && cd /tmp/work/backend && ./mvnw -B test -Dtest="VideoUploadHttpTest*"'
+  ```
+- **`ProblemErrorControllerTest`** gives the error page every attribute Tomcat records (status, exception, request URI, message, servlet name) plus a query string, each carrying a marker, and checks that the body has only the fixed fields and code, `instance: about:blank`, and that no marker reaches the body or the log.
+- **One limit at a time.** The class runs with a 1 MB upload limit (file ≤ 1 MiB, request ≤ 2 MiB) and `server.tomcat.max-http-form-post-size=64KB`. Each limit test is built so that only one limit can be the cause, and has a control just under it that gets past parsing. The service checks the file size too and answers with the same `413` and code; a container rejection is told apart by `instance: about:blank` (parsing failed before a route matched), the service's by the upload route:
+
+  | Limit | Over (→ `413`) | Control (passes parsing) |
+  |-------|----------------|--------------------------|
+  | File part (1 MiB) | one file of 1 MiB + 1 in a ~1 MiB request | one file of exactly 1 MiB → `201` |
+  | Whole request (2 MiB) | file parts of 1000, 1000 and 50 KiB (each under the file limit; at most 8 KiB over in total) | two 1000 KiB file parts, less than 64 KiB under → `400 DUPLICATE_FIELD` |
+  | Form POST (64 KB) | a 100 KiB `title`, far below both other limits | a 60 KiB `title` → `400 INVALID_TITLE` |
+  | Part count (50, Tomcat default) | 51 small parts | (the accepted uploads have 2) |
+  | Part header (512 bytes, Tomcat default) | a field name of 600 characters | (normal headers) |
+
+  Not tested: a body more than `maxSwallowSize` (2 MB) past a limit, which gets a connection reset instead of a `413` (ARCHITECTURE 11.5).
+
+- **`MultipartFailuresTest`** classifies the cause chains that embedded Tomcat 11 produced in a probe (a throwaway copy of the app, not kept):
+
+  | Request | Cause chain |
+  |---------|-------------|
+  | No `boundary` parameter | `MultipartException` ← `FileUploadException` |
+  | Body without its closing boundary | `MultipartException` ← `IOFileUploadException` ← `MalformedStreamException` |
+  | Client disconnects mid-body | `IOFileUploadException` ← `ClientAbortException` ← `EOFException`, thrown by `getParts()` in the controller (see ARCHITECTURE 11.5) |
+  | Invalid chunked encoding | `FileUploadException` ← `BadRequestException`, also from `getParts()` |
+  | Unwritable temporary directory | `MultipartException` ← `IOFileUploadException` ← `FileNotFoundException` |
+  | File, request, part count or part header over a limit | `MaxUploadSizeExceededException` ← the matching Tomcat limit exception |
+
+  The same probe showed that Tomcat drops parts without a name, that a wrong boundary parses as zero parts, and that the `maxFileSize` limit also applies to text fields. The two read failures were found by the independent review: Tomcat records an error on the request, so Spring does not throw the `MultipartException` and the controller's own `getParts()` call fails instead. The first version of the disconnect test checked nothing after closing its socket and passed anyway.
+- **E2E** (`test_backend_video_upload_e2e.py`): uploads a small MP4 to the packaged jar and checks the `201` response, the stored bytes in the isolated storage directory and both rows in the isolated database; a rejected upload returns a problem and stores nothing.
+
 ## End-to-end tests
 
 `ai-service/tests/e2e/` checks the backend jar, the ai-service and an isolated database together. It lives in the ai-service test tree because it reuses that tree's Testcontainers setup, the database bootstrap and the stalling TCP proxy, along with the pinned Python dependencies. It needs no extra tooling.
@@ -59,7 +102,8 @@ What a run does:
 4. Checks these scenarios:
    - **healthy stack:** the backend's `ai-service`, readiness and root health groups are `UP`;
    - **database hangs mid-query:** a TCP proxy stops forwarding after the first query. Python readiness returns `503` and the backend's `ai-service` group returns `DOWN`, both within the 3 s budget (+0.5 s margin). Backend liveness is unaffected, the stalled connections are released, and the backend logs no transport failure;
-   - **ai-service stopped:** the `ai-service` group is `DOWN`, while liveness and readiness stay `UP`.
+   - **ai-service stopped:** the `ai-service` group is `DOWN`, while liveness and readiness stay `UP`;
+   - **video upload:** `POST /api/v1/videos` stores the file and both rows; a rejected upload stores nothing.
 5. Scans all logs for the run's random passwords.
 
 Details:
