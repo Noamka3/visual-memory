@@ -862,7 +862,7 @@ The database repeats the application's validation as a last line of defence, so 
 **Limits (threat model: bugs and malformed keys, not a local attacker who can write to the storage directory):**
 - **Check, then use:** `open` checks with `NOFOLLOW_LINKS` that the entry is a regular file, then returns a resource that opens it later. A process that can write to the directory could swap the file in between. Only the backend writes there.
 - **Durability:** the file's data is flushed before it is published, but the directory entry created by the link is not flushed. After an operating system crash or power loss, a file can be missing even though `store` returned. A disk that acknowledges writes it has only cached is not covered either.
-- **Leftovers in `.incoming/`:** a file is left there if the process is killed while writing, or if removing the temporary name fails. When that happens after the link was created, the leftover is a second name of the stored file, so `delete` does not free its space until the leftover is removed. There is no automatic cleanup yet: it is risky if two instances ever share the directory. It is a future recovery task, together with orphan files from uploads whose transaction did not commit (step 1.6).
+- **Leftovers in `.incoming/`:** a file is left there if the process is killed while writing, or if removing the temporary name fails. When that happens after the link was created, the leftover is a second name of the stored file, so `delete` does not free its space until the leftover is removed. There is no automatic cleanup yet: it is risky if two instances ever share the directory. It is a future recovery task, together with orphan files from uploads (10.4).
 - `delete` removes whatever entry is under the key; on a symbolic link it removes the link itself, never its target.
 - Upload limits (max size, allowed container types) are enforced by backend before writing. Codec validation is deferred to the processing phase (see the adjustment in 10.1).
 
@@ -901,6 +901,55 @@ WebM is a subset of Matroska in the same EBML container; the DocType is the only
 - size threshold 0: file parts always go to a temporary file in the container's temporary directory, never to memory. The upload is therefore written to disk twice (temporary file, then video storage).
 
 Tomcat enforces these limits while parsing, on the bytes it actually receives. The validator does not check size. `VideoFileStorage.store` enforces the limit again on the complete content, including the replayed prefix. Tomcat also limits text fields to `maxPostSize` (2 MiB by default) and a request to 50 parts. Step 1.7 verifies the multipart limits with real HTTP requests: a large file, a large text field, and cleanup of temporary files.
+
+### 10.4 Upload service: file and database consistency (backend)
+
+`UploadVideoService` (application layer, plain Java, wired by `UploadVideoServiceConfiguration`) orchestrates an upload and adds no rules of its own: validation is `VideoUploadValidator`'s, storage `VideoFileStorage`'s, the rows' invariants the domain's. It depends on ports and on Spring's `PlatformTransactionManager` interface, never on JPA or the local storage adapter.
+
+```
+upload(title, contentType, stream)
+ 0. guard: an active transaction already exists → IllegalStateException (nothing read)
+ 1. validate                                  no transaction, no connection
+ 2. new VideoId, JobId, StorageKey            server-generated
+ 3. size = storage.store(key, stream, VIDEO_MAX_UPLOAD_SIZE)   no transaction, no connection
+    ── until commit: failure before begin → delete; inside the transaction → rollback, then delete only if the rollback succeeded ──
+ 4. now = clock.instant()                     the same instant for both rows
+ 5. begin a new transaction (PROPAGATION_REQUIRED, checked to be new)
+      videos.add(UPLOADED) → flush            the SQL runs; nothing is visible yet
+      jobs.add(PENDING)    → flush
+      rollback-only?  → roll back, fail
+ 6. commit                                    any failure here = unknown outcome
+ 7. return {videoId, jobId, UPLOADED}         only after commit returned
+```
+
+**Transactions:**
+- No transaction is open, and no connection is held, while the client's bytes are validated and written: a slow 1 GB upload never ties up a pooled connection (tested with the Hikari pool's active-connection count).
+- Flush is not commit: each repository `add` flushes, so constraint errors surface inside the transaction, but nothing is visible or durable until COMMIT.
+- **Never joins an outer transaction.** Joined, its commit would be a no-op and the caller could still roll back after the service reported success. The service checks `TransactionSynchronizationManager.isActualTransactionActive()` before reading anything. If the status it gets is still not a new transaction, it stops before any write and completes the status with `rollback`, as Spring requires; for a joined status that marks the outer transaction rollback-only and never commits it.
+- **Rollback-only is checked before commit.** Spring's `commit` of a status marked rollback-only *locally* rolls back without throwing (`AbstractPlatformTransactionManager#commit`), which would look like success. A marked transaction is rolled back explicitly and the upload fails.
+- The commit uses explicit `getTransaction`/`commit`/`rollback` calls rather than `TransactionTemplate`, so the code can tell "failed before COMMIT was sent" from "failed during commit". The rule from the Phase 1 plan is unchanged: the file is written before the transaction.
+- `Clock` is a bean (`TimeConfiguration`): UTC, ticking in whole microseconds like PostgreSQL's timestamps, so the instant saved is the instant read back. Tests use a fixed clock.
+
+**When the stored file is deleted.** Only when both hold: this upload created it (its `store` call returned), and nothing of it can be committed: either no SQL of the upload ran yet (the failure came before the transaction began), or its transaction was rolled back successfully without COMMIT ever being sent. A failed rollback is not treated as that proof, as a precaution: what state it leaves the connection in is not verified, so the file is then kept.
+
+| Failure | Rows | File | Thrown |
+|---|---|---|---|
+| Validation | none | never written | `VideoUploadRejectedException` |
+| Too large, read or write failure | none | the storage removes only its own temporary file | the storage exception |
+| A file already exists under the key | none | untouched (not this upload's) | `VideoStorageException` |
+| Clock, domain object, begin | none | **deleted** | the original failure |
+| Insert, rollback-only, not a new transaction | none (rolled back) | **deleted** after the rollback succeeded | the original failure |
+| …and the rollback fails | not proven | **kept** | the original failure, with the rollback failure as suppressed |
+| Any failure once commit was called, whatever its type | unknown | **kept** | a `RuntimeException` becomes `VideoUploadOutcomeUnknownException` (fixed message, the video id); an `Error` propagates unchanged |
+| The compensating delete fails | none | orphan | the original failure, with the delete failure as suppressed |
+| Crash between the file write and the commit | none | orphan | — |
+| Crash after the commit, before the response | committed | kept | the client may upload again and create a duplicate |
+
+**Why an unknown commit keeps the file:** a commit can fail after the data was committed: the database's reply can be lost (the Spring Framework reference, chapter "Resilience", section "Combining @Retryable with Other Annotations", describes a committed transaction whose reply was lost, surfacing as `TransactionSystemException`), or an after-commit callback can throw. So the exception type, `UnexpectedRollbackException` included, is not trusted as proof of a rollback. An orphan file costs only disk space; a row pointing to a deleted file is a broken video.
+
+**What this does not guarantee.** The file system and the database share no transaction, so the upload is **not atomic** across them. The guarantee is one-directional: the service never deletes a file that a committed row may point to. Orphan files remain possible (the cases above, and the `.incoming/` leftovers of 10.2). There is no automatic cleanup, reconciliation, retry or idempotency key yet; all are future work that needs approval. A recovery tool would compare `videos/` with `core.videos` and remove only files older than any upload in progress.
+
+**Logs:** a warning for an unknown commit outcome (video id and exception class) or a failed rollback (storage key and exception class), and an error for a failed delete (storage key and exception class). Exception messages are never logged by the service and never returned to clients: database messages can contain row values, and storage causes can contain paths.
 
 ---
 

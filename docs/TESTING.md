@@ -40,6 +40,13 @@ Run from the repository root:
 - **Not covered by tests:** a `FileChannel` that writes only part of a buffer. `FileChannel` cannot be replaced in a test, so the loop in `writeFully` is checked by reading the code only. A hard-link failure across two filesystems cannot be tested either; the startup probe is there for that case. For the same reason, no test notices if the probe links inside one directory instead of from `.incoming/` into `videos/`: the deliberate-defect check confirmed this, so that detail is checked by reading the code.
 - **Time limit:** `LocalVideoFileStorageTest` has a class-level `@Timeout` in a separate thread. A broken size check can loop forever, and without the limit the suite would hang instead of failing (found by the deliberate-defect check).
 
+## Upload service tests
+
+- **`UploadVideoServiceIntegrationTest`** builds the service by hand from the real beans (Testcontainers database) and a `LocalVideoFileStorage` in `@TempDir`, wrapping one collaborator per test to inject a failure: a repository that throws, a storage whose delete fails, a transaction manager whose commit commits and then throws. Its `SpringBean` tests use the real wired bean.
+- **Connection measurement:** the test that proves no connection is held during the file write reads the Hikari pool's active connections. The class sets its own `spring.datasource.hikari.pool-name`, which gives it its own Spring context and pool, so no other test class uses that pool; the test asserts the pool name and checks that the count is positive during the inserts (a control that the measurement works). Keep that property unique to the class.
+- **Connection timeout:** the class also sets `spring.datasource.hikari.connection-timeout=2000`. A defect that leaves transactions open exhausts the pool; with the default 30 seconds per test the suite hangs instead of failing (found by the deliberate-defect check). Keep it.
+- **Not covered by a real database failure:** a COMMIT that fails inside PostgreSQL (for example a deferred constraint) is simulated with a wrapped transaction manager; the schema has no deferred constraints.
+
 ## End-to-end tests
 
 `ai-service/tests/e2e/` checks the backend jar, the ai-service and an isolated database together. It lives in the ai-service test tree because it reuses that tree's Testcontainers setup, the database bootstrap and the stalling TCP proxy, along with the pinned Python dependencies. It needs no extra tooling.
