@@ -8,7 +8,6 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.Part;
 import java.io.IOException;
 import java.io.InputStream;
-import java.net.URI;
 import java.util.Objects;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -43,7 +42,7 @@ import org.springframework.web.multipart.MultipartException;
 @RestController
 class VideoUploadController {
 
-    static final String ROUTE = "/api/v1/videos";
+    static final String ROUTE = VideoRoutes.VIDEOS;
 
     private static final Logger log = LoggerFactory.getLogger(VideoUploadController.class);
 
@@ -57,8 +56,7 @@ class VideoUploadController {
     ResponseEntity<UploadVideoResponse> upload(HttpServletRequest request) {
         UploadRequestParts parts = readParts(request);
         UploadedVideo uploaded = upload(parts.title(), parts.file());
-        URI location = URI.create(ROUTE + "/" + uploaded.videoId().value());
-        return ResponseEntity.created(location).body(UploadVideoResponse.from(uploaded));
+        return ResponseEntity.created(VideoRoutes.video(uploaded.videoId())).body(UploadVideoResponse.from(uploaded));
     }
 
     private static UploadRequestParts readParts(HttpServletRequest request) {

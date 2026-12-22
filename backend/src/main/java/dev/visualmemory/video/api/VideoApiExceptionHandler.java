@@ -1,6 +1,7 @@
 package dev.visualmemory.video.api;
 
 import dev.visualmemory.shared.api.ApiProblem;
+import dev.visualmemory.shared.api.DatabaseFailures;
 import dev.visualmemory.shared.api.ServerErrorLog;
 import dev.visualmemory.video.application.VideoContentReadException;
 import dev.visualmemory.video.application.VideoFileTooLargeException;
@@ -14,10 +15,8 @@ import org.slf4j.LoggerFactory;
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
 import org.springframework.dao.DataAccessException;
-import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ProblemDetail;
-import org.springframework.transaction.CannotCreateTransactionException;
 import org.springframework.transaction.TransactionException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
@@ -80,14 +79,12 @@ class VideoApiExceptionHandler {
                 ex, request);
     }
 
-    @ExceptionHandler({CannotCreateTransactionException.class, DataAccessResourceFailureException.class})
-    ProblemDetail databaseUnavailable(RuntimeException ex, HttpServletRequest request) {
-        return serverError(HttpStatus.SERVICE_UNAVAILABLE, "DATABASE_UNAVAILABLE",
-                "The service is temporarily unavailable. The upload failed.", ex, request);
-    }
-
     @ExceptionHandler({DataAccessException.class, TransactionException.class})
-    ProblemDetail databaseFailed(RuntimeException ex, HttpServletRequest request) {
+    ProblemDetail databaseFailure(RuntimeException ex, HttpServletRequest request) {
+        if (DatabaseFailures.isUnavailable(ex)) {
+            return serverError(HttpStatus.SERVICE_UNAVAILABLE, "DATABASE_UNAVAILABLE",
+                    "The service is temporarily unavailable. The upload failed.", ex, request);
+        }
         return serverError(HttpStatus.INTERNAL_SERVER_ERROR, "DATABASE_FAILED", "The upload failed.",
                 ex, request);
     }

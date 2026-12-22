@@ -90,6 +90,38 @@ Run from the repository root:
   The same probe showed that Tomcat drops parts without a name, that a wrong boundary parses as zero parts, and that the `maxFileSize` limit also applies to text fields. The two read failures were found by the independent review: Tomcat records an error on the request, so Spring does not throw the `MultipartException` and the controller's own `getParts()` call fails instead. The first version of the disconnect test checked nothing after closing its socket and passed anyway.
 - **E2E** (`test_backend_video_upload_e2e.py`): uploads a small MP4 to the packaged jar and checks the `201` response, the stored bytes in the isolated storage directory and both rows in the isolated database; a rejected upload returns a problem and stores nothing.
 
+## Catalog API tests
+
+The two read endpoints of ARCHITECTURE 11.6.
+
+- **`VideoPageRequestTest`**, **`VideoCatalogParametersTest`**, **`DatabaseFailuresTest`** (plain unit tests): the paging limits and their boundaries (offset exactly 10,000 and one past it, values that would overflow an `int`), the matrix of accepted and rejected query strings and ids, and which exception chains count as "database unavailable".
+- **`VideoCatalogServiceTest`** (fakes and a recording transaction manager): the order of the calls, the transaction definition, no job lookup for a missing video, a failing rollback attached to the query's failure and not replacing it, a failing commit reported, refusal to run inside another transaction.
+- **`VideoCatalogServiceIntegrationTest`** (Testcontainers, the real repositories). What the fakes cannot show is asked of PostgreSQL itself:
+  - *Settings:* a repository wrapper runs `SHOW transaction_isolation` / `SHOW transaction_read_only` inside the service's transaction; a write there is refused with SQLSTATE `25006`.
+  - *Snapshot:* the wrapper inserts a row through a second connection between the service's two queries. The total (or the latest job) must not include it, and the next call must.
+  - *Cleanup:* the pool is reduced to one connection, so the next statement provably runs on the connection the service just used. After a success, a missing video and a failing query it must be idle, `read committed`, writable.
+  - *Failures:* no free connection; the connection terminated (`pg_terminate_backend`) between the two queries; a row that breaks a domain rule. The first two must classify as unavailable and the pool must recover, the third must not.
+  - *Query counts* from Hibernate statistics (prepared statements; the driver's transaction control is not counted): list 2, details 2, missing video 1, also with 100 videos that each have jobs.
+
+  The class starts with a pool of two and shrinks it at runtime, because Flyway needs two connections during start-up and a pool of one cannot start.
+- **`VideoCatalogControllerTest`** (`@WebMvcTest`, mocked service): the exact field set of both responses, every rejection → status, `code`, fixed `detail` and `instance`, the failure mapping, `405`/`406`/`404`, and that a marker placed in failure messages and requests reaches neither a body nor the log.
+- **`VideoCatalogHttpTest`** (real embedded Tomcat, Testcontainers database): upload → `Location` → details → list; ordering and ties; paging to the end; **a catalog of 10,150 rows** (inserted with `generate_series`), which reports `totalItems` 10,150 while the offset limit refuses the pages past 10,000; malformed and encoded requests over a raw socket, which an HTTP client library would normalize; a spoofed `Host` and `X-Forwarded-*` headers that must not appear in `playbackUrl`; a corrupted row. After every test, each response body received is scanned for the database password (the assertion reports only whether it was found), the storage directory, `storageKey`, `jdbc:`, the database role, `lastError`, exception and package names.
+- **Database error logging** (ARCHITECTURE 11.6). `VideoUploadHttpTest$ServerSideFailure` adds a check constraint that refuses one title, uploads it and expects `500 DATABASE_FAILED` with `sqlState=23514` in the log and none of the database's message (`Failing row contains…`, which quotes the title and the storage key), then removes the constraint. `VideoCatalogDatabaseDownHttpTest` expects the outage's SQLSTATE in the handler's line and no Hibernate error line; `VideoCatalogServiceIntegrationTest` checks the same when a connection is terminated mid-request. `ServerErrorLogTest` and `DatabaseFailuresTest` cover the log line and which SQLSTATE values are printed.
+- **`VideoCatalogDatabaseDownHttpTest`** has its own context and stops its own PostgreSQL container: both endpoints must answer `503 DATABASE_UNAVAILABLE` without naming the database, while liveness stays `200` and validation still answers `400`. A one-second pool timeout keeps it short.
+- **E2E** (`test_backend_video_catalog_e2e.py`): against the packaged jar, an upload's `Location` leads to its details, the video is listed, the `playbackUrl` answers `404` (until step 1.9), and unknown ids, invalid ids and bad paging are distinct problems.
+
+Not tested: the cost of `COUNT` and of the sort on a large table (no performance test exists), and a failure during the commit of a read against a real database.
+
+To run the E2E tests on Linux locally, the container needs both Java and uv (the image below is local and not used by CI); build the jar first (`./mvnw -q -DskipTests package`), since the repository is mounted read-only:
+
+```bash
+printf 'FROM ghcr.io/astral-sh/uv:0.13.16 AS uv\nFROM eclipse-temurin:21-jdk-noble\nCOPY --from=uv /uv /usr/local/bin/\nENV UV_PROJECT_ENVIRONMENT=/opt/venv PYTHONDONTWRITEBYTECODE=1\n' | docker build -t ci-linux-e2e -
+REPO="$(git rev-parse --show-toplevel)"
+docker run --rm -v "${REPO}:${REPO}:ro" -v /var/run/docker.sock:/var/run/docker.sock \
+  -e TESTCONTAINERS_HOST_OVERRIDE=host.docker.internal -w "${REPO}/ai-service" ci-linux-e2e \
+  bash -c 'uv sync --locked -q && uv run --locked pytest -p no:cacheprovider -m e2e --basetemp=/tmp/e2e'
+```
+
 ## End-to-end tests
 
 `ai-service/tests/e2e/` checks the backend jar, the ai-service and an isolated database together. It lives in the ai-service test tree because it reuses that tree's Testcontainers setup, the database bootstrap and the stalling TCP proxy, along with the pinned Python dependencies. It needs no extra tooling.

@@ -447,6 +447,33 @@ class VideoUploadHttpTest {
             assertNothingStored();
         }
 
+        /**
+         * The database refuses the insert, and its message quotes the whole row: title and storage
+         * key. The log must identify the failure by SQLSTATE and never repeat that message; before
+         * {@code hibernate.jdbc.log.errors=false}, Hibernate logged it.
+         */
+        @Test
+        void aRowTheDatabaseRefusesIs500AndTheLogHasItsSqlStateButNotTheRow(CapturedOutput output) throws Exception {
+            jdbc.execute("alter table videos add constraint refuse_marker_for_test check (title <> '" + MARKER + "')");
+            HttpResponse<String> response;
+            try {
+                response = post(uploadBody());
+            } finally {
+                jdbc.execute("alter table videos drop constraint refuse_marker_for_test");
+            }
+
+            expectProblem(response, 500, "DATABASE_FAILED");
+            assertNothingStored();
+            assertThat(output.getAll())
+                    .contains("API request failed: code=DATABASE_FAILED, route=/api/v1/videos,")
+                    .contains("sqlState=23514")
+                    .doesNotContain(MARKER).doesNotContain("Failing row").doesNotContain("violates check constraint")
+                    .doesNotContain("org.hibernate.orm.jdbc.error").doesNotContain("HHH000247");
+            assertThat(post(new MultipartBody().field("title", TITLE)
+                    .file("file", "a.mp4", "video/mp4", video(MP4_HEADER, 1024)).build()).statusCode())
+                    .as("uploads work again once the constraint is gone").isEqualTo(201);
+        }
+
         private byte[] uploadBody() {
             return new MultipartBody().field("title", MARKER)
                     .file("file", "a.mp4", "video/mp4", video(MP4_HEADER, 1024)).build();

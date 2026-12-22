@@ -53,7 +53,7 @@ The system should understand the content itself. It should not depend on file na
 | Capability | Status | Where it is designed |
 |------------|--------|----------------------|
 | Upload an MP4 or WebM file with a title | **Implemented** as a backend API (Phase 1, step 1.7). No user interface. | ARCHITECTURE 10.3, 10.4, 11.5 |
-| List videos and see their details | **Approved** (Phase 1) | ARCHITECTURE 11.1 |
+| List videos and see their details | **Implemented** as a backend API (Phase 1, step 1.8). No user interface. The details include a playback address that does not work until playback is implemented (step 1.9). | ARCHITECTURE 11.6 |
 | Play a video and seek in it | **Approved** (Phase 1: content endpoint with Range) | ARCHITECTURE 8.1 |
 | Background indexing with a visible status | **Approved** (Phase 2) | ARCHITECTURE 5, 6 |
 | Search by what is seen, said or written on screen | **Approved** (Phase 3) | ARCHITECTURE 7.1, 7.2 |
@@ -151,15 +151,15 @@ A use case labelled Approved is approved as far as its phase goes. Some scenario
 - **Outcome:** the video exists with status `UPLOADED`, and a `PENDING` indexing job exists.
 - **Depends on:** nothing. Today there are no accounts, so the API must stay on a trusted network (Section 8).
 
-#### UC-03: View the personal video library — **Approved** (Phase 1, API); the interface is **Future**
+#### UC-03: View the personal video library — **Implemented** as an API; the interface is **Future**
 
 - **Objective:** see which videos exist and open one.
 - **Trigger:** the user opens the library.
 - **Preconditions:** none. An empty library is a valid state.
-- **Main scenario:** the system lists the user's videos with title, status and upload time, a page at a time.
-- **Alternatives and failures:** an empty library shows guidance for the first upload.
+- **Main scenario:** the system lists the user's videos with title, status and upload time, a page at a time, newest first.
+- **Alternatives and failures:** an empty library shows guidance for the first upload. In a very large library only about the newest 10,000 videos can be paged through, although the total shown counts all of them; the rest are reached by opening a video directly, and later by search. If videos are added while the user moves between pages, a video can appear on two pages or be skipped.
 - **Outcome:** the user can choose a video to open.
-- **Depends on:** the catalog API (ARCHITECTURE 11.1). Showing only the user's own videos depends on UC-01.
+- **Depends on:** the catalog API (ARCHITECTURE 11.6). Showing only the user's own videos depends on UC-01: today the API lists every video to anyone who can reach it.
 
 #### UC-04: Monitor video processing status — **Approved** (Phase 2); the interface is **Future**
 

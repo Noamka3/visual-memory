@@ -7,6 +7,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -31,6 +32,8 @@ import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.sql.SQLException;
+import java.sql.SQLTransientConnectionException;
 import java.util.Collection;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
@@ -45,6 +48,7 @@ import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
 import org.springframework.dao.DataAccessResourceFailureException;
+import org.springframework.orm.jpa.JpaSystemException;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.MediaType;
 import org.springframework.mock.web.MockMultipartHttpServletRequest;
@@ -233,9 +237,10 @@ class VideoUploadControllerTest {
                 415, "UNSUPPORTED_MEDIA_TYPE");
     }
 
+    /** Only the upload controller is loaded here, so POST is the one allowed method; GET is the catalog's. */
     @Test
     void aWrongMethodIs405AndKeepsTheAllowHeader() throws Exception {
-        expectProblem(mvc.perform(get(ROUTE)), 405, "METHOD_NOT_ALLOWED")
+        expectProblem(mvc.perform(delete(ROUTE)), 405, "METHOD_NOT_ALLOWED")
                 .andExpect(header().string("Allow", "POST"));
     }
 
@@ -255,7 +260,12 @@ class VideoUploadControllerTest {
                 Arguments.of(new VideoFileTooLargeException(10), 413, "UPLOAD_TOO_LARGE"),
                 Arguments.of(new VideoContentReadException(MARKER, new IOException(MARKER)), 500, "UPLOAD_FAILED"),
                 Arguments.of(new VideoStorageException(MARKER, new IOException(MARKER)), 500, "STORAGE_FAILED"),
-                Arguments.of(new CannotCreateTransactionException(MARKER), 503, "DATABASE_UNAVAILABLE"),
+                Arguments.of(new CannotCreateTransactionException(MARKER, new SQLTransientConnectionException(MARKER)), 503,
+                        "DATABASE_UNAVAILABLE"),
+                Arguments.of(new JpaSystemException(new RuntimeException(MARKER, new SQLException(MARKER, "57P01"))), 503,
+                        "DATABASE_UNAVAILABLE"),
+                Arguments.of(new CannotCreateTransactionException(MARKER, new IllegalStateException(MARKER)), 500,
+                        "DATABASE_FAILED"),
                 Arguments.of(new DataAccessResourceFailureException(MARKER), 503, "DATABASE_UNAVAILABLE"),
                 Arguments.of(new DataIntegrityViolationException(MARKER), 500, "DATABASE_FAILED"),
                 Arguments.of(new TransactionSystemException(MARKER), 500, "DATABASE_FAILED"),
@@ -287,6 +297,24 @@ class VideoUploadControllerTest {
 
         assertThat(body.toLowerCase()).contains("may have been saved")
                 .doesNotContain("not saved").doesNotContain("retry").doesNotContain("try again");
+    }
+
+    /**
+     * A commit that failed because the connection was lost is still an unknown outcome: the
+     * connection error inside it must not turn the answer into a retryable 503.
+     */
+    @Test
+    void anUnknownOutcomeCausedByALostConnectionIsNotReportedAsUnavailable(CapturedOutput output) throws Exception {
+        VideoId videoId = VideoId.newId();
+        when(uploadVideoService.upload(anyString(), anyString(), any()))
+                .thenThrow(new VideoUploadOutcomeUnknownException(videoId,
+                        new TransactionSystemException(MARKER, new SQLException(MARKER, "08006"))));
+
+        expectProblem(mvc.perform(upload(titlePart(TITLE), filePart(CONTENT))), 500, "UPLOAD_OUTCOME_UNKNOWN")
+                .andExpect(jsonPath("$.videoId").value(videoId.value().toString()));
+
+        assertThat(output.getAll()).contains("code=UPLOAD_OUTCOME_UNKNOWN").contains("sqlState=08006")
+                .doesNotContain("DATABASE_UNAVAILABLE");
     }
 
     private static VideoUploadRejectedException rejected(Reason reason) {

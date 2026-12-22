@@ -4,8 +4,15 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.sql.SQLException;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 
+@ExtendWith(OutputCaptureExtension.class)
 class ServerErrorLogTest {
 
     @Test
@@ -15,6 +22,21 @@ class ServerErrorLogTest {
 
         assertThat(classes).isEqualTo(
                 "java.lang.IllegalStateException <- java.io.UncheckedIOException <- java.io.IOException");
+    }
+
+    @Test
+    void aDatabaseErrorIsLoggedWithItsSqlStateAndNeverItsMessage(CapturedOutput output) {
+        Logger log = LoggerFactory.getLogger(ServerErrorLogTest.class);
+
+        ServerErrorLog.log(log, "DATABASE_FAILED", "/api/v1/videos", new IllegalStateException("secret-1",
+                new SQLException("Failing row contains (secret-2)", "23514")));
+        ServerErrorLog.log(log, "INTERNAL_ERROR", "/other", new IllegalStateException("secret-3"));
+
+        assertThat(output.getAll())
+                .contains("API request failed: code=DATABASE_FAILED, route=/api/v1/videos, "
+                        + "exceptions=java.lang.IllegalStateException <- java.sql.SQLException, sqlState=23514")
+                .containsPattern("code=INTERNAL_ERROR, route=/other, exceptions=java.lang.IllegalStateException\\R")
+                .doesNotContain("secret-").doesNotContain("Failing row");
     }
 
     @Test

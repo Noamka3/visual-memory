@@ -8,7 +8,8 @@
 > **Implementation status (as of 2026-12-22).** The step-by-step record is in [PROCESS.md](PROCESS.md).
 > - **Phase 0: complete**, committed and green in GitHub Actions.
 > - **Phase 1, steps 1.1 to 1.7: complete**, committed and green in GitHub Actions (latest commit `4436a6b`): the `core` schema migrations, the domain model, persistence, local file storage, upload validation, the upload service and the upload endpoint (Section 11.5).
-> - **Phase 1, remaining:** the catalog endpoints and the content endpoint with Range (Sections 8.1 and 11.1) are not implemented.
+> - **Phase 1, step 1.8: implemented, not yet committed:** the catalog endpoints `GET /api/v1/videos` and `GET /api/v1/videos/{id}` (Section 11.6).
+> - **Phase 1, remaining:** the content endpoint with Range (Sections 8.1 and 11.1) is not implemented, so the `playbackUrl` that the details endpoint returns answers `404`.
 > - **Phases 2 to 7: not started**, except the ai-service skeleton and health checks that Phase 0 delivered early. Everything else this document says about them is design.
 
 ## Table of Contents
@@ -969,8 +970,8 @@ upload(title, contentType, stream)
 | Method | Path | Purpose | Success |
 |--------|------|---------|---------|
 | `POST` | `/api/v1/videos` | Upload a video; video + job committed, dispatch happens in background (Section 11.5) | `201` `{videoId, jobId, status}` + `Location` |
-| `GET` | `/api/v1/videos` | List videos (paginated) | `200` |
-| `GET` | `/api/v1/videos/{id}` | Video details, status, `playbackUrl`, latest job status | `200` |
+| `GET` | `/api/v1/videos` | List videos (paginated, Section 11.6) | `200` |
+| `GET` | `/api/v1/videos/{id}` | Video details, status, `playbackUrl`, latest job status (Section 11.6) | `200` |
 | `GET` | `/api/v1/videos/{id}/content` | Stream video; supports `Range` | `200` / `206` (`416` on bad range) |
 | `DELETE` | `/api/v1/videos/{id}` | Delete video (and request index removal) | `204` (`409` while processing) |
 | `POST` | `/api/v1/search` | Search moments (`mode`: `baseline` \| `agentic`) | `200` `{moments[], answer?}` |
@@ -1052,7 +1053,7 @@ An end-to-end run (backend jar + ai-service + isolated database + proxy) showed 
 
 Tomcat silently drops parts without a name (or without `Content-Disposition`), so the endpoint never sees them. A body whose boundary does not match the header parses as zero parts and is answered with `MISSING_FIELD`.
 
-**Response.** The endpoint produces `application/json`; a client whose `Accept` header excludes it (for example only `application/problem+json`, or `text/html`) gets `406 NOT_ACCEPTABLE` before the request is examined. Error responses are `application/problem+json` whatever the client accepts. `201 Created`, `Location: /api/v1/videos/{videoId}`, body `{videoId, jobId, status}` with `status = UPLOADED`. The response is sent only after the commit (Section 10.4). Until `GET /api/v1/videos/{id}` exists (step 1.8), the `Location` URL answers `404`.
+**Response.** The endpoint produces `application/json`; a client whose `Accept` header excludes it (for example only `application/problem+json`, or `text/html`) gets `406 NOT_ACCEPTABLE` before the request is examined. Error responses are `application/problem+json` whatever the client accepts. `201 Created`, `Location: /api/v1/videos/{videoId}`, body `{videoId, jobId, status}` with `status = UPLOADED`. The response is sent only after the commit (Section 10.4). The `Location` URL is the details endpoint of Section 11.6.
 
 **The upload stream.** The controller opens the part's stream and always closes it. If opening fails, the service is not called (`500 UPLOAD_FAILED`). After a failed upload, a close failure is added to the original exception as suppressed. After a successful upload, a close failure is logged as a warning (video ID and exception class) and the response stays `201`. Nothing is deleted: the video is committed.
 
@@ -1078,7 +1079,7 @@ Two handlers:
 | Unknown path / wrong method | `404` / `405` | `NOT_FOUND` / `METHOD_NOT_ALLOWED` |
 | Uploaded file cannot be opened; multipart failure not proven to be the client's | `500` | `UPLOAD_FAILED` |
 | Storage failure | `500` | `STORAGE_FAILED` |
-| Database unreachable (no connection or transaction) | `503` | `DATABASE_UNAVAILABLE` |
+| Database unreachable (classified as in Section 11.6) | `503` | `DATABASE_UNAVAILABLE` |
 | Other database or transaction failure | `500` | `DATABASE_FAILED` |
 | Commit outcome unknown (the response includes `videoId`; the video may exist) | `500` | `UPLOAD_OUTCOME_UNKNOWN` |
 | Anything else | `500` | `INTERNAL_ERROR` |
@@ -1093,7 +1094,7 @@ Two handlers:
 
 The service checks the size again while storing (Section 10.4).
 
-**Logging.** A `5xx` is logged once at `ERROR` with the `code`, the route template and the exception class names of the cause chain (at most 5). It never includes messages, a stack trace, the raw path, the query string or headers. Client errors are logged at `DEBUG` with the `code` only.
+**Logging.** A `5xx` is logged once at `ERROR` with the `code`, the route template, the exception class names of the cause chain (at most 5) and, for a database error, its SQLSTATE (Section 11.6, which also covers what Hibernate and the connection pool log). It never includes messages, a stack trace, the raw path, the query string or headers. Client errors are logged at `DEBUG` with the `code` only.
 
 **What Spring MVC does not handle.** Not every malformed request gets the endpoint's own problem response:
 - *A body Tomcat cannot read* (invalid chunked encoding, client disconnects mid-upload): Tomcat records an error on the request, and Spring 7.0 then only logs its own multipart failure and still calls the controller (`DispatcherServlet.checkMultipart`). Reading the parts fails there, and the controller passes the failure on as a `MultipartException`, so it is classified as the client's (no `ERROR` log). Tomcat then still forwards to the container error page, so the client gets `400` with `code: BAD_REQUEST` from `ProblemErrorController`, not `MALFORMED_MULTIPART`. A disconnected client receives nothing.
@@ -1102,6 +1103,97 @@ The service checks the size again while storing (Section 10.4).
 - *A failure after the response was committed* cannot change the status already sent.
 
 **Not ready for public exposure.** There is no authentication, authorization or rate limiting yet. An upload temporarily needs up to twice its size on disk: Tomcat's temporary part file plus the stored copy. The API must stay on a trusted network (local development) until these are added.
+
+### 11.6 Catalog endpoints (backend)
+
+`GET /api/v1/videos` and `GET /api/v1/videos/{id}` (`VideoCatalogController`, `video/api`) are thin adapters over `VideoCatalogService` (`video/application`, plain Java). Both are read-only.
+
+**List.** `GET /api/v1/videos?page=0&size=20` → `200`:
+
+```json
+{
+  "items": [
+    {"videoId": "…", "title": "…", "status": "UPLOADED", "contentType": "video/mp4",
+     "sizeBytes": 1048576, "durationMs": null, "createdAt": "2026-12-22T10:15:30.123456Z"}
+  ],
+  "page": 0, "size": 20, "totalItems": 1, "totalPages": 1
+}
+```
+
+- Order: newest first (`created_at DESC`), then `id` ascending as PostgreSQL orders UUIDs, so the order is total and stable.
+- `durationMs` is always present; it is `null` until the indexing pipeline measures it (Phase 2). `createdAt` is ISO-8601 in UTC.
+- An empty catalog, or a page past the end, is `200` with an empty `items`, not an error.
+
+**Details.** `GET /api/v1/videos/{id}` → `200` with the same seven fields plus:
+
+```json
+{"playbackUrl": "/api/v1/videos/<id>/content", "latestJob": {"jobId": "…", "status": "PENDING"}}
+```
+
+- `latestJob` is the video's newest ingestion job (`created_at DESC`, then `id`), or `null` when it has none. Only its id and status are returned: never `last_error`, the attempt count or the claim fields.
+- `playbackUrl` is a **relative** URL built from the route constant and the id (`VideoRoutes`). It is never built from the `Host` header or a forwarding header, so a client cannot make the server hand out a URL that points elsewhere. **Playback is not available yet:** the content endpoint is step 1.9, and until then this URL answers `404 NOT_FOUND`. The field is returned now so that the response shape does not change in 1.9.
+- No response contains the storage key, a file path or any other internal value.
+
+**Pagination and its limits.**
+
+| Rule | Value |
+|------|-------|
+| `page` | `0` or more; default `0` |
+| `size` | `1` to `100`; default `20` |
+| Offset (`page × size`) | at most `10,000` |
+
+- `totalItems` and `totalPages` describe the **whole catalog**, not what can be requested. With more than about 10,000 videos, `totalPages` reports pages that the offset limit refuses: with `size=20`, pages `0` to `500` can be requested and page `501` is `400 INVALID_PAGINATION`, whatever `totalPages` says. A client must treat the offset limit, not `totalPages`, as the end of what it can page through. The videos beyond it stay reachable by id.
+- **A page is consistent; a sequence of pages is not.** Each request reads its page and its total from one database snapshot (below). Two requests are two snapshots: when videos are uploaded (or, later, deleted) between them, offset pagination can show a video on two pages or skip one. This is a property of offset pagination, accepted for the MVP.
+- **The limits cap the response, not the database's work.** The page size bounds the rows returned and the offset limit bounds the rows skipped, and each request sends a fixed number of statements. But `COUNT(*)` reads every row of `core.videos` (PostgreSQL has no stored row count), and without an index on `(created_at DESC, id)` the ordered query sorts the table. Both grow with the catalog. Deferred until the catalog size calls for them, each needing its own approval: that index (a migration; none was added in this step), and cursor (keyset) pagination, which would replace the offset and the exact total and so change the API.
+
+**Strict input.** Whatever is not exactly the expected form is rejected with `400`, never corrected or ignored (`VideoCatalogParameters`):
+- The list accepts only `page` and `size`, each at most once, as 1 to 9 ASCII digits (leading zeros allowed). They are read from the **raw** query string, not from the container's decoded parameter map, which keeps the first of several values and silently drops what it cannot decode. For a parameter whose name is literally `page` or `size`, a percent-encoded value (`page=%31`), a sign, a space, an empty value, a second occurrence or a value outside the limits is `INVALID_PAGINATION`. Any other name is `UNEXPECTED_PARAMETER`: this includes a percent-encoded spelling of a known name (`%70age=1`) and an empty name (`?&`, `?page=1&`). A bare `?` is accepted as no parameters.
+- The details endpoint accepts no query string at all, not even an empty one (`UNEXPECTED_PARAMETER`).
+- Path parameters (`/api/v1/videos;x=1`) are `UNEXPECTED_PARAMETER` on both.
+- The id must be a UUID in the canonical 8-4-4-4-12 form, in either letter case (`INVALID_VIDEO_ID`); Java's `UUID.fromString` alone would also accept shorter groups such as `1-1-1-1-1`. Percent-encoding in the path is left to the container and to Spring, with no URL parsing of our own: the id is validated **after** their single decoding, so `%61…` or `…%2D…` that decodes to a canonical UUID is that id. What does not decode to exactly the id is refused (all tested over a raw socket): a double encoding (`%2561…`, still containing `%` after one decoding), an encoded separator kept as part of the value (`%3B`, `%3F`, `%26`, `%23`), an encoded slash or backslash, and malformed or dangerous encodings (`%`, `%zz`, `%00`, an overlong `%C0%AF`, an encoded line break) are all `400`; a real path parameter on the id is `400 UNEXPECTED_PARAMETER`, and one in another segment (`/api/v1/videos/;x=1/<id>`) matches no route (`404`). Some of these are answered by Tomcat's own error page, not a problem detail (Section 11.5).
+- An invalid id is `400` and a well-formed id that does not exist is `404 VIDEO_NOT_FOUND`: the two are never confused.
+
+**One read-only snapshot per request.** Each service call runs both of its queries in one new transaction that is read-only and `REPEATABLE READ`, so the page and its total (or the video and its latest job) come from the same snapshot; under the default `READ COMMITTED` each statement would see its own. The tests check on PostgreSQL itself that both settings arrive (`transaction_isolation`, `transaction_read_only`, and a write refused with SQLSTATE `25006`).
+- The transaction contains only the two queries. The response is built, and a missing video is reported, after it ended. The service refuses to run inside a caller's transaction, which would decide the isolation level in its place.
+- Cost: a snapshot is not free. Like every PostgreSQL transaction it holds a pooled connection, takes ordinary shared (`ACCESS SHARE`) locks on the tables it reads until it ends, and for as long as it is open it prevents `VACUUM` from removing row versions newer than its snapshot. This is why it is kept to two short queries. A read-only `REPEATABLE READ` transaction that only runs `SELECT`s does not block writers and does not fail with serialization errors (PostgreSQL documentation, "Transaction Isolation" and "Explicit Locking"; not measured here).
+- The transaction is managed explicitly (`PlatformTransactionManager`) and not through `TransactionTemplate`: when a query fails and the rollback then fails too (the connection is gone), the query's failure is the one reported and the rollback's is attached to it as suppressed. With the template the rollback failure replaced it, and a lost connection was reported as an unclassifiable error.
+- After a success, a missing video or a failure, the connection returns to the pool with its default settings (tested: no active connection, `read committed`, writable).
+
+**Queries per request** (prepared statements counted by Hibernate statistics): list 2 (page, count), whatever the page holds; details 2 (video, latest job); a missing video 1, since no job is looked up for it. There is no per-item query. The count does not include the transaction control the driver sends around them (begin, commit, and setting and restoring the isolation level); those round trips were not measured.
+
+**Errors.** The problem format, the logging rules and the framework errors are those of Section 11.5. `VideoCatalogExceptionHandler` is scoped to the catalog controller.
+
+| Cause | Status | `code` |
+|-------|--------|--------|
+| `page`/`size` malformed, repeated or outside the limits; offset over 10,000 | `400` | `INVALID_PAGINATION` |
+| Any other query parameter, a query string on the details endpoint, a path parameter | `400` | `UNEXPECTED_PARAMETER` |
+| Id not a canonical UUID | `400` | `INVALID_VIDEO_ID` |
+| No video with this id | `404` | `VIDEO_NOT_FOUND` |
+| Other method / `Accept` excludes `application/json` / trailing slash or deeper path | `405` / `406` / `404` | `METHOD_NOT_ALLOWED` / `NOT_ACCEPTABLE` / `NOT_FOUND` |
+| Database cannot be reached | `503` | `DATABASE_UNAVAILABLE` |
+| Any other database, transaction or persistence failure, including a stored row that breaks a domain rule | `500` | `DATABASE_FAILED` |
+| Anything else | `500` | `INTERNAL_ERROR` |
+
+`instance` is the route template for the list (`/api/v1/videos`). For the details endpoint it is `about:blank`: the template `/api/v1/videos/{id}` is not a valid URI, and the raw path would echo the client's input. The server log still names the template.
+
+**Unavailable or failed** (`DatabaseFailures`, `shared/api`). The decision reads exception types and SQLSTATEs along the cause chain (at most 10 levels), never a message. Unavailable (`503`, the client may retry later):
+- Spring's `DataAccessResourceFailureException`;
+- a JDBC connection exception: `SQLTransientConnectionException` (the pool gave no connection in time) or `SQLNonTransientConnectionException`;
+- SQLSTATE class `08` (connection exception), `57P…` (the server is shutting down or starting) or `53300` (too many connections). This covers a connection lost while a transaction was started, or during a query, a commit or a rollback.
+
+A transaction that could not be started is **not** unavailability by itself. Spring wraps every failure to begin one in `CannotCreateTransactionException`, also a configuration or programming error, so the wrapper is ignored and only its causes decide: with one of the causes above it is `503`, otherwise `500 DATABASE_FAILED`. With the database stopped, the real chains were `CannotCreateTransactionException ← PSQLException` with SQLSTATE `57P01` or `08006` (test log).
+
+Everything else is `500`: a rejected statement, a mapping error, corrupted data. A stored row that breaks a domain rule surfaces as a `DataAccessException` because the repository's exception translation wraps the mapper's error, so its code is `DATABASE_FAILED`, not `INTERNAL_ERROR`. Tested against a real database: no free connection, a connection terminated between the two queries, and a stopped database are `503`; a corrupted row is `500`. Not tested against a real database: a failure exactly during the commit of a read (covered with a failing transaction manager in a unit test only), and a failure while the connection is returned to the pool after the commit.
+
+The upload endpoint uses the same classification (`VideoApiExceptionHandler` calls `DatabaseFailures` too), so one database failure gets one status on both endpoints of the route. This changed two upload answers in step 1.8: a connection lost in the middle of a statement is now `503` (was `500`), and a transaction that cannot start for a reason other than connectivity is now `500` (was `503`).
+
+**What the server log contains.** For a `5xx`, the handlers log one `ERROR` line (`ServerErrorLog`): the `code`, the route template, the exception class names of the cause chain and, for a database error, its **SQLSTATE** (only when it has the standard five-character form), for example `code=DATABASE_UNAVAILABLE, route=/api/v1/videos, exceptions=…CannotCreateTransactionException <- org.postgresql.util.PSQLException, sqlState=57P01`. Never a message.
+
+- **Hibernate's own error log is switched off.** Hibernate 7.4 (`SqlExceptionHelper.logExceptions`) logs every `SQLException` it converts at `WARN` on the logger `org.hibernate.orm.jdbc.error`: one line with the error code and SQLSTATE (`HHH000247`) and one with the exception's **message**. PostgreSQL's messages quote data: a check violation prints the whole row (`Failing row contains (…)`, including title and storage key) and a unique violation prints the key. The setting `hibernate.jdbc.log.errors=false` (`spring.jpa.properties.…` in `application.properties`) turns off exactly this logging and nothing else: Hibernate's other loggers, its SQL warning log (`hibernate.jdbc.log.warnings`) and the exceptions themselves are unchanged. The SQLSTATE that the removed line carried is now in the handler's line. Found by reading the 7.4.18 class file and confirmed in the test output (the lines were there before the setting and are gone after it).
+- **What is lost:** a database error outside an API request (none exists yet; the future dispatcher will be the first) is no longer logged by Hibernate, so that code must log its own failures the same way.
+- **Still logged by the connection pool:** when a connection breaks, HikariCP logs `marked as broken because of SQLSTATE(…)` at `WARN` with the driver's exception and stack trace, for example `FATAL: terminating connection due to administrator command`. It does this only for the errors it treats as a broken connection (HikariCP 7.0.2 `ProxyConnection`, read from the class file: SQLSTATE class `08`, `0A000`, `57P01` to `57P03`, `01002`, two Sybase states and three vendor error codes), not for constraint violations, whose messages are the ones that quote row data. It is left on as the pool's own diagnosis.
+
+**Not ready for public exposure.** As for the upload: no authentication, authorization or rate limiting. Anyone who can reach the API can list every video and trigger the `COUNT` and the sort above as often as they like. The API must stay on a trusted network until these are added (Section 17.7).
 
 ---
 
@@ -1179,7 +1271,7 @@ flowchart LR
 ### 14.1 Error handling
 
 - **Validation errors** → `400` Problem Details with field details. **Not found** → `404`. **Conflicts** (e.g. deleting a video mid-indexing, `jobId` reused with a different payload) → `409`. **Unsatisfiable range** → `416`. **AI service unavailable** during search → backend returns `503` with a clear message; it never leaks stack traces.
-- **Domain exceptions** are typed (`VideoNotFoundException`, `IndexingFailedError`, …) and mapped to HTTP in one place per service. The backend's upload mapping, the shared problem format and the errors Spring MVC does not handle are described in Section 11.5.
+- **Domain exceptions** are typed (`VideoNotFoundException`, `IndexingFailedError`, …) and mapped to HTTP in one place per service. The backend's upload mapping, the shared problem format and the errors Spring MVC does not handle are described in Section 11.5; the catalog endpoints' mapping is in Section 11.6.
 - **Background failures are recorded, never swallowed:** submission errors in `ingestion_jobs.last_error` with the attempt count; pipeline failures in `index_jobs` with `current_step` and a sanitized `error_message`.
 - **External calls** (ai-service from backend, LLM from ai-service) have timeouts; the agent degrades to baseline results if the LLM fails, and says so in the response.
 - **Playback** errors mid-stream (client disconnects) are logged at debug level, not as errors.

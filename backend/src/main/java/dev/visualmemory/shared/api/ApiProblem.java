@@ -14,7 +14,8 @@ import org.springframework.web.servlet.HandlerMapping;
  * text and a stable {@code code}, never an exception message or a value from the request.
  *
  * <p>{@code instance} is always set here, to the route template that matched (for example
- * {@code /api/v1/videos}) or to {@code about:blank} when none did. Otherwise Spring fills it with
+ * {@code /api/v1/videos}) or to {@code about:blank} when none did, or when the template has a
+ * variable ({@code /api/v1/videos/{id}} is not a valid URI). Otherwise Spring fills it with
  * the request URI, which would echo whatever path the client sent. Only a controller method's
  * route counts: an unknown path is matched by the static-resource catch-all {@code /**}, which is
  * not an API route.
