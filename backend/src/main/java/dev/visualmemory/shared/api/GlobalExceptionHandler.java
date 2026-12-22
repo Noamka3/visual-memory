@@ -1,6 +1,7 @@
 package dev.visualmemory.shared.api;
 
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.core.Ordered;
@@ -61,10 +62,19 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
                 ApiProblem.UPLOAD_FAILED_DETAIL, request);
     }
 
+    /**
+     * A failure after the response started (possible while a video is being sent) cannot be
+     * answered: a problem written now would land inside the body. It is logged and the connection
+     * is closed instead ({@link AbortedResponseFilter}).
+     */
     @ExceptionHandler(Exception.class)
-    ProblemDetail handleUnexpected(Exception ex, HttpServletRequest request) {
+    ProblemDetail handleUnexpected(Exception ex, HttpServletRequest request, HttpServletResponse response) {
         ProblemDetail problem = ApiProblem.forStatus(HttpStatus.INTERNAL_SERVER_ERROR, request);
         ServerErrorLog.log(log, ApiProblem.code(problem), ApiProblem.route(request), ex);
+        if (response.isCommitted()) {
+            AbortedResponseFilter.abort(request);
+            return null;
+        }
         return problem;
     }
 

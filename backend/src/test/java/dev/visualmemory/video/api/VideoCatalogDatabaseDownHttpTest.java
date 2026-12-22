@@ -67,7 +67,8 @@ class VideoCatalogDatabaseDownHttpTest {
 
         HttpResponse<String> list = get("/api/v1/videos");
         HttpResponse<String> details = get("/api/v1/videos/" + UUID.randomUUID());
-        for (HttpResponse<String> response : new HttpResponse[] {list, details}) {
+        HttpResponse<String> content = get("/api/v1/videos/" + UUID.randomUUID() + "/content");
+        for (HttpResponse<String> response : new HttpResponse[] {list, details, content}) {
             assertThat(response.statusCode()).as(response.body()).isEqualTo(503);
             assertThat(response.headers().firstValue("Content-Type")).contains("application/problem+json");
             JsonNode problem = json.readTree(response.body());
@@ -80,7 +81,8 @@ class VideoCatalogDatabaseDownHttpTest {
         }
         assertThat(output.getAll())
                 .contains("API request failed: code=DATABASE_UNAVAILABLE, route=/api/v1/videos,")
-                .contains("API request failed: code=DATABASE_UNAVAILABLE, route=/api/v1/videos/{id},");
+                .contains("API request failed: code=DATABASE_UNAVAILABLE, route=/api/v1/videos/{id},")
+                .contains("API request failed: code=DATABASE_UNAVAILABLE, route=/api/v1/videos/{id}/content,");
         assertThat(output.getAll())
                 .as("the outage is identified by exception classes and SQLSTATE, not by the driver's or the pool's message")
                 .containsPattern("code=DATABASE_UNAVAILABLE, route=/api/v1/videos, exceptions=\\S.*, sqlState=(08\\w{3}|57P\\d\\d)")

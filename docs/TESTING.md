@@ -105,10 +105,10 @@ The two read endpoints of ARCHITECTURE 11.6.
 
   The class starts with a pool of two and shrinks it at runtime, because Flyway needs two connections during start-up and a pool of one cannot start.
 - **`VideoCatalogControllerTest`** (`@WebMvcTest`, mocked service): the exact field set of both responses, every rejection → status, `code`, fixed `detail` and `instance`, the failure mapping, `405`/`406`/`404`, and that a marker placed in failure messages and requests reaches neither a body nor the log.
-- **`VideoCatalogHttpTest`** (real embedded Tomcat, Testcontainers database): upload → `Location` → details → list; ordering and ties; paging to the end; **a catalog of 10,150 rows** (inserted with `generate_series`), which reports `totalItems` 10,150 while the offset limit refuses the pages past 10,000; malformed and encoded requests over a raw socket, which an HTTP client library would normalize; a spoofed `Host` and `X-Forwarded-*` headers that must not appear in `playbackUrl`; a corrupted row. After every test, each response body received is scanned for the database password (the assertion reports only whether it was found), the storage directory, `storageKey`, `jdbc:`, the database role, `lastError`, exception and package names.
+- **`VideoCatalogHttpTest`** (real embedded Tomcat, Testcontainers database): upload → `Location` → details → list, and the `playbackUrl` returns the uploaded bytes; ordering and ties; paging to the end; **a catalog of 10,150 rows** (inserted with `generate_series`), which reports `totalItems` 10,150 while the offset limit refuses the pages past 10,000; malformed and encoded requests over a raw socket, which an HTTP client library would normalize; a spoofed `Host` and `X-Forwarded-*` headers that must not appear in `playbackUrl`; a corrupted row. After every test, each response body received is scanned for the database password (the assertion reports only whether it was found), the storage directory, `storageKey`, `jdbc:`, the database role, `lastError`, exception and package names.
 - **Database error logging** (ARCHITECTURE 11.6). `VideoUploadHttpTest$ServerSideFailure` adds a check constraint that refuses one title, uploads it and expects `500 DATABASE_FAILED` with `sqlState=23514` in the log and none of the database's message (`Failing row contains…`, which quotes the title and the storage key), then removes the constraint. `VideoCatalogDatabaseDownHttpTest` expects the outage's SQLSTATE in the handler's line and no Hibernate error line; `VideoCatalogServiceIntegrationTest` checks the same when a connection is terminated mid-request. `ServerErrorLogTest` and `DatabaseFailuresTest` cover the log line and which SQLSTATE values are printed.
 - **`VideoCatalogDatabaseDownHttpTest`** has its own context and stops its own PostgreSQL container: both endpoints must answer `503 DATABASE_UNAVAILABLE` without naming the database, while liveness stays `200` and validation still answers `400`. A one-second pool timeout keeps it short.
-- **E2E** (`test_backend_video_catalog_e2e.py`): against the packaged jar, an upload's `Location` leads to its details, the video is listed, the `playbackUrl` answers `404` (until step 1.9), and unknown ids, invalid ids and bad paging are distinct problems.
+- **E2E** (`test_backend_video_catalog_e2e.py`): against the packaged jar, an upload's `Location` leads to its details, the video is listed, and unknown ids, invalid ids and bad paging are distinct problems.
 
 Not tested: the cost of `COUNT` and of the sort on a large table (no performance test exists), and a failure during the commit of a read against a real database.
 
@@ -121,6 +121,34 @@ docker run --rm -v "${REPO}:${REPO}:ro" -v /var/run/docker.sock:/var/run/docker.
   -e TESTCONTAINERS_HOST_OVERRIDE=host.docker.internal -w "${REPO}/ai-service" ci-linux-e2e \
   bash -c 'uv sync --locked -q && uv run --locked pytest -p no:cacheprovider -m e2e --basetemp=/tmp/e2e'
 ```
+
+## Content API tests
+
+`GET` and `HEAD /api/v1/videos/{id}/content` (ARCHITECTURE 11.7).
+
+- **`RequestedRangeTest`** (plain unit test): the matrix of `Range` headers. Single ranges and where they are cut; unsatisfiable ranges; several ranges; unknown units; malformed syntax, including non-ASCII digits, signs and spaces inside a range; empty list elements, which are skipped; positions of 19 to 30 digits, compared exactly; the limits on the number of ranges and the header's length, each at the limit and one past it; a repeated header; `If-Range`.
+- **`StoredBytesTest`**: the stream that feeds a response yields exactly the promised bytes; a file that grew is not sent past them; a file that ends early, is gone or fails to be read is always a `StoredFileReadException`, also when the storage's own error reads like a network error ("Broken pipe"), and never one of the types that the framework swallows or takes for a client disconnect (checked against Spring's `DisconnectedClientHelper` itself).
+- **`AbortedResponseFilterTest`**, **`ProblemErrorControllerTest`**: a started response that a handler marked ends with Tomcat's close signal; an unmarked one, or one that has not started, does not; the error page and the last-resort handler write nothing into a started response.
+- **`VideoCatalogDatabaseDownHttpTest`** also requests the content route with the database stopped: `503 DATABASE_UNAVAILABLE`. On Linux this request reached a pooled connection that had just died, which is how the two faults described in ARCHITECTURE 11.7 were found; **`VideoCatalogServiceIntegrationTest`** now reproduces that on every platform by terminating the connection (`pg_terminate_backend`) just before the lookup, for the content service and for the details.
+- **`VideoContentServiceTest`** (fakes): a matching file is located without being read; unknown id; a file that cannot be opened, measured, or has another size; refusal to run inside a transaction.
+- **`VideoContentHttpTest`** (real embedded Tomcat, Testcontainers database, real file storage). Requests are written to a **raw socket**, so every header is sent exactly as written (repeated `Range` headers, odd spacing), and bodies are compared byte for byte with the stored file.
+  - *Whole file, single ranges, reassembly:* a 300,000-byte random file; consecutive ranges put together have the file's SHA-256.
+  - *Spring does not apply `Range` again:* for several ranges, unknown units and `If-Range`, the answer must be `200`, complete, without `Content-Range`. With Spring's own handling it would be `206`, multipart or `416`.
+  - *`416` and `400`:* small problem details with the right `code`, `Content-Range: bytes */<size>` on `416` only, and none of the media headers.
+  - *`HEAD`:* the storage bean is wrapped by a test `BeanPostProcessor` whose files count how often they are opened and how many bytes are read. `HEAD` must leave both at zero, also for a 256 MB file and with any `Range` header.
+  - *`Range` is looked at last:* an unknown id, an invalid id or a query string with any `Range` header, malformed or not, gets its own error.
+  - *Stored file problems:* the file deleted, of another size, replaced by a directory or by a symbolic link to a file outside the storage directory, or without read permission (skipped when the tests run as root) → `500 VIDEO_CONTENT_UNAVAILABLE`, and no path or storage key in the response or the log.
+  - *Failures while sending:* the wrapper can fail on open, fail after 100,000 bytes, report "file not found", or shorten the real file just before it is opened. Before the response started the answer must be a `500` problem without media headers; after it started, the body must end early with no JSON in it and exactly one `ERROR` line.
+  - *Keep-alive:* the other requests are HTTP/1.0, where the server always closes the connection, so they cannot show whether a cut response closes it. One test speaks HTTP/1.1, sends a second request on the same connection after a failed transfer, and expects the connection to end with no second response on it.
+  - *Client disconnect:* a client reads 50,000 bytes of a 256 MB file and resets the connection. The request must end (a request listener counts it), the server must have stopped reading the file, and nothing may be logged as an error. This is a separate test from the read failures: the two must not be classified alike.
+  - *No database connection during a transfer:* the pool is reduced to one connection while a client stalls in the middle of a 256 MB response; the pool must report no active connection, and a catalog request and another content request must succeed meanwhile.
+
+  The large files are **sparse** (`RandomAccessFile.setLength`): they have a length but occupy no disk space, on macOS (APFS) and on Linux alike.
+- **E2E** (`test_backend_video_content_e2e.py`, packaged jar): an upload's `playbackUrl` returns the uploaded bytes, whole (compared by SHA-256), as `HEAD`, and in consecutive ranges; `416`, `400` and the ignored ranges. **Small heap:** a second backend is started with `-Xmx96m`, a 384 MB video is uploaded in pieces and downloaded again in pieces, and the SHA-256 must match. A heap a quarter of the file's size cannot hold it, so this fails if either direction buffers the file.
+
+**Not verified: playback and seeking in a real browser.** No manual Postman or browser test was run for this step (skipped by decision on 2026-12-22). What is tested is the HTTP behaviour a browser relies on (`206`, `Content-Range`, `Accept-Ranges`, byte-exact ranges), with raw sockets, Java's and Python's HTTP clients and `curl`; that a `<video>` element actually plays and seeks through this endpoint has not been observed.
+
+Also not tested: slow clients exhausting the request threads; a storage device that fails in the middle of a real read (simulated by the wrapper); a file replaced by another of the same size, which the server cannot detect (ARCHITECTURE 11.7).
 
 ## End-to-end tests
 
@@ -135,7 +163,8 @@ What a run does:
    - **healthy stack:** the backend's `ai-service`, readiness and root health groups are `UP`;
    - **database hangs mid-query:** a TCP proxy stops forwarding after the first query. Python readiness returns `503` and the backend's `ai-service` group returns `DOWN`, both within the 3 s budget (+0.5 s margin). Backend liveness is unaffected, the stalled connections are released, and the backend logs no transport failure;
    - **ai-service stopped:** the `ai-service` group is `DOWN`, while liveness and readiness stay `UP`;
-   - **video upload:** `POST /api/v1/videos` stores the file and both rows; a rejected upload stores nothing.
+   - **video upload:** `POST /api/v1/videos` stores the file and both rows; a rejected upload stores nothing;
+   - **catalog and playback:** the upload's `Location` leads to its details, and its `playbackUrl` returns the same bytes, whole and in ranges; a second backend with a 96 MB heap uploads and plays back a 384 MB video (see "Content API tests").
 5. Scans all logs for the run's random passwords.
 
 Details:

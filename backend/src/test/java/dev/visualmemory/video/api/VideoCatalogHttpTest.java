@@ -128,12 +128,18 @@ class VideoCatalogHttpTest {
         }
 
         @Test
-        void playbackIsNotAvailableBeforeTheContentEndpointExists() throws Exception {
-            String location = upload("clip", "clip.mp4", "video/mp4", video(MP4_HEADER, 2048))
+        void thePlaybackUrlOfAnUploadReturnsTheUploadedBytes() throws Exception {
+            byte[] uploaded = video(MP4_HEADER, 70_000);
+            String location = upload("clip", "clip.mp4", "video/mp4", uploaded)
                     .headers().firstValue("Location").orElseThrow();
             String playbackUrl = json.readTree(get(location).body()).get("playbackUrl").asString();
 
-            expectProblem(get(playbackUrl), 404, "NOT_FOUND");
+            HttpResponse<byte[]> content = http.send(HttpRequest.newBuilder(uri(playbackUrl)).GET().build(),
+                    HttpResponse.BodyHandlers.ofByteArray());
+
+            assertThat(content.statusCode()).isEqualTo(200);
+            assertThat(content.headers().firstValue("Content-Type")).contains("video/mp4");
+            assertThat(content.body()).isEqualTo(uploaded);
         }
 
         @Test
@@ -403,7 +409,7 @@ class VideoCatalogHttpTest {
                 "/a4dd640f-70f6-4ee6-a845-1c196c78da5d, 404, VIDEO_NOT_FOUND",
                 "/A4DD640F-70F6-4EE6-A845-1C196C78DA5D, 404, VIDEO_NOT_FOUND",
                 "/a4dd640f-70f6-4ee6-a845-1c196c78da5d/, 404, NOT_FOUND",
-                "/a4dd640f-70f6-4ee6-a845-1c196c78da5d/content, 404, NOT_FOUND"})
+                "/a4dd640f-70f6-4ee6-a845-1c196c78da5d/details, 404, NOT_FOUND"})
         void aBadDetailsRequestIsRejected(String suffix, int status, String code, CapturedOutput output) throws Exception {
             RawResponse response = raw("GET", LIST + suffix);
 

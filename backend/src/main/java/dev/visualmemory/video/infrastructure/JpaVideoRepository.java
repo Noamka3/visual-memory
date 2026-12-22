@@ -41,6 +41,12 @@ class JpaVideoRepository implements VideoRepository {
     private static final String NEWEST_FIRST =
             "select v from VideoJpaEntity v order by v.createdAt desc, v.id asc";
     private static final String COUNT = "select count(v) from VideoJpaEntity v";
+    /**
+     * A query and not {@code EntityManager.find}: when the statement fails inside a transaction,
+     * Hibernate's {@code find} logs the error and returns {@code null} (its handling of
+     * HHH-12472), so a lost connection would be reported as "no such video".
+     */
+    private static final String BY_ID = "select v from VideoJpaEntity v where v.id = :id";
 
     private final EntityManager entityManager;
 
@@ -57,7 +63,11 @@ class JpaVideoRepository implements VideoRepository {
 
     @Override
     public Optional<Video> findById(VideoId id) {
-        return Optional.ofNullable(entityManager.find(VideoJpaEntity.class, id.value())).map(VideoMapper::toDomain);
+        return entityManager.createQuery(BY_ID, VideoJpaEntity.class)
+                .setParameter("id", id.value())
+                .getResultStream()
+                .findFirst()
+                .map(VideoMapper::toDomain);
     }
 
     @Override

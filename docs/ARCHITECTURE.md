@@ -7,9 +7,8 @@
 >
 > **Implementation status (as of 2026-12-22).** The step-by-step record is in [PROCESS.md](PROCESS.md).
 > - **Phase 0: complete**, committed and green in GitHub Actions.
-> - **Phase 1, steps 1.1 to 1.7: complete**, committed and green in GitHub Actions (latest commit `4436a6b`): the `core` schema migrations, the domain model, persistence, local file storage, upload validation, the upload service and the upload endpoint (Section 11.5).
-> - **Phase 1, step 1.8: implemented, not yet committed:** the catalog endpoints `GET /api/v1/videos` and `GET /api/v1/videos/{id}` (Section 11.6).
-> - **Phase 1, remaining:** the content endpoint with Range (Sections 8.1 and 11.1) is not implemented, so the `playbackUrl` that the details endpoint returns answers `404`.
+> - **Phase 1, steps 1.1 to 1.8: complete**, committed and green in GitHub Actions (latest commit `614e256`): the `core` schema migrations, the domain model, persistence, local file storage, upload validation, the upload service, the upload endpoint (Section 11.5) and the catalog endpoints `GET /api/v1/videos` and `GET /api/v1/videos/{id}` (Section 11.6).
+> - **Phase 1, step 1.9: implemented, not yet committed:** the content endpoint `GET` and `HEAD /api/v1/videos/{id}/content` with HTTP Range (Sections 8.1 and 11.7), which makes the `playbackUrl` of the details endpoint work.
 > - **Phases 2 to 7: not started**, except the ai-service skeleton and health checks that Phase 0 delivered early. Everything else this document says about them is design.
 
 ## Table of Contents
@@ -618,7 +617,7 @@ sequenceDiagram
 - Responses always include `Accept-Ranges: bytes`, `Content-Type` (from the stored metadata) and `Content-Length`.
 - No `Range` header → `200` with the full body. Unsatisfiable range → `416 Range Not Satisfiable` with `Content-Range: bytes */<size>`.
 - Single ranges are required; multi-range requests may be answered with the full content (allowed by HTTP).
-- Spring MVC has built-in Range handling for `Resource` responses; the implementation will verify this against current docs and cover it with tests rather than hand-roll byte slicing.
+- Spring MVC has built-in Range handling for `Resource` responses. It was checked against the Spring version in use and found unsuitable as it is (a `416` that carries the whole file, multipart answers, no distinction between malformed and unsatisfiable). The implemented endpoint reads the `Range` header itself and lets Spring only copy the bytes; the exact rules and the reasons are in Section 11.7.
 - Any video that exists in `core.videos` (whatever its indexing status) can be played; unknown or deleted IDs return `404`. The storage key is looked up from the DB, never taken from the URL.
 - Files are streamed, never loaded into memory.
 
@@ -972,7 +971,7 @@ upload(title, contentType, stream)
 | `POST` | `/api/v1/videos` | Upload a video; video + job committed, dispatch happens in background (Section 11.5) | `201` `{videoId, jobId, status}` + `Location` |
 | `GET` | `/api/v1/videos` | List videos (paginated, Section 11.6) | `200` |
 | `GET` | `/api/v1/videos/{id}` | Video details, status, `playbackUrl`, latest job status (Section 11.6) | `200` |
-| `GET` | `/api/v1/videos/{id}/content` | Stream video; supports `Range` | `200` / `206` (`416` on bad range) |
+| `GET`, `HEAD` | `/api/v1/videos/{id}/content` | Stream video; supports `Range` (Section 11.7) | `200` / `206` (`416` unsatisfiable range, `400` malformed) |
 | `DELETE` | `/api/v1/videos/{id}` | Delete video (and request index removal) | `204` (`409` while processing) |
 | `POST` | `/api/v1/search` | Search moments (`mode`: `baseline` \| `agentic`) | `200` `{moments[], answer?}` |
 | `GET` | `/` | Static demo player | `200` |
@@ -1131,7 +1130,7 @@ The service checks the size again while storing (Section 10.4).
 ```
 
 - `latestJob` is the video's newest ingestion job (`created_at DESC`, then `id`), or `null` when it has none. Only its id and status are returned: never `last_error`, the attempt count or the claim fields.
-- `playbackUrl` is a **relative** URL built from the route constant and the id (`VideoRoutes`). It is never built from the `Host` header or a forwarding header, so a client cannot make the server hand out a URL that points elsewhere. **Playback is not available yet:** the content endpoint is step 1.9, and until then this URL answers `404 NOT_FOUND`. The field is returned now so that the response shape does not change in 1.9.
+- `playbackUrl` is a **relative** URL built from the route constant and the id (`VideoRoutes`). It is never built from the `Host` header or a forwarding header, so a client cannot make the server hand out a URL that points elsewhere. It is the address of the content endpoint (Section 11.7).
 - No response contains the storage key, a file path or any other internal value.
 
 **Pagination and its limits.**
@@ -1161,7 +1160,7 @@ The service checks the size again while storing (Section 10.4).
 
 **Queries per request** (prepared statements counted by Hibernate statistics): list 2 (page, count), whatever the page holds; details 2 (video, latest job); a missing video 1, since no job is looked up for it. There is no per-item query. The count does not include the transaction control the driver sends around them (begin, commit, and setting and restoring the isolation level); those round trips were not measured.
 
-**Errors.** The problem format, the logging rules and the framework errors are those of Section 11.5. `VideoCatalogExceptionHandler` is scoped to the catalog controller.
+**Errors.** The problem format, the logging rules and the framework errors are those of Section 11.5. `VideoCatalogExceptionHandler` is scoped to the catalog controller and the content controller (Section 11.7).
 
 | Cause | Status | `code` |
 |-------|--------|--------|
@@ -1194,6 +1193,107 @@ The upload endpoint uses the same classification (`VideoApiExceptionHandler` cal
 - **Still logged by the connection pool:** when a connection breaks, HikariCP logs `marked as broken because of SQLSTATE(…)` at `WARN` with the driver's exception and stack trace, for example `FATAL: terminating connection due to administrator command`. It does this only for the errors it treats as a broken connection (HikariCP 7.0.2 `ProxyConnection`, read from the class file: SQLSTATE class `08`, `0A000`, `57P01` to `57P03`, `01002`, two Sybase states and three vendor error codes), not for constraint violations, whose messages are the ones that quote row data. It is left on as the pool's own diagnosis.
 
 **Not ready for public exposure.** As for the upload: no authentication, authorization or rate limiting. Anyone who can reach the API can list every video and trigger the `COUNT` and the sort above as often as they like. The API must stay on a trusted network until these are added (Section 17.7).
+
+### 11.7 Content endpoint (backend)
+
+`GET` and `HEAD /api/v1/videos/{id}/content` (`VideoContentController`, `video/api`) return the stored file of a video, whole or one byte range of it. This is the address in `playbackUrl` (Section 11.6) and what a browser's `<video>` element requests. Any video that has a record can be played, whatever its status.
+
+**Who does what.** `VideoContentService` (`video/application`) finds the video and checks its file; `RequestedRange` reads the `Range` header and decides what to send; Spring's resource converter copies the bytes to the response through a small buffer. No byte of a video is held in memory beyond that buffer.
+
+**Responses.**
+
+| Request | Status | Headers besides `Content-Type`, `Accept-Ranges: bytes`, `X-Content-Type-Options: nosniff` | Body |
+|---------|--------|------|------|
+| `GET`, no usable range | `200` | `Content-Length: <size>` | the whole file |
+| `GET`, one satisfiable byte range | `206` | `Content-Range: bytes <first>-<last>/<size>`, `Content-Length: <last-first+1>` | exactly those bytes |
+| `HEAD`, with or without `Range` | `200` | `Content-Length: <size>` | none; the file is not opened |
+| `GET`, range that selects no byte | `416` | `Content-Range: bytes */<size>`; problem detail, no media headers | `RANGE_NOT_SATISFIABLE` |
+| `GET`, malformed `Range` | `400` | problem detail | `INVALID_RANGE` |
+
+- `Content-Type` is the type recorded at upload (`video/mp4` or `video/webm`); the file's bytes are never inspected to guess it. `nosniff` tells the browser not to guess either.
+- A range that reaches past the end is cut at the end: `bytes=250000-999999999` of a 300,000-byte file is `bytes 250000-299999/300000`.
+
+**How the `Range` header is read** (RFC 9110, section 14; `RequestedRange`). *Background:* a range request names a unit and a list of ranges, `bytes=0-99` (first to last, both included), `bytes=100-` (from 100 to the end) or `bytes=-500` (the last 500 bytes).
+
+| Header | Answer | Why |
+|--------|--------|-----|
+| No `Range` | `200`, whole file | |
+| A unit other than `bytes`, for example `items=0-5` | `200`, whole file | HTTP requires an unknown range unit to be ignored. Unit names are compared without regard to case, so `BYTES=0-9` is a byte range |
+| `Range` together with `If-Range` | `200`, whole file | `If-Range` means "send the range only if the file is still the version I have". This server issues no validator (`ETag`, `Last-Modified`), so the condition can never be confirmed, and HTTP then requires the range to be ignored. The `Range` header is not even read |
+| One byte range | `206`, or `416` when it selects no byte: a first position at or after the end, or a suffix of length 0 (`bytes=-0`) | |
+| Several byte ranges, at least one satisfiable | `200`, whole file | Allowed by HTTP (a server may ignore `Range`); avoids `multipart/byteranges` bodies, which browsers do not need for playback (Section 8.1) |
+| Several byte ranges, none satisfiable | `416` | |
+| `bytes=` followed by anything else: letters, signs, a space inside a range, a last position before the first (`bytes=5-2`), or nothing at all (`bytes=`, `bytes=,`) | `400` | |
+| A list of more than 16 elements, a header longer than 512 characters, or more than one `Range` header | `400` | Keeps parsing bounded |
+
+- **Every range is validated before any decision.** `bytes=0-9,abc` is `400`, not "several ranges, so the whole file", and `bytes=1000000-,abc` is `400`, not `416`.
+- **Empty list elements are skipped**, as HTTP requires of a recipient (RFC 9110, section 5.6.1.2): `bytes=0-99,` is one range and `bytes=0-9,,20-29` is two. They still count towards the limit of 16.
+- **Malformed and unsatisfiable are different errors.** `400` depends only on the header's text; `416` depends on the file's size and tells it.
+- **`Range` is looked at last.** HTTP evaluates it only when the answer without it would be `200` (RFC 9110, section 14.2). So the id and the query string are validated and the video and its file are found first: an unknown id with a malformed `Range` is `404`, not `400`.
+- **Numbers of any length.** Positions are compared exactly, whatever their length (the header's length is limited, so they are at most a few hundred digits). One too large for a 64-bit number then counts as "past the end": `bytes=5-99999999999999999999` is cut at the end, `bytes=99999999999999999999-` is `416`, and `bytes=99999999999999999999-5` is `400`. Nothing overflows. Only ASCII digits are digits.
+- **`HEAD` ignores `Range` entirely**, including a malformed one: HTTP defines range handling for `GET` only.
+- **Not implemented: `ETag`, `Last-Modified`, conditional requests and caching headers.** A player that resumes a download after the file changed cannot detect the change. Files are never modified after upload today; these headers become necessary once videos can be replaced or deleted.
+
+**Why not Spring MVC's own Range support.** Returning a file `Resource` with status `200` makes Spring MVC process the `Range` header by itself (`AbstractMessageConverterMethodProcessor`, Spring Framework 7.0.12; read in the class file and probed with a test). Correct for single ranges, but in the probe: an unsatisfiable or malformed range was answered `416` **with the entire file as the body**; several ranges produced a `multipart/byteranges` body; `If-Range` was not evaluated; and malformed and unsatisfiable were the same `416`. Spring applies this to every resource except an `InputStreamResource`. So:
+
+- every body is an `InputStreamResource`. Spring copies it and does not look at `Range` again, which matters when this endpoint decided to ignore the header (several ranges, an unknown unit, `If-Range`): tested over real HTTP that those answers are `200`, complete, without `Content-Range` and not multipart;
+- the length and `Content-Range` are set by the controller, and the stream behind the resource (`StoredBytes`) yields exactly the promised bytes: it skips to the first position by seeking, stops after the last, and fails if the file ends early;
+- Spring's `ResourceRegion` type, the documented way to return one range, was tried first and dropped: its converter refuses a handler whose declared return type is not `ResourceRegion` itself, and one handler has to return either a whole file or a range.
+
+**The file is checked before the response starts** (`VideoContentService.locate`).
+
+1. The video is read from the database by id. No record → `404 VIDEO_NOT_FOUND`.
+2. The file is looked up through `VideoFileStorage.open` with the stored key (Section 10.2): the path is resolved inside the storage root, and it must be a regular file, not a directory and not a symbolic link (checked without following links). Nothing is read yet. The key comes from the database, never from the request.
+3. The file's size must equal `size_bytes`.
+
+A record whose file is missing, unreadable, not a regular file or of another size is `500 VIDEO_CONTENT_UNAVAILABLE`. It is not `404`: the video exists, and the fault is the server's. Nothing of a file that fails these checks is sent.
+
+**Remaining gap (time of check, time of use).** The checks and the transfer are separate steps, and the file can change between them or during the transfer. What happens then:
+- deleted, or made unreadable, before the transfer opens it → `500 VIDEO_CONTENT_UNAVAILABLE` (Spring would otherwise answer `200` with an empty body: its converter swallows "file not found");
+- shorter than promised → the response is cut and the connection closed, and the failure is logged as a server error;
+- longer → only the promised number of bytes is sent;
+- replaced by a symbolic link after the check → the link is followed: the "not a link" check is made once, before the transfer, and the later size reading and opening follow links;
+- **replaced by a different file of the same size → the new content is sent, undetected.** Likewise a file replaced between two range requests gives a client parts of two files. Detecting this needs a content hash or a version per file (and `ETag`/`If-Range` to tell the client), which do not exist. Nothing in the application replaces a stored file; all of these require write access to the storage directory.
+
+**No database connection is held during the transfer.** The lookup is one query in a short read-only transaction of its own (`SnapshotRead`, the explicit transaction handling that the catalog uses, Section 11.6, now shared by both services), finished before `locate` returns; the service refuses to run inside a caller's transaction, which would stay open until the last byte. `spring.jpa.open-in-view` is `false`, so the web layer holds no connection either. Tested: with the pool reduced to one connection and a client that stopped reading a 256 MB response, the pool reports no active connection and other requests are served.
+
+**Failures while sending** (`VideoCatalogExceptionHandler`). The headers and the first bytes may already be on the wire, so the answer depends on two questions:
+
+| | Response not started | Response started |
+|---|---|---|
+| **The client went away** (closed the tab, sought elsewhere) | nothing to answer | nothing is written; logged at `DEBUG` only. This is normal for video |
+| **Reading the file failed** | the media headers are discarded and a `500 VIDEO_CONTENT_UNAVAILABLE` problem is sent | nothing is written: JSON appended to video bytes would corrupt the stream. The body ends early, **the connection is closed**, and one `ERROR` line is logged |
+
+- **Telling the two apart.** Both arrive as an `IOException` from the same copy loop. Every failure to read the file is turned into a `StoredFileReadException` where it happens (`StoredBytes`), and the handler decides by that type: it is logged as `ERROR` with `code=VIDEO_CONTENT_UNAVAILABLE`. Only what remains, a failure to write, is checked with Spring's `DisconnectedClientHelper` (Tomcat's `ClientAbortException`, "broken pipe", "connection reset").
+- Why not that helper alone: it also takes every `EOFException`, and any exception whose message mentions a broken pipe, for a disconnect, and Spring's converter swallows `FileNotFoundException`. Without the dedicated type a shortened file was logged as a disconnect and a deleted one answered `200` with an empty body; found by tests that failed before this was done.
+- **Closing the connection** (`AbortedResponseFilter`, `shared/api`). A handler that just ends the request leaves an HTTP/1.1 keep-alive connection open with fewer bytes than `Content-Length` promised: the client waits for the rest, and the next response on that connection would be read as video bytes (found in review, reproduced with a test). The handler therefore marks the request, and a filter ends it with Tomcat's `CloseNowException`, on which Tomcat closes the connection. Tomcat logs that exception at debug level only; any other exception would add an `ERROR` with a stack trace. Tomcat then still includes the error page, so `ProblemErrorController` writes nothing into a response that has started. The last-resort handler (`GlobalExceptionHandler`) does the same for any unexpected exception after the response started.
+- A client that receives a cut response sees fewer bytes than `Content-Length` and a closed connection, which HTTP clients report as an incomplete response.
+
+**A lost connection during the lookup is `503`, not `404` or `500`.** Found on Linux, where a stopped database was answered `500` on this route. Two things hid the real failure, and both were fixed:
+- Hibernate's `EntityManager.find` does not throw when its statement fails inside a transaction: it logs the error (with the driver's message and the SQL) and returns `null` (Hibernate 7.4 `SessionImpl.find`, its handling of HHH-12472; seen in the test log as `HHH90010102`). The repository reported that as "no such video". `JpaVideoRepository.findById` is now a query, which throws. This also affected `GET /api/v1/videos/{id}` since step 1.3.
+- The rollback on the dead connection then failed with the pool's `Connection is closed`, which has no SQLSTATE, and with Spring's declarative transaction that failure replaces the query's. `SnapshotRead` keeps the query's failure and attaches the rollback's as suppressed.
+
+**Errors.** Format and logging as in Section 11.5; the handler is shared with the catalog.
+
+| Cause | Status | `code` |
+|-------|--------|--------|
+| Malformed `Range` (see above) | `400` | `INVALID_RANGE` |
+| Id not a canonical UUID | `400` | `INVALID_VIDEO_ID` |
+| A query string or a path parameter | `400` | `UNEXPECTED_PARAMETER` |
+| No video with this id | `404` | `VIDEO_NOT_FOUND` |
+| Other method (`Allow: GET, HEAD`) | `405` | `METHOD_NOT_ALLOWED` |
+| No byte selected | `416` | `RANGE_NOT_SATISFIABLE` |
+| File missing, not a regular file, of another size, or failing to be opened or read before the response started | `500` | `VIDEO_CONTENT_UNAVAILABLE` |
+| Database | `503` / `500` | `DATABASE_UNAVAILABLE` / `DATABASE_FAILED` (Section 11.6) |
+
+Problem responses are a few hundred bytes of JSON, never video bytes, and carry none of the media headers. The log line for `VIDEO_CONTENT_UNAVAILABLE` names exception classes only: no path, no storage key.
+
+**Limits and what is not protected.**
+- **One request thread per transfer.** The copy is blocking, so a transfer occupies a Tomcat thread until it ends, and a client that reads slowly holds it for as long as it likes. Enough such clients exhaust the thread pool. No per-client limit, timeout policy or asynchronous sending was added; whether Tomcat's own write timeout ends a transfer to a client that stopped reading entirely was not measured.
+- **No authentication, authorization or rate limiting**, as for the other endpoints: anyone who can reach the API can download any video whose id they know or list (Section 17.7).
+- No `ETag`, `Last-Modified`, `Cache-Control` or `Content-Disposition`; no `multipart/byteranges`.
+- **Playback and seeking in a real browser have not been verified.** The endpoint was tested at the HTTP level only (TESTING.md, "Content API tests"); no browser was pointed at it.
+- The stored file is sent as it is: no transcoding, and no check that a browser can actually decode it (the upload validates the container's signature only, Section 10.3).
 
 ---
 

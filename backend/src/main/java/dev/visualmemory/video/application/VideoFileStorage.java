@@ -8,8 +8,8 @@ import org.springframework.core.io.Resource;
  * Stores and serves video files by their server-generated {@link StorageKey}.
  *
  * <p>This port lives in the application layer, not in the domain: {@link #open} returns a
- * Spring {@link Resource} so that Spring MVC can serve HTTP Range requests without hand-written
- * byte slicing. The domain stays free of Spring.
+ * Spring {@link Resource}, which Spring MVC can stream to a response (the content endpoint,
+ * ARCHITECTURE §11.7). The domain stays free of Spring.
  *
  * <p>Failures:
  * <ul>
@@ -40,7 +40,10 @@ public interface VideoFileStorage {
      */
     long store(StorageKey key, InputStream content, long maxBytes);
 
-    /** Opens the stored file for reading; fails if it is missing or is not a regular file. */
+    /**
+     * The stored file as a resource; fails if it is missing or is not a regular file. Nothing is
+     * read here: the file is opened when the resource's stream is requested.
+     */
     Resource open(StorageKey key);
 
     /**

@@ -88,6 +88,9 @@ class VideoCatalogServiceIntegrationTest {
     private IngestionJobRepository jobs;
 
     @Autowired
+    private VideoFileStorage storage;
+
+    @Autowired
     private PlatformTransactionManager transactionManager;
 
     @Autowired
@@ -323,6 +326,39 @@ class VideoCatalogServiceIntegrationTest {
             assertThat(pool().getHikariPoolMXBean().getActiveConnections()).isZero();
             assertThat(service.list(new VideoPageRequest(0, 20)).totalItems()).as("a new connection replaces it").isEqualTo(1);
             assertConnectionReturnedClean();
+        }
+
+        /**
+         * Seen on Linux as a 500 for a stopped database. Two things hid the lookup's failure:
+         * Hibernate's {@code find} swallowed it and returned "not found", and the rollback on the
+         * dead connection then failed with "connection is closed", which has no SQLSTATE.
+         */
+        @Test
+        void aConnectionLostDuringTheContentLookupIsUnavailableToo(CapturedOutput output) {
+            Video video = saved("Lecture", NOW);
+            VideoRepository killedBeforeTheLookup = new DelegatingVideos() {
+                @Override
+                public Optional<Video> findById(VideoId id) {
+                    Object backend = entityManager.createNativeQuery("select pg_backend_pid()").getSingleResult();
+                    outside.queryForObject("select pg_terminate_backend(?)", Boolean.class, backend);
+                    return super.findById(id);
+                }
+            };
+
+            Throwable failure = catchThrowable(
+                    () -> new VideoContentService(killedBeforeTheLookup, storage, transactionManager).locate(video.id()));
+
+            assertThat(failure).isInstanceOf(DataAccessException.class);
+            assertThat(sqlStateOf(failure)).matches("57P\\d\\d|08\\w{3}");
+            assertThat(DatabaseFailures.isUnavailable(failure)).isTrue();
+            assertThat(output.getAll()).as("Hibernate's own error line would quote the driver's message and the SQL")
+                    .doesNotContain("HHH90010102").doesNotContain("org.hibernate.orm.session");
+            assertThat(pool().getHikariPoolMXBean().getActiveConnections()).isZero();
+            assertConnectionReturnedClean();
+
+            Throwable fromDetails = catchThrowable(
+                    () -> new VideoCatalogService(killedBeforeTheLookup, jobs, transactionManager).details(video.id()));
+            assertThat(DatabaseFailures.isUnavailable(fromDetails)).as("the details endpoint uses the same lookup").isTrue();
         }
 
         @Test

@@ -13,6 +13,7 @@ import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
 import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.mock.web.MockHttpServletResponse;
 
 /**
  * The container error page with every attribute Tomcat records for a failed request. Each one
@@ -32,7 +33,7 @@ class ProblemErrorControllerTest {
         request.setAttribute(RequestDispatcher.ERROR_EXCEPTION,
                 new IllegalStateException(MARKER, new FileNotFoundException(INTERNAL_PATH)));
 
-        ProblemDetail problem = body(controller.error(request), 500);
+        ProblemDetail problem = body(controller.error(request, new MockHttpServletResponse()), 500);
 
         assertSafe(problem, "INTERNAL_ERROR", "An unexpected error occurred.");
         assertThat(output.getAll())
@@ -46,7 +47,7 @@ class ProblemErrorControllerTest {
         MockHttpServletRequest request = failedRequest(400);
         request.setAttribute(RequestDispatcher.ERROR_EXCEPTION, new BadRequestException(MARKER));
 
-        ProblemDetail problem = body(controller.error(request), 400);
+        ProblemDetail problem = body(controller.error(request, new MockHttpServletResponse()), 400);
 
         assertSafe(problem, "BAD_REQUEST", "Bad Request.");
         assertThat(output.getAll()).doesNotContain("API request failed").doesNotContain(MARKER);
@@ -54,11 +55,23 @@ class ProblemErrorControllerTest {
 
     @Test
     void aDirectRequestOrAnInvalidRecordedStatusIsNotFound() {
-        assertSafe(body(controller.error(new MockHttpServletRequest("GET", ProblemErrorController.PATH)), 404),
+        assertSafe(body(controller.error(new MockHttpServletRequest("GET", ProblemErrorController.PATH), new MockHttpServletResponse()), 404),
                 "NOT_FOUND", "No resource exists at this address.");
 
         MockHttpServletRequest invalid = failedRequest(200);
-        assertSafe(body(controller.error(invalid), 404), "NOT_FOUND", "No resource exists at this address.");
+        assertSafe(body(controller.error(invalid, new MockHttpServletResponse()), 404), "NOT_FOUND", "No resource exists at this address.");
+    }
+
+    /** Tomcat includes the error page even after a response that had started; nothing may be added to it. */
+    @Test
+    void afterAResponseThatAlreadyStartedNothingIsWrittenOrLogged(CapturedOutput output) {
+        MockHttpServletRequest request = failedRequest(500);
+        request.setAttribute(RequestDispatcher.ERROR_EXCEPTION, new IllegalStateException(MARKER));
+        MockHttpServletResponse started = new MockHttpServletResponse();
+        started.setCommitted(true);
+
+        assertThat(controller.error(request, started)).isNull();
+        assertThat(output.getAll()).doesNotContain("API request failed").doesNotContain(MARKER);
     }
 
     /** A request as Tomcat forwards it to the error page, every attribute carrying the marker. */

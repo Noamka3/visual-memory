@@ -68,17 +68,6 @@ def test_the_location_of_an_upload_leads_to_its_details_and_the_video_is_listed(
     assert "playbackUrl" not in listed[0]
 
 
-def test_playback_is_not_available_before_the_content_endpoint_exists(backend: RunningService) -> None:
-    _, headers, _ = upload(backend.base_url, multipart(TITLE, "clip.mp4", "video/mp4", MP4_HEADER + bytes(512)))
-    _, _, details = get(backend.base_url, headers["Location"])
-
-    status, headers, problem = get(backend.base_url, str(details["playbackUrl"]))
-
-    assert status == 404
-    assert headers["Content-Type"].startswith("application/problem+json")
-    assert problem["code"] == "NOT_FOUND"
-
-
 def test_unknown_and_invalid_ids_and_bad_paging_are_distinct_problem_details(backend: RunningService) -> None:
     for path, expected_status, expected_code in [
         (f"/api/v1/videos/{uuid.uuid4()}", 404, "VIDEO_NOT_FOUND"),

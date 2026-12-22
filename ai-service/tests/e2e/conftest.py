@@ -151,6 +151,33 @@ def video_storage_dir(tmp_path_factory: pytest.TempPathFactory) -> Path:
     return tmp_path_factory.mktemp("video-storage")
 
 
+@contextmanager
+def backend_jar(
+    database: IsolatedDatabase,
+    ai_service_port: int,
+    storage_dir: Path,
+    log_path: Path,
+    jvm_options: tuple[str, ...] = (),
+) -> Iterator[RunningService]:
+    """The packaged backend jar on a free port, with the given storage directory and JVM options."""
+    port = unused_local_port()
+    env = base_environment() | {
+        "DB_HOST": database.host,
+        "DB_PORT": str(database.port),
+        "BACKEND_DB_PASSWORD": database.backend_password,
+        "AI_SERVICE_BASE_URL": f"http://127.0.0.1:{ai_service_port}",
+        "VIDEO_STORAGE_DIR": str(storage_dir),
+    }
+    command = [
+        find_java(), *jvm_options, "-jar", str(find_backend_jar()),
+        f"--server.port={port}", "--server.address=127.0.0.1",
+    ]
+    with running(command, cwd=AI_SERVICE_DIR, env=env, log_path=log_path, secrets=secrets_of(database)) as process:
+        base_url = f"http://127.0.0.1:{port}"
+        wait_until_up(f"{base_url}/actuator/health/liveness", BACKEND_STARTUP_SECONDS, process)
+        yield RunningService(base_url, log_path)
+
+
 @pytest.fixture(scope="module")
 def backend(
     isolated_database: IsolatedDatabase,  # noqa: F811
@@ -158,22 +185,9 @@ def backend(
     video_storage_dir: Path,
     tmp_path_factory: pytest.TempPathFactory,
 ) -> Iterator[RunningService]:
-    port = unused_local_port()
-    env = base_environment() | {
-        "DB_HOST": isolated_database.host,
-        "DB_PORT": str(isolated_database.port),
-        "BACKEND_DB_PASSWORD": isolated_database.backend_password,
-        "AI_SERVICE_BASE_URL": f"http://127.0.0.1:{ai_service_port}",
-        "VIDEO_STORAGE_DIR": str(video_storage_dir),
-    }
     log_path = tmp_path_factory.mktemp("e2e") / "backend.log"
-    command = [find_java(), "-jar", str(find_backend_jar()), f"--server.port={port}", "--server.address=127.0.0.1"]
-    with running(
-        command, cwd=AI_SERVICE_DIR, env=env, log_path=log_path, secrets=secrets_of(isolated_database)
-    ) as process:
-        base_url = f"http://127.0.0.1:{port}"
-        wait_until_up(f"{base_url}/actuator/health/liveness", BACKEND_STARTUP_SECONDS, process)
-        yield RunningService(base_url, log_path)
+    with backend_jar(isolated_database, ai_service_port, video_storage_dir, log_path) as service:
+        yield service
 
 
 @contextmanager

@@ -2,6 +2,7 @@ package dev.visualmemory.shared.api;
 
 import jakarta.servlet.RequestDispatcher;
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.webmvc.error.ErrorController;
@@ -30,7 +31,12 @@ class ProblemErrorController implements ErrorController {
     private static final String ERROR_DISPATCH = "(error dispatch)";
 
     @RequestMapping(PATH)
-    ResponseEntity<ProblemDetail> error(HttpServletRequest request) {
+    ResponseEntity<ProblemDetail> error(HttpServletRequest request, HttpServletResponse response) {
+        if (response.isCommitted()) {
+            // The container includes this page even after a response that had started was aborted
+            // (AbortedResponseFilter); anything written here would be appended to that body.
+            return null;
+        }
         HttpStatusCode status = recordedStatus(request);
         ProblemDetail problem = ApiProblem.forStatus(status, request);
         problem.setInstance(ApiProblem.NO_ROUTE);

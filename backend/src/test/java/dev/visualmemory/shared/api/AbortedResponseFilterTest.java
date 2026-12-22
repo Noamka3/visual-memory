@@ -1,0 +1,72 @@
+package dev.visualmemory.shared.api;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import jakarta.servlet.FilterChain;
+import org.apache.coyote.CloseNowException;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
+import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.mock.web.MockHttpServletResponse;
+
+@ExtendWith(OutputCaptureExtension.class)
+class AbortedResponseFilterTest {
+
+    private static final String MARKER = "MARKER-77c0";
+
+    private final AbortedResponseFilter filter = new AbortedResponseFilter();
+    private final MockHttpServletRequest request = new MockHttpServletRequest("GET", "/api/v1/videos/x/content");
+    private final MockHttpServletResponse response = new MockHttpServletResponse();
+
+    @Test
+    void aStartedResponseMarkedAsAbortedEndsWithTomcatsCloseSignalAfterTheChainRan() {
+        boolean[] chainRan = {false};
+        FilterChain chain = (chainRequest, chainResponse) -> {
+            chainRan[0] = true;
+            response.setCommitted(true);
+            AbortedResponseFilter.abort(request);
+        };
+
+        assertThatThrownBy(() -> filter.doFilter(request, response, chain))
+                .isExactlyInstanceOf(CloseNowException.class)
+                .hasMessage("the response was aborted after it had started")
+                .hasNoCause();
+        assertThat(chainRan[0]).isTrue();
+    }
+
+    @Test
+    void anOrdinaryRequestPassesThrough() {
+        assertThatCode(() -> filter.doFilter(request, response, (chainRequest, chainResponse) ->
+                response.setCommitted(true))).doesNotThrowAnyException();
+    }
+
+    /** Before the response starts a handler can still answer properly; closing would hide that answer. */
+    @Test
+    void aMarkOnAResponseThatHasNotStartedDoesNotCloseTheConnection() {
+        assertThatCode(() -> filter.doFilter(request, response, (chainRequest, chainResponse) ->
+                AbortedResponseFilter.abort(request))).doesNotThrowAnyException();
+    }
+
+    @Test
+    void theLastResortHandlerWritesNothingIntoAStartedResponseAndMarksIt(CapturedOutput output) throws Exception {
+        GlobalExceptionHandler handler = new GlobalExceptionHandler();
+        response.setCommitted(true);
+
+        assertThat(handler.handleUnexpected(new IllegalStateException(MARKER), request, response)).isNull();
+
+        assertThat(output.getAll()).contains("code=INTERNAL_ERROR").contains("java.lang.IllegalStateException")
+                .doesNotContain(MARKER);
+        assertThatThrownBy(() -> filter.doFilter(request, response, (chainRequest, chainResponse) -> { }))
+                .isInstanceOf(CloseNowException.class);
+    }
+
+    @Test
+    void theLastResortHandlerStillAnswersWhenTheResponseHasNotStarted() {
+        assertThat(new GlobalExceptionHandler().handleUnexpected(new IllegalStateException(MARKER), request, response)
+                .getStatus()).isEqualTo(500);
+    }
+}

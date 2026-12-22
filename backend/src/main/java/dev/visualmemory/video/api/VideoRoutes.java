@@ -12,6 +12,7 @@ final class VideoRoutes {
 
     static final String VIDEOS = "/api/v1/videos";
     static final String VIDEO = VIDEOS + "/{id}";
+    static final String VIDEO_CONTENT = VIDEO + "/content";
 
     private VideoRoutes() {
     }
@@ -21,7 +22,7 @@ final class VideoRoutes {
         return URI.create(VIDEOS + "/" + id.value());
     }
 
-    /** Where the video's content will be served; the content endpoint does not exist before step 1.9. */
+    /** Where the video's content is served ({@link #VIDEO_CONTENT}). */
     static String playbackUrl(VideoId id) {
         return VIDEOS + "/" + id.value() + "/content";
     }

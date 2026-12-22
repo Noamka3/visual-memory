@@ -53,8 +53,8 @@ The system should understand the content itself. It should not depend on file na
 | Capability | Status | Where it is designed |
 |------------|--------|----------------------|
 | Upload an MP4 or WebM file with a title | **Implemented** as a backend API (Phase 1, step 1.7). No user interface. | ARCHITECTURE 10.3, 10.4, 11.5 |
-| List videos and see their details | **Implemented** as a backend API (Phase 1, step 1.8). No user interface. The details include a playback address that does not work until playback is implemented (step 1.9). | ARCHITECTURE 11.6 |
-| Play a video and seek in it | **Approved** (Phase 1: content endpoint with Range) | ARCHITECTURE 8.1 |
+| List videos and see their details | **Implemented** as a backend API (Phase 1, step 1.8). No user interface. The details include the video's playback address. | ARCHITECTURE 11.6 |
+| Play a video and seek in it | **Implemented** as a backend API (Phase 1, step 1.9): the stored file, whole or one byte range, which is what a browser's video element needs to play and seek. No player interface, and playback in a real browser has not been verified yet. | ARCHITECTURE 8.1, 11.7 |
 | Background indexing with a visible status | **Approved** (Phase 2) | ARCHITECTURE 5, 6 |
 | Search by what is seen, said or written on screen | **Approved** (Phase 3) | ARCHITECTURE 7.1, 7.2 |
 | Jump from a search result to its timestamp | **Approved** (Phase 3, minimal demo player) | ARCHITECTURE 8.2, 8.3 |
@@ -183,7 +183,7 @@ A use case labelled Approved is approved as far as its phase goes. Some scenario
 
 ### 5.3 Watching and finding
 
-#### UC-05: Watch a video and navigate its timeline — **Approved** (Phase 1, content endpoint); the workspace player is **Future**
+#### UC-05: Watch a video and navigate its timeline — **Implemented** as an API (content endpoint); the workspace player is **Future**
 
 - **Objective:** watch a video and move freely to any point in it.
 - **Trigger:** the user opens a video.
@@ -191,7 +191,7 @@ A use case labelled Approved is approved as far as its phase goes. Some scenario
 - **Main scenario:** the player loads the video and the user seeks to any position without downloading the whole file.
 - **Alternatives and failures:** an unknown or removed video is reported as not found.
 - **Outcome:** the user watches from the position they chose.
-- **Depends on:** the content endpoint with Range requests (ARCHITECTURE 8.1).
+- **Depends on:** the content endpoint with Range requests (ARCHITECTURE 8.1, 11.7). Whether a given browser can decode a given file is not checked by the server. Restricting playback to the user's own videos depends on UC-01: today anyone who can reach the API can play any video.
 
 #### UC-06: Search for information within a video — **Approved** (Phase 3, search API and demo player); the workspace tool is **Future**
 
