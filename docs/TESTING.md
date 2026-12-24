@@ -265,6 +265,13 @@ Read the result from Maven's final `Tests run:` line. Surefire's per-class `.txt
 
 Writing to a socket whose peer was shut down raises `BrokenPipeError` on Linux, while macOS accepts it silently. If a test hangs, pytest dumps every thread's stack after `faulthandler_timeout` (120 s, `pyproject.toml`).
 
+## Script tests
+
+`ai-service/tests/scripts/` runs the repository's two shell scripts as child processes on made-up files. The tests need `bash` and `grep`, and no Docker.
+
+- **`test_db_bootstrap.py`**: a copy of `infra/scripts/db-bootstrap.sh` runs in a made-up tree with its own `.env`, and a stand-in for the `docker` command records what it is given. The repository's `.env` is never read. Checked: the file is read as text, so a line that is a command, or a command inside a value, is never run; the database name and user reach `psql` as arguments, and the two passwords only through the environment; a value that is not plain (quotes, a space, a comment after it, `$`, a backslash, backquotes, a Windows line ending) is refused with a message that names the setting and shows no part of the value; a setting missing from the file is not taken from the caller's environment. Not covered: the real `docker compose exec` call, which needs the development container. The SQL itself runs against a throwaway container in the integration tests.
+- **`test_credential_scan.py`**: `.github/scripts/check-no-credentials.sh` must report one made-up line for each of its patterns by file name and count, never by its text. It must leave masked values, placeholders and a URL with a masked password alone, name only the files that match when it searches a folder, and end with an error, not a clean result, for a file it cannot read (that test is skipped as root). The suite runs the script with BSD grep on macOS and with GNU grep on Linux.
+
 ## Keeping credentials out of reports and logs
 
 Test passwords are random per run, so no pattern scan can recognize them. The tests keep them out of anything that is kept or uploaded:

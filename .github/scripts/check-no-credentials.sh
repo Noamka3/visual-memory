@@ -17,8 +17,8 @@ fi
 patterns=(
   # key = value / key: value, unless the value is masked or a placeholder like ${...}, [REDACTED], ***
   '(password|passwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token)["'"'"']?[[:space:]]*[:=][[:space:]]*["'"'"']?[^][:space:]"'"'"'<>,;&*$[]{4,}'
-  # credentials embedded in a URL: scheme://user:password@host
-  '[a-z][a-z0-9+.-]*://[^/[:space:]:@]+:[^/[:space:]@]+@'
+  # credentials embedded in a URL: scheme://user:password@host, unless the password is asterisks only (a mask)
+  '[a-z][a-z0-9+.-]*://[^/[:space:]:@]+:[*]*[^/[:space:]@*][^/[:space:]@]*@'
   '-----BEGIN [A-Z ]*PRIVATE KEY-----'
   'gh[pousr]_[A-Za-z0-9]{36}'
   'github_pat_[A-Za-z0-9_]{20,}'
