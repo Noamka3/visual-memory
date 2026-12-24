@@ -3,7 +3,8 @@ from typing import Literal, Self
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-# libpq/psycopg treat any connect timeout below 2 s as 2 s; smaller values would only mislead.
+# psycopg reads a connect timeout of 0 or less as "no timeout" (it then waits up to 130 s) and
+# raises 1 to 2, so 2 is the smallest value that means what it says.
 MIN_CONNECT_TIMEOUT_SECONDS = 2
 
 

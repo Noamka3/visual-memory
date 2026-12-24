@@ -67,8 +67,8 @@ def test_settings_reject_a_blank_database_password(monkeypatch: pytest.MonkeyPat
 @pytest.mark.parametrize(
     ("variable", "value"),
     [
-        pytest.param("DB_CONNECT_TIMEOUT_SECONDS", "0", id="connect timeout of zero, below libpq's 2 s minimum"),
-        pytest.param("DB_CONNECT_TIMEOUT_SECONDS", "1", id="connect timeout of 1 s, below libpq's 2 s minimum"),
+        pytest.param("DB_CONNECT_TIMEOUT_SECONDS", "0", id="connect timeout of zero, which psycopg reads as no timeout"),
+        pytest.param("DB_CONNECT_TIMEOUT_SECONDS", "1", id="connect timeout of 1 s, which psycopg raises to 2 s"),
         pytest.param("DB_CONNECT_TIMEOUT_SECONDS", "31", id="connect timeout above the 30 s cap"),
         pytest.param("DB_READINESS_TIMEOUT_SECONDS", "0", id="readiness budget of zero"),
         pytest.param("DB_READINESS_TIMEOUT_SECONDS", "31", id="readiness budget above the 30 s cap"),

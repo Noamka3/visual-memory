@@ -1022,7 +1022,7 @@ upload(title, contentType, stream)
 |-------|---------|---------|-------------|
 | backend → ai-service | connect / whole-response read timeout | 2 s / 5 s | JDK `HttpClient` (Section 11.3) |
 | ai-service readiness | total deadline (`DB_READINESS_TIMEOUT_SECONDS`) | 3 s | measured from the start of the probe |
-| connect | `DB_CONNECT_TIMEOUT_SECONDS` (minimum 2; psycopg follows libpq and rounds smaller values up to 2) | 2 s | psycopg, **per resolved address** |
+| connect | `DB_CONNECT_TIMEOUT_SECONDS` (minimum 2: psycopg would raise 1 to 2, and read 0 or less as no timeout and wait up to 130 s) | 2 s | psycopg, **per resolved address** |
 | query | remaining budget after connect | ≤ 3 s − connect time | `ConnectionDeadline`: a timer that shuts down the connection's socket |
 | query (server side) | `statement_timeout` (`DB_READINESS_STATEMENT_TIMEOUT_MS`) | 1 s | PostgreSQL (only while the server is reachable) |
 | concurrency | `DB_READINESS_MAX_CONCURRENCY` | 2 | non-blocking semaphore: a third concurrent probe fails immediately (`503`) |
