@@ -9,14 +9,12 @@ import http.client
 import json
 import os
 from collections.abc import Iterator
-from pathlib import Path
 from urllib.parse import urlsplit
 
 import pytest
 
 from tests.e2e.conftest import RunningService, backend_jar, digest
-from tests.e2e.test_backend_video_catalog_e2e import get
-from tests.e2e.test_backend_video_upload_e2e import BOUNDARY, MP4_HEADER, multipart, upload
+from tests.e2e.video_api import BOUNDARY, MP4_HEADER, fetch, get, multipart, upload
 from tests.integration.conftest import IsolatedDatabase
 
 pytestmark = pytest.mark.e2e
@@ -25,19 +23,6 @@ CHUNK = 1024 * 1024
 # The JVM's whole heap is a quarter of the video, so neither the upload nor the playback can hold it.
 SMALL_HEAP = ("-Xmx96m",)
 LARGE_VIDEO_BYTES = 384 * CHUNK
-
-
-def fetch(
-    base_url: str, path: str, method: str = "GET", headers: dict[str, str] | None = None
-) -> tuple[int, dict[str, str], bytes]:
-    address = urlsplit(base_url)
-    connection = http.client.HTTPConnection(address.hostname or "", address.port, timeout=60)
-    try:
-        connection.request(method, path, headers=headers or {})
-        response = connection.getresponse()
-        return response.status, {name.lower(): value for name, value in response.getheaders()}, response.read()
-    finally:
-        connection.close()
 
 
 def playback_url_of_new_video(base_url: str, content: bytes) -> str:
@@ -60,7 +45,7 @@ def test_the_playback_url_returns_the_uploaded_bytes_whole_and_in_ranges(backend
     assert headers["accept-ranges"] == "bytes"
     assert headers["x-content-type-options"] == "nosniff"
     assert "content-range" not in headers
-    assert hashlib.sha256(body).digest() == hashlib.sha256(content).digest()
+    assert digest(body) == digest(content)
 
     status, headers, body = fetch(backend.base_url, playback_url, method="HEAD", headers={"Range": "bytes=0-9"})
 
@@ -138,10 +123,15 @@ def large_video_parts() -> Iterator[bytes]:
     yield f"\r\n--{BOUNDARY}--\r\n".encode()
 
 
+def numbered_megabyte(index: int) -> bytes:
+    """One megabyte made of its own index, so that each megabyte differs from the others."""
+    return index.to_bytes(8, "big") * (CHUNK // 8)
+
+
 def large_video_content() -> Iterator[bytes]:
     yield MP4_HEADER + bytes(CHUNK - len(MP4_HEADER))
     for index in range(1, LARGE_VIDEO_BYTES // CHUNK):
-        yield index.to_bytes(8, "big") * (CHUNK // 8)
+        yield numbered_megabyte(index)
 
 
 def test_a_video_four_times_the_heap_is_uploaded_and_played_back(small_heap_backend: RunningService) -> None:
@@ -193,5 +183,5 @@ def test_a_video_four_times_the_heap_is_uploaded_and_played_back(small_heap_back
 
     assert status == 206
     assert headers["content-range"] == f"bytes {last - CHUNK + 1}-{last}/{LARGE_VIDEO_BYTES}"
-    assert digest(body) == digest((LARGE_VIDEO_BYTES // CHUNK - 1).to_bytes(8, "big") * (CHUNK // 8))
+    assert digest(body) == digest(numbered_megabyte(LARGE_VIDEO_BYTES // CHUNK - 1))
     assert "OutOfMemoryError" not in small_heap_backend.log()

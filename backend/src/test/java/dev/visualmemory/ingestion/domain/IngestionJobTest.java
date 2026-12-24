@@ -61,10 +61,14 @@ class IngestionJobTest {
     }
 
     @Test
-    void aResubmittedJobKeepsItsEarlierSubmissionTime() {
+    void aPendingJobMayCarryTheTimeOfAnEarlierSubmission() {
         // SUBMITTED or PROCESSING -> PENDING when the ai-service lost the job (ARCHITECTURE §5.2).
-        IngestionJob resubmitted = new IngestionJob(JOB_ID, VIDEO_ID, JobStatus.PENDING, 1, NOW, null, NOW, NOW, NOW);
-        assertThat(resubmitted.submittedAt()).isEqualTo(NOW);
+        Instant submitted = NOW.plusSeconds(10);
+        Instant backToPending = NOW.plusSeconds(20);
+        IngestionJob resubmitted = new IngestionJob(
+                JOB_ID, VIDEO_ID, JobStatus.PENDING, 1, backToPending, null, submitted, NOW, backToPending);
+
+        assertThat(resubmitted.submittedAt()).isEqualTo(submitted);
     }
 
     @Test

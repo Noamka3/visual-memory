@@ -99,7 +99,7 @@ class VideoCatalogServiceTest {
 
         assertThatThrownBy(() -> service.list(new VideoPageRequest(0, 20))).isSameAs(failure);
 
-        assertThat(calls).containsExactly("begin", "rollback");
+        assertThat(calls).containsExactly("begin", "findNewestFirst(0,20)", "rollback");
     }
 
     @Test
@@ -121,7 +121,7 @@ class VideoCatalogServiceTest {
 
         assertThatThrownBy(() -> service.list(new VideoPageRequest(0, 20))).isSameAs(error);
 
-        assertThat(calls).containsExactly("begin", "rollback");
+        assertThat(calls).containsExactly("begin", "findNewestFirst(0,20)", "rollback");
     }
 
     @Test
@@ -231,13 +231,13 @@ class VideoCatalogServiceTest {
 
         @Override
         public List<Video> findNewestFirst(int offset, int limit) {
+            calls.add("findNewestFirst(" + offset + "," + limit + ")");
             if (failure != null) {
                 throw failure;
             }
             if (error != null) {
                 throw error;
             }
-            calls.add("findNewestFirst(" + offset + "," + limit + ")");
             return page;
         }
 

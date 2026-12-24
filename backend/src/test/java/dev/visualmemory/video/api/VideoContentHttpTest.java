@@ -7,7 +7,6 @@ import com.zaxxer.hikari.HikariDataSource;
 import dev.visualmemory.support.LogEvents;
 import dev.visualmemory.support.TestcontainersConfiguration;
 import dev.visualmemory.support.UnreachableAiServiceConfiguration;
-import dev.visualmemory.video.api.VideoUploadHttpTest.FinishedRequests;
 import dev.visualmemory.video.application.VideoFileStorage;
 import dev.visualmemory.video.domain.StorageKey;
 import dev.visualmemory.video.infrastructure.VideoStorageProperties;
@@ -290,7 +289,7 @@ class VideoContentHttpTest {
                 "Range: bytes=0-1,5-2", "Range: bytes", "Range: =0-1", "Range: bytes 0-1", "Range: by tes=0-1",
                 "Range: bytes=0-1,bytes=2-3", "Range: bytes=0-1|Range: bytes=2-3", "Range: bytes=0-1|Range: items=2-3",
                 "Range: bytes=0-0,0-0,0-0,0-0,0-0,0-0,0-0,0-0,0-0,0-0,0-0,0-0,0-0,0-0,0-0,0-0,0-0",
-                "Range: bytes=MARKER-5d1c"})
+                "Range: bytes=" + MARKER})
         void aMalformedRangeIs400WhateverTheFile(String headers, CapturedOutput output) throws Exception {
             Response response = get(contentOf(video), headers.split("\\|"));
 
@@ -328,6 +327,7 @@ class VideoContentHttpTest {
                 "/{id}/content?x=1, 400, UNEXPECTED_PARAMETER", "/{id}/content?, 400, UNEXPECTED_PARAMETER",
                 "/{id}/content;x=1, 400, UNEXPECTED_PARAMETER", "/{id};x=1/content, 400, UNEXPECTED_PARAMETER",
                 "/{id}/content/, 404, NOT_FOUND", "/{id}/content/x, 404, NOT_FOUND", "/{id}/Content, 404, NOT_FOUND",
+                // an encoded slash: Tomcat answers before the application, with its own page and no problem code
                 "/{id}/..%2F..%2Fetc%2Fpasswd, 400,", "/..%2F{id}/content, 400,", "/{id}/content%2F.., 400,",
                 "/a4dd640f-70f6-4ee6-a845-1c196c78da5d/content, 404, VIDEO_NOT_FOUND"})
         void aBadAddressNeverReachesAFile(String template, int status, String code) throws Exception {
@@ -474,7 +474,7 @@ class VideoContentHttpTest {
         void aFileThatCannotBeOpenedIsA500ProblemWithoutMediaHeaders(String header, CapturedOutput output) throws Exception {
             observed.failOnOpen();
 
-            Response response = header.isEmpty() ? get(contentOf(video)) : get(contentOf(video), header);
+            Response response = get(contentOf(video), header);
 
             expectProblem(response, 500, "VIDEO_CONTENT_UNAVAILABLE");
             assertThat(response.header("Content-Range")).isNull();
@@ -494,7 +494,7 @@ class VideoContentHttpTest {
                 throws Exception {
             observed.goneOnOpen();
 
-            Response response = header.isEmpty() ? get(contentOf(video)) : get(contentOf(video), header);
+            Response response = get(contentOf(video), header);
 
             expectProblem(response, 500, "VIDEO_CONTENT_UNAVAILABLE");
             assertThat(response.header("Content-Range")).isNull();
@@ -513,7 +513,7 @@ class VideoContentHttpTest {
 
             Response response = get(contentOf(video), FinishedRequests.HEADER + ": 1");
 
-            awaitFinishedRequests(finishedBefore + 1);
+            finishedRequests.awaitCount(finishedBefore + 1, WAIT);
             assertThat(response.status()).isEqualTo(200);
             assertThat(response.body().length).isLessThanOrEqualTo(100_000);
             assertLoggedUnderTheResponsesId(response, output);
@@ -526,14 +526,15 @@ class VideoContentHttpTest {
          * response on the connection would be read as the rest of the video.
          */
         @ParameterizedTest
-        @ValueSource(strings = {"", "Range: bytes=0-299999\r\n"})
+        @ValueSource(strings = {"", "Range: bytes=0-299999"})
         void onAKeepAliveConnectionACutResponseIsFollowedByTheEndOfTheConnection(String header, CapturedOutput output)
                 throws Exception {
             observed.failAfter(100_000);
             try (Socket socket = new Socket("127.0.0.1", port)) {
                 socket.setSoTimeout(10_000);
                 OutputStream out = socket.getOutputStream();
-                out.write(("GET " + contentOf(video) + " HTTP/1.1\r\nHost: 127.0.0.1\r\n" + header + "\r\n")
+                out.write(("GET " + contentOf(video) + " HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+                        + (header.isEmpty() ? "" : header + "\r\n") + "\r\n")
                         .getBytes(StandardCharsets.ISO_8859_1));
                 out.flush();
                 byte[] first = socket.getInputStream().readNBytes(1_000);
@@ -571,10 +572,9 @@ class VideoContentHttpTest {
             observed.failAfter(100_000);
             int finishedBefore = finishedRequests.count();
 
-            Response response = header.isEmpty() ? get(contentOf(video), FinishedRequests.HEADER + ": 1")
-                    : get(contentOf(video), header, FinishedRequests.HEADER + ": 1");
+            Response response = get(contentOf(video), header, FinishedRequests.HEADER + ": 1");
 
-            awaitFinishedRequests(finishedBefore + 1);
+            finishedRequests.awaitCount(finishedBefore + 1, WAIT);
             assertThat(response.status()).isIn(200, 206);
             assertThat(response.header("Content-Length")).isEqualTo(String.valueOf(SIZE));
             assertThat(response.header("Content-Type")).isEqualTo("video/mp4");
@@ -615,7 +615,7 @@ class VideoContentHttpTest {
 
             Response response = get(contentOf(video), FinishedRequests.HEADER + ": 1");
 
-            awaitFinishedRequests(finishedBefore + 1);
+            finishedRequests.awaitCount(finishedBefore + 1, WAIT);
             assertThat(response.body().length).as("the body ends early").isLessThan(SIZE);
             assertThat(LogEvents.of(output, logStart).atLevel("ERROR")).hasSize(1);
             assertLoggedUnderTheResponsesId(response, output);
@@ -637,7 +637,7 @@ class VideoContentHttpTest {
                 socket.setSoLinger(true, 0);
             }
 
-            awaitFinishedRequests(finishedBefore + 1);
+            finishedRequests.awaitCount(finishedBefore + 1, WAIT);
             assertThat(observed.bytesRead()).as("the server stopped reading the file").isLessThan(LARGE);
             LogEvents logs = LogEvents.of(output, logStart);
             assertThat(logs.text()).doesNotContain("API request failed");
@@ -678,7 +678,7 @@ class VideoContentHttpTest {
                 pool.getHikariConfigMXBean().setMaximumPoolSize(previousMaximum);
                 pool.getHikariConfigMXBean().setMinimumIdle(previousIdle);
             }
-            awaitFinishedRequests(finishedBefore + 1);
+            finishedRequests.awaitCount(finishedBefore + 1, WAIT);
         }
     }
 
@@ -717,14 +717,6 @@ class VideoContentHttpTest {
         assertThat(logs.text())
                 .doesNotContain(MARKER).doesNotContain(storage.root().toString()).doesNotContain("videos/" + video)
                 .doesNotContain("\tat ");
-    }
-
-    private void awaitFinishedRequests(int expected) throws InterruptedException {
-        long deadline = System.nanoTime() + WAIT.toNanos();
-        while (finishedRequests.count() < expected && System.nanoTime() < deadline) {
-            Thread.sleep(20);
-        }
-        assertThat(finishedRequests.count()).as("tracked requests the server finished").isEqualTo(expected);
     }
 
     private static String contentOf(UUID id) {
@@ -769,7 +761,9 @@ class VideoContentHttpTest {
     private Response request(String method, String target, String... headers) throws IOException {
         StringBuilder request = new StringBuilder(method + " " + target + " HTTP/1.0\r\nHost: 127.0.0.1\r\n");
         for (String header : headers) {
-            request.append(header).append("\r\n");
+            if (!header.isEmpty()) {
+                request.append(header).append("\r\n");
+            }
         }
         request.append("\r\n");
         try (Socket socket = new Socket("127.0.0.1", port)) {

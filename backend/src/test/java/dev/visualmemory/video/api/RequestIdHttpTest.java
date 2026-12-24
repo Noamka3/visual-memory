@@ -1,5 +1,6 @@
 package dev.visualmemory.video.api;
 
+import static dev.visualmemory.video.application.TestVideoContent.mp4;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import dev.visualmemory.support.LogEvents;
@@ -28,7 +29,6 @@ import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
@@ -77,8 +77,6 @@ import org.springframework.jdbc.core.JdbcTemplate;
 class RequestIdHttpTest {
 
     private static final String VIDEOS = "/api/v1/videos";
-    private static final byte[] MP4_HEADER =
-            HexFormat.of().parseHex("00000020667479706973" + "6f6d0000020069736f6d69736f32617663316d703431");
     /** Larger than every buffer between the server and a client that stops reading. */
     private static final long LARGE = 64L * 1024 * 1024;
     private static final Duration WAIT = Duration.ofSeconds(10);
@@ -123,8 +121,7 @@ class RequestIdHttpTest {
     @MethodSource("everyKindOfResponse")
     void everyResponseCarriesOneServerGeneratedIdThatTheBodyDoesNotRepeat(String request, int status, String header)
             throws Exception {
-        Answer answer = send(request.replace("{stored}", stored.toString()).replace("{missing}", missing.toString()),
-                header.isEmpty() ? new String[0] : new String[] {header});
+        Answer answer = send(request.replace("{stored}", stored.toString()).replace("{missing}", missing.toString()), header);
 
         assertThat(answer.status()).isEqualTo(status);
         assertThat(answer.ids()).singleElement().asString().matches(LogEvents.REQUEST_ID);
@@ -154,7 +151,7 @@ class RequestIdHttpTest {
     @Test
     void anUploadAnswersWithItsId() throws Exception {
         byte[] body = new MultipartBody().field("title", "Lecture")
-                .file("file", "a.mp4", "video/mp4", video(1_024)).build();
+                .file("file", "a.mp4", "video/mp4", mp4(1_024)).build();
 
         Answer answer = send("POST " + VIDEOS, body, "Content-Type: " + MultipartBody.CONTENT_TYPE);
 
@@ -295,7 +292,9 @@ class RequestIdHttpTest {
     private Answer send(String request, byte[] body, String... headers) throws IOException {
         StringBuilder head = new StringBuilder(request).append(" HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n");
         for (String header : headers) {
-            head.append(header).append("\r\n");
+            if (!header.isEmpty()) {
+                head.append(header).append("\r\n");
+            }
         }
         if (body.length > 0) {
             head.append("Content-Length: ").append(body.length).append("\r\n");
@@ -328,12 +327,6 @@ class RequestIdHttpTest {
         jdbc.update("insert into videos (id, title, storage_key, content_type, size_bytes, status, created_at)"
                         + " values (?, 'Lecture', ?, 'video/mp4', ?, 'UPLOADED', ?)", id, "videos/" + id + ".mp4", size,
                 OffsetDateTime.ofInstant(Instant.parse("2026-05-06T07:08:09Z"), ZoneOffset.UTC));
-    }
-
-    private static byte[] video(int length) {
-        byte[] content = new byte[length];
-        System.arraycopy(MP4_HEADER, 0, content, 0, MP4_HEADER.length);
-        return content;
     }
 
     /** The status, the {@code X-Request-ID} values and the body of a response. */

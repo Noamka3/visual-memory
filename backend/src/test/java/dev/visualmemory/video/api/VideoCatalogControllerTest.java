@@ -33,8 +33,6 @@ import java.nio.charset.StandardCharsets;
 import java.sql.SQLException;
 import java.sql.SQLTransientConnectionException;
 import java.time.Instant;
-import java.util.ArrayList;
-import java.util.Iterator;
 import java.util.List;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
@@ -73,8 +71,10 @@ class VideoCatalogControllerTest {
     private static final String LIST = "/api/v1/videos";
     private static final Instant CREATED = Instant.parse("2026-12-22T14:13:40.032851Z");
     private static final String TITLE = "הרצאה 3: רשתות נוירונים 🎬";
+    /** What every absence check looks for: a leak of any part of MARKER that includes its first word. */
+    private static final String MARKER_TOKEN = "MARKER-3c9e";
     /** Put into exception messages and requests; must never appear in a response or a log line. */
-    private static final String MARKER = "MARKER-3c9e /srv/internal/path password=hunter2 select * from videos";
+    private static final String MARKER = MARKER_TOKEN + " /srv/internal/path password=hunter2 select * from videos";
     private static final Video VIDEO =
             Video.uploaded(VideoId.newId(), new VideoTitle(TITLE), VideoFormat.WEBM, 571_346_576L, CREATED);
     private static final String DETAILS = LIST + "/" + VIDEO.id().value();
@@ -97,13 +97,13 @@ class VideoCatalogControllerTest {
                 .andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);
 
         JsonNode page = json.readTree(body);
-        assertThat(fieldNames(page)).containsExactly("items", "page", "size", "totalItems", "totalPages");
+        assertThat(page.propertyNames()).containsExactly("items", "page", "size", "totalItems", "totalPages");
         assertThat(page.get("page").asInt()).isZero();
         assertThat(page.get("size").asInt()).isEqualTo(20);
         assertThat(page.get("totalItems").asLong()).isEqualTo(41);
         assertThat(page.get("totalPages").asLong()).isEqualTo(3);
         JsonNode item = page.get("items").get(0);
-        assertThat(fieldNames(item)).containsExactly(
+        assertThat(item.propertyNames()).containsExactly(
                 "videoId", "title", "status", "contentType", "sizeBytes", "durationMs", "createdAt");
         assertThat(item.get("videoId").asString()).isEqualTo(VIDEO.id().value().toString());
         assertThat(item.get("title").asString()).isEqualTo(TITLE);
@@ -162,17 +162,17 @@ class VideoCatalogControllerTest {
                 .andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);
 
         JsonNode details = json.readTree(body);
-        assertThat(fieldNames(details)).containsExactly("videoId", "title", "status", "contentType", "sizeBytes",
+        assertThat(details.propertyNames()).containsExactly("videoId", "title", "status", "contentType", "sizeBytes",
                 "durationMs", "createdAt", "playbackUrl", "latestJob");
         assertThat(details.get("videoId").asString()).isEqualTo(VIDEO.id().value().toString());
         assertThat(details.get("title").asString()).isEqualTo(TITLE);
         assertThat(details.get("playbackUrl").asString())
                 .as("relative, and never built from request headers")
                 .isEqualTo("/api/v1/videos/" + VIDEO.id().value() + "/content");
-        assertThat(fieldNames(details.get("latestJob"))).containsExactly("jobId", "status");
+        assertThat(details.get("latestJob").propertyNames()).containsExactly("jobId", "status");
         assertThat(details.get("latestJob").get("jobId").asString()).isEqualTo(job.id().value().toString());
         assertThat(details.get("latestJob").get("status").asString()).isEqualTo("FAILED");
-        assertThat(body).doesNotContain("evil").doesNotContain("MARKER-3c9e");
+        assertThat(body).doesNotContain("evil").doesNotContain(MARKER_TOKEN);
         assertNoInternalValues(body);
     }
 
@@ -204,28 +204,28 @@ class VideoCatalogControllerTest {
             "page=2147483648, INVALID_PAGINATION", "page=101&size=100, INVALID_PAGINATION", "page=%31, INVALID_PAGINATION",
             "page=, INVALID_PAGINATION", "page=abc, INVALID_PAGINATION",
             "limit=5, UNEXPECTED_PARAMETER", "%70age=1, UNEXPECTED_PARAMETER", "page=1&sort=title, UNEXPECTED_PARAMETER",
-            "title=MARKER-3c9e, UNEXPECTED_PARAMETER"})
+            "title=" + MARKER_TOKEN + ", UNEXPECTED_PARAMETER"})
     void rejectsABadListRequestBeforeTheServiceIsAsked(String query, String code, CapturedOutput output) throws Exception {
         expectProblem(mvc.perform(get(URI.create(LIST + "?" + query))), 400, code)
                 .andExpect(jsonPath("$.instance").value(LIST));
 
         verifyNoInteractions(catalog);
-        assertThat(LogEvents.of(output).text()).doesNotContain("MARKER-3c9e");
+        assertThat(LogEvents.of(output).text()).doesNotContain(MARKER_TOKEN);
     }
 
     @ParameterizedTest
     @CsvSource({
             "abc, INVALID_VIDEO_ID", "1-1-1-1-1, INVALID_VIDEO_ID", "a4dd640f70f64ee6a8451c196c78da5d, INVALID_VIDEO_ID",
-            "a4dd640f-70f6-4ee6-a845-1c196c78da5, INVALID_VIDEO_ID", "MARKER-3c9e, INVALID_VIDEO_ID",
+            "a4dd640f-70f6-4ee6-a845-1c196c78da5, INVALID_VIDEO_ID", MARKER_TOKEN + ", INVALID_VIDEO_ID",
             "a4dd640f-70f6-4ee6-a845-1c196c78da5d?page=1, UNEXPECTED_PARAMETER",
-            "abc?x=MARKER-3c9e, UNEXPECTED_PARAMETER"})
+            "abc?x=" + MARKER_TOKEN + ", UNEXPECTED_PARAMETER"})
     void rejectsABadDetailsRequestBeforeTheServiceIsAsked(String idAndQuery, String code, CapturedOutput output)
             throws Exception {
         expectProblem(mvc.perform(get(URI.create(LIST + "/" + idAndQuery))), 400, code)
                 .andExpect(jsonPath("$.instance").value("about:blank"));
 
         verifyNoInteractions(catalog);
-        assertThat(LogEvents.of(output).text()).doesNotContain("MARKER-3c9e");
+        assertThat(LogEvents.of(output).text()).doesNotContain(MARKER_TOKEN);
     }
 
     @Test
@@ -270,7 +270,7 @@ class VideoCatalogControllerTest {
         LogEvents logs = LogEvents.of(output);
         assertThat(logs.messages())
                 .contains("code=" + code + ", route=/api/v1/videos, exceptions=" + failure.getClass().getName());
-        assertThat(logs.text()).doesNotContain("MARKER-3c9e").doesNotContain("hunter2");
+        assertThat(logs.text()).doesNotContain(MARKER_TOKEN).doesNotContain("hunter2");
     }
 
     @ParameterizedTest
@@ -284,7 +284,7 @@ class VideoCatalogControllerTest {
         LogEvents logs = LogEvents.of(output);
         assertThat(logs.messages())
                 .contains("code=" + code + ", route=/api/v1/videos/{id}, exceptions=" + failure.getClass().getName());
-        assertThat(logs.text()).doesNotContain("MARKER-3c9e").doesNotContain("hunter2")
+        assertThat(logs.text()).doesNotContain(MARKER_TOKEN).doesNotContain("hunter2")
                 .doesNotContain(VIDEO.id().value().toString());
     }
 
@@ -327,10 +327,11 @@ class VideoCatalogControllerTest {
         verifyNoInteractions(catalog);
     }
 
+    /** Only the catalog controller is loaded here; the content route is covered by VideoContentHttpTest. */
     @Test
     void aTrailingSlashOrADeeperPathIsNotARoute() throws Exception {
         expectProblem(mvc.perform(get(DETAILS + "/")), 404, "NOT_FOUND");
-        expectProblem(mvc.perform(get(DETAILS + "/content")), 404, "NOT_FOUND");
+        expectProblem(mvc.perform(get(DETAILS + "/no-such-route")), 404, "NOT_FOUND");
         expectProblem(mvc.perform(get(DETAILS + "/jobs")), 404, "NOT_FOUND");
         verifyNoInteractions(catalog);
     }
@@ -347,7 +348,7 @@ class VideoCatalogControllerTest {
                 .andExpect(jsonPath("$.detail").value(ProblemTexts.ofCatalogAndContent(code)))
                 .andExpect(jsonPath("$.instance").value(oneOf("about:blank", LIST)));
         String body = result.andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);
-        assertThat(body).doesNotContain("MARKER-3c9e").doesNotContain("Exception").doesNotContain("/srv/")
+        assertThat(body).doesNotContain(MARKER_TOKEN).doesNotContain("Exception").doesNotContain("/srv/")
                 .doesNotContain("select").doesNotContain("hunter2").doesNotContain(VIDEO.id().value().toString());
         return result;
     }
@@ -357,12 +358,5 @@ class VideoCatalogControllerTest {
         assertThat(body).doesNotContain("storage").doesNotContain(VIDEO.storageKey().value())
                 .doesNotContain(".webm").doesNotContain(".mp4").doesNotContain("lastError").doesNotContain("submitAttempts")
                 .doesNotContain("nextAttemptAt").doesNotContain("submittedAt").doesNotContain("updatedAt");
-    }
-
-    private static List<String> fieldNames(JsonNode node) {
-        List<String> names = new ArrayList<>();
-        Iterator<String> iterator = node.propertyNames().iterator();
-        iterator.forEachRemaining(names::add);
-        return names;
     }
 }

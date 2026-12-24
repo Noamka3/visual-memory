@@ -76,8 +76,10 @@ class VideoUploadControllerTest {
     private static final String ROUTE = "/api/v1/videos";
     private static final String TITLE = "שלום עולם";
     private static final byte[] CONTENT = "video bytes".getBytes(StandardCharsets.UTF_8);
+    /** What every absence check looks for: a leak of any part of MARKER that includes its first word. */
+    private static final String MARKER_TOKEN = "MARKER-7f3a";
     /** Put into exception messages and requests; must never appear in a response or a log line. */
-    private static final String MARKER = "MARKER-7f3a /srv/internal/path password=hunter2";
+    private static final String MARKER = MARKER_TOKEN + " /srv/internal/path password=hunter2";
     private static final UploadedVideo UPLOADED =
             new UploadedVideo(VideoId.newId(), JobId.newId(), VideoStatus.UPLOADED);
 
@@ -135,7 +137,7 @@ class VideoUploadControllerTest {
             assertThat(event.message()).isEqualTo("Upload of video " + UPLOADED.videoId().value()
                     + " succeeded, but closing its temporary file failed: java.io.IOException");
         });
-        assertThat(logs.text()).doesNotContain("MARKER-7f3a");
+        assertThat(logs.text()).doesNotContain(MARKER_TOKEN);
     }
 
     @Test
@@ -198,7 +200,7 @@ class VideoUploadControllerTest {
 
         expectProblem(mvc.perform(request), 400, "UNEXPECTED_FIELD");
         verify(uploadVideoService, never()).upload(any(), any(), any());
-        assertThat(LogEvents.of(output).text()).doesNotContain("MARKER-7f3a");
+        assertThat(LogEvents.of(output).text()).doesNotContain(MARKER_TOKEN);
     }
 
     /**
@@ -246,7 +248,7 @@ class VideoUploadControllerTest {
         verify(uploadVideoService, never()).upload(any(), any(), any());
         LogEvents logs = LogEvents.of(output);
         assertThat(logs.messages()).contains("code=UPLOAD_FAILED");
-        assertThat(logs.text()).doesNotContain("MARKER-7f3a");
+        assertThat(logs.text()).doesNotContain(MARKER_TOKEN);
     }
 
     /**
@@ -283,7 +285,7 @@ class VideoUploadControllerTest {
 
     @Test
     void anUnknownPathIs404WithoutEchoingThePath() throws Exception {
-        expectProblem(mvc.perform(get("/api/v1/" + "MARKER-7f3a")), 404, "NOT_FOUND")
+        expectProblem(mvc.perform(get("/api/v1/" + MARKER_TOKEN)), 404, "NOT_FOUND")
                 .andExpect(jsonPath("$.instance").value("about:blank"));
     }
 
@@ -323,7 +325,7 @@ class VideoUploadControllerTest {
             assertThat(logs.messages())
                     .contains("code=" + code + ", route=/api/v1/videos, exceptions=" + failure.getClass().getName());
         }
-        assertThat(logs.text()).doesNotContain("MARKER-7f3a").doesNotContain(TITLE);
+        assertThat(logs.text()).doesNotContain(MARKER_TOKEN).doesNotContain(TITLE);
     }
 
     @Test
@@ -376,7 +378,7 @@ class VideoUploadControllerTest {
                 .andExpect(jsonPath("$.detail").value(ProblemTexts.ofUpload(code)))
                 .andExpect(jsonPath("$.instance").value(oneOf("about:blank", ROUTE)));
         String body = result.andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);
-        assertThat(body).doesNotContain("MARKER-7f3a").doesNotContain("Exception").doesNotContain("/srv/");
+        assertThat(body).doesNotContain(MARKER_TOKEN).doesNotContain("Exception").doesNotContain("/srv/");
         return result;
     }
 

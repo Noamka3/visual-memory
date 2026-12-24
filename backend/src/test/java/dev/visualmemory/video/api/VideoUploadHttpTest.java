@@ -1,5 +1,7 @@
 package dev.visualmemory.video.api;
 
+import static dev.visualmemory.video.application.TestVideoContent.mp4;
+import static dev.visualmemory.video.application.TestVideoContent.webm;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
 
@@ -13,8 +15,6 @@ import jakarta.servlet.RequestDispatcher;
 import jakarta.servlet.ServletContext;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.ServletRequest;
-import jakarta.servlet.ServletRequestEvent;
-import jakarta.servlet.ServletRequestListener;
 import jakarta.servlet.ServletResponse;
 import jakarta.servlet.http.HttpServletRequest;
 import java.io.File;
@@ -32,11 +32,9 @@ import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermission;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
-import java.util.HexFormat;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
 import org.apache.coyote.BadRequestException;
 import org.junit.jupiter.api.BeforeEach;
@@ -72,7 +70,7 @@ import tools.jackson.databind.ObjectMapper;
         "app.video-upload.max-size=1MB",
         "server.tomcat.max-http-form-post-size=64KB"})
 @Import({TestcontainersConfiguration.class, UnreachableAiServiceConfiguration.class,
-        VideoUploadHttpTest.FinishedRequests.class, VideoUploadHttpTest.RecordedReadError.class})
+        FinishedRequests.class, VideoUploadHttpTest.RecordedReadError.class})
 @ExtendWith(OutputCaptureExtension.class)
 @Timeout(value = 120, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 class VideoUploadHttpTest {
@@ -80,10 +78,6 @@ class VideoUploadHttpTest {
     private static final int MIB = 1024 * 1024;
     /** File limit + 1 MiB, as VideoUploadConfiguration derives it from the 1 MB upload limit. */
     private static final int REQUEST_LIMIT = 2 * MIB;
-    private static final byte[] MP4_HEADER =
-            HexFormat.of().parseHex("00000020667479706973" + "6f6d0000020069736f6d69736f32617663316d703431");
-    private static final byte[] WEBM_HEADER = HexFormat.of().parseHex("1a45dfa39f42868101" + "42f7810142f2810442f38108"
-            + "4282847765626d4287810242858102");
     private static final String TITLE = "הרצאה על רשתות נוירונים";
     /** Sent in requests that must be rejected; must never appear in a response body or a log line. */
     private static final String MARKER = "MARKER-91be";
@@ -110,7 +104,6 @@ class VideoUploadHttpTest {
             .build();
     private final ObjectMapper json = new ObjectMapper();
 
-    private String lastProblem;
     private long videoRows;
     private long jobRows;
     private long storedFiles;
@@ -127,7 +120,7 @@ class VideoUploadHttpTest {
 
         @Test
         void storesAnMp4AndCreatesBothRows() throws Exception {
-            byte[] content = video(MP4_HEADER, 4096);
+            byte[] content = mp4(4096);
 
             HttpResponse<String> response = post(new MultipartBody().field("title", TITLE)
                     .file("file", "lecture.mp4", "video/mp4", content).build());
@@ -155,7 +148,7 @@ class VideoUploadHttpTest {
         @Test
         void storesAWebm() throws Exception {
             HttpResponse<String> response = post(new MultipartBody().field("title", "WebM")
-                    .file("file", "clip.webm", "video/webm", video(WEBM_HEADER, 2048)).build());
+                    .file("file", "clip.webm", "video/webm", webm(2048)).build());
 
             assertThat(response.statusCode()).isEqualTo(201);
             String videoId = json.readTree(response.body()).get("videoId").asString();
@@ -174,37 +167,37 @@ class VideoUploadHttpTest {
 
         @Test
         void aFileOneByteOverTheLimitIs413() throws Exception {
-            expectProblem(post(new MultipartBody().field("title", "big")
-                    .file("file", "a.mp4", "video/mp4", video(MP4_HEADER, MIB + 1)).build()), 413, "UPLOAD_TOO_LARGE");
-            assertRejectedByTheContainer();
+            JsonNode problem = expectProblem(post(new MultipartBody().field("title", "big")
+                    .file("file", "a.mp4", "video/mp4", mp4(MIB + 1)).build()), 413, "UPLOAD_TOO_LARGE");
+            assertRejectedByTheContainer(problem);
             assertNothingStored();
         }
 
         @Test
         void aFileExactlyAtTheLimitIsAccepted() throws Exception {
             HttpResponse<String> response = post(new MultipartBody().field("title", "limit")
-                    .file("file", "a.mp4", "video/mp4", video(MP4_HEADER, MIB)).build());
+                    .file("file", "a.mp4", "video/mp4", mp4(MIB)).build());
 
             assertThat(response.statusCode()).isEqualTo(201);
         }
 
         @Test
         void aRequestOverTheRequestLimitIs413EvenThoughEveryPartIsUnderTheFileLimit() throws Exception {
-            byte[] part = video(MP4_HEADER, 1000 * 1024);
+            byte[] part = mp4(1000 * 1024);
             byte[] body = new MultipartBody().field("title", "parts")
                     .file("file", "a.mp4", "video/mp4", part)
                     .file("file", "b.mp4", "video/mp4", part)
-                    .file("file", "c.mp4", "video/mp4", video(MP4_HEADER, 50 * 1024)).build();
+                    .file("file", "c.mp4", "video/mp4", mp4(50 * 1024)).build();
             assertThat(body.length).isBetween(REQUEST_LIMIT + 1, REQUEST_LIMIT + 8 * 1024);
 
-            expectProblem(post(body), 413, "UPLOAD_TOO_LARGE");
-            assertRejectedByTheContainer();
+            JsonNode problem = expectProblem(post(body), 413, "UPLOAD_TOO_LARGE");
+            assertRejectedByTheContainer(problem);
             assertNothingStored();
         }
 
         @Test
         void aRequestJustUnderTheRequestLimitGetsPastParsing() throws Exception {
-            byte[] part = video(MP4_HEADER, 1000 * 1024);
+            byte[] part = mp4(1000 * 1024);
             byte[] body = new MultipartBody().field("title", "parts")
                     .file("file", "a.mp4", "video/mp4", part)
                     .file("file", "b.mp4", "video/mp4", part).build();
@@ -216,37 +209,37 @@ class VideoUploadHttpTest {
 
         @Test
         void aTextFieldOverTheFormPostLimitIs413() throws Exception {
-            expectProblem(post(new MultipartBody().field("title", "t".repeat(100 * 1024))
-                    .file("file", "a.mp4", "video/mp4", video(MP4_HEADER, 1024)).build()), 413, "UPLOAD_TOO_LARGE");
-            assertRejectedByTheContainer();
+            JsonNode problem = expectProblem(post(new MultipartBody().field("title", "t".repeat(100 * 1024))
+                    .file("file", "a.mp4", "video/mp4", mp4(1024)).build()), 413, "UPLOAD_TOO_LARGE");
+            assertRejectedByTheContainer(problem);
             assertNothingStored();
         }
 
         @Test
         void moreThanFiftyPartsIs413() throws Exception {
             MultipartBody body = new MultipartBody().field("title", "parts")
-                    .file("file", "a.mp4", "video/mp4", video(MP4_HEADER, 1024));
+                    .file("file", "a.mp4", "video/mp4", mp4(1024));
             for (int i = 0; i < 49; i++) {
                 body.field("extra" + i, "x");
             }
 
-            expectProblem(post(body.build()), 413, "UPLOAD_TOO_LARGE");
-            assertRejectedByTheContainer();
+            JsonNode problem = expectProblem(post(body.build()), 413, "UPLOAD_TOO_LARGE");
+            assertRejectedByTheContainer(problem);
             assertNothingStored();
         }
 
         @Test
         void aPartHeaderOver512BytesIs413() throws Exception {
-            expectProblem(post(new MultipartBody().field("t".repeat(600), "x").field("title", "a")
-                    .file("file", "a.mp4", "video/mp4", video(MP4_HEADER, 1024)).build()), 413, "UPLOAD_TOO_LARGE");
-            assertRejectedByTheContainer();
+            JsonNode problem = expectProblem(post(new MultipartBody().field("t".repeat(600), "x").field("title", "a")
+                    .file("file", "a.mp4", "video/mp4", mp4(1024)).build()), 413, "UPLOAD_TOO_LARGE");
+            assertRejectedByTheContainer(problem);
             assertNothingStored();
         }
 
         @Test
         void aTextFieldUnderTheFormPostLimitGetsPastParsing() throws Exception {
             expectProblem(post(new MultipartBody().field("title", "t".repeat(60 * 1024))
-                    .file("file", "a.mp4", "video/mp4", video(MP4_HEADER, 1024)).build()), 400, "INVALID_TITLE");
+                    .file("file", "a.mp4", "video/mp4", mp4(1024)).build()), 400, "INVALID_TITLE");
             assertNothingStored();
         }
     }
@@ -255,39 +248,39 @@ class VideoUploadHttpTest {
     class RequestShape {
 
         @Test
-        void duplicateTitles() throws Exception {
+        void duplicateTitlesAreADuplicateField() throws Exception {
             expectProblem(post(new MultipartBody().field("title", "a").field("title", MARKER)
-                    .file("file", "a.mp4", "video/mp4", video(MP4_HEADER, 1024)).build()), 400, "DUPLICATE_FIELD");
+                    .file("file", "a.mp4", "video/mp4", mp4(1024)).build()), 400, "DUPLICATE_FIELD");
             assertNothingStored();
         }
 
         @Test
-        void anUnexpectedPart() throws Exception {
+        void anUnexpectedPartIsRejected() throws Exception {
             expectProblem(post(new MultipartBody().field("title", "a").field("extra", MARKER)
-                    .file("file", "a.mp4", "video/mp4", video(MP4_HEADER, 1024)).build()), 400, "UNEXPECTED_FIELD");
+                    .file("file", "a.mp4", "video/mp4", mp4(1024)).build()), 400, "UNEXPECTED_FIELD");
             assertNothingStored();
         }
 
         @Test
-        void aTitleSentAsAFile() throws Exception {
+        void aTitleSentAsAFileIsAnUnexpectedField() throws Exception {
             expectProblem(post(new MultipartBody().file("title", "t.txt", "text/plain", MARKER.getBytes(StandardCharsets.UTF_8))
-                    .file("file", "a.mp4", "video/mp4", video(MP4_HEADER, 1024)).build()), 400, "UNEXPECTED_FIELD");
+                    .file("file", "a.mp4", "video/mp4", mp4(1024)).build()), 400, "UNEXPECTED_FIELD");
             assertNothingStored();
         }
 
         @Test
-        void aFileSentWithoutAFilename() throws Exception {
+        void aFileWithoutAFilenameIsAnUnexpectedField() throws Exception {
             expectProblem(post(new MultipartBody().field("title", "a").field("file", MARKER).build()), 400,
                     "UNEXPECTED_FIELD");
             assertNothingStored();
         }
 
         @Test
-        void aQueryParameter(CapturedOutput output) throws Exception {
+        void aQueryParameterIsRejectedAndNotLogged(CapturedOutput output) throws Exception {
             HttpResponse<String> response = send(HttpRequest.newBuilder(uri("/api/v1/videos?title=" + MARKER))
                     .header("Content-Type", MultipartBody.CONTENT_TYPE)
                     .POST(HttpRequest.BodyPublishers.ofByteArray(new MultipartBody().field("title", "a")
-                            .file("file", "a.mp4", "video/mp4", video(MP4_HEADER, 1024)).build())));
+                            .file("file", "a.mp4", "video/mp4", mp4(1024)).build())));
 
             expectProblem(response, 400, "UNEXPECTED_FIELD");
             assertNothingStored();
@@ -295,11 +288,11 @@ class VideoUploadHttpTest {
         }
 
         @Test
-        void aPathParameter() throws Exception {
+        void aPathParameterIsRejected() throws Exception {
             HttpResponse<String> response = send(HttpRequest.newBuilder(uri("/api/v1/videos;title=" + MARKER))
                     .header("Content-Type", MultipartBody.CONTENT_TYPE)
                     .POST(HttpRequest.BodyPublishers.ofByteArray(new MultipartBody().field("title", "a")
-                            .file("file", "a.mp4", "video/mp4", video(MP4_HEADER, 1024)).build())));
+                            .file("file", "a.mp4", "video/mp4", mp4(1024)).build())));
 
             expectProblem(response, 400, "UNEXPECTED_FIELD");
             assertNothingStored();
@@ -352,7 +345,7 @@ class VideoUploadHttpTest {
         @Test
         void aBodyWithoutItsClosingBoundaryIs400() throws Exception {
             expectProblem(post(new MultipartBody().field("title", MARKER)
-                    .file("file", "a.mp4", "video/mp4", video(MP4_HEADER, 1024)).buildWithoutClosingBoundary()), 400,
+                    .file("file", "a.mp4", "video/mp4", mp4(1024)).buildWithoutClosingBoundary()), 400,
                     "MALFORMED_MULTIPART");
             assertNothingStored();
         }
@@ -361,7 +354,7 @@ class VideoUploadHttpTest {
         void aClientThatDisconnectsMidUploadLeavesNothingBehind(CapturedOutput output) throws Exception {
             int finishedBefore = finishedRequests.count();  // tracked requests only, see FinishedRequests
             byte[] partial = new MultipartBody().field("title", MARKER)
-                    .file("file", "a.mp4", "video/mp4", video(MP4_HEADER, 64 * 1024)).buildWithoutClosingBoundary();
+                    .file("file", "a.mp4", "video/mp4", mp4(64 * 1024)).buildWithoutClosingBoundary();
             try (Socket socket = new Socket("127.0.0.1", port)) {
                 OutputStream out = socket.getOutputStream();
                 out.write(("POST /api/v1/videos HTTP/1.1\r\nHost: localhost\r\n"
@@ -373,12 +366,12 @@ class VideoUploadHttpTest {
                 socket.shutdownOutput();
             }
 
-            awaitFinishedRequests(finishedBefore + 1);
+            finishedRequests.awaitCount(finishedBefore + 1, WAIT);
             assertNothingStored();
             // Classified as the client's fault: not logged as a server error.
             assertThat(LogEvents.of(output).text()).doesNotContain("API request failed").doesNotContain(MARKER);
             HttpResponse<String> next = post(new MultipartBody().field("title", "after")
-                    .file("file", "a.mp4", "video/mp4", video(MP4_HEADER, 1024)).build());
+                    .file("file", "a.mp4", "video/mp4", mp4(1024)).build());
             assertThat(next.statusCode()).isEqualTo(201);
         }
 
@@ -475,13 +468,13 @@ class VideoUploadHttpTest {
                     .doesNotContain(MARKER).doesNotContain("Failing row").doesNotContain("violates check constraint")
                     .doesNotContain("org.hibernate.orm.jdbc.error").doesNotContain("HHH000247");
             assertThat(post(new MultipartBody().field("title", TITLE)
-                    .file("file", "a.mp4", "video/mp4", video(MP4_HEADER, 1024)).build()).statusCode())
+                    .file("file", "a.mp4", "video/mp4", mp4(1024)).build()).statusCode())
                     .as("uploads work again once the constraint is gone").isEqualTo(201);
         }
 
         private byte[] uploadBody() {
             return new MultipartBody().field("title", MARKER)
-                    .file("file", "a.mp4", "video/mp4", video(MP4_HEADER, 1024)).build();
+                    .file("file", "a.mp4", "video/mp4", mp4(1024)).build();
         }
 
         private void expectInternalReadFailure(HttpResponse<String> response, CapturedOutput output) throws IOException {
@@ -518,7 +511,7 @@ class VideoUploadHttpTest {
     @Test
     void noRejectedValueReachesAResponseOrTheLog(CapturedOutput output) throws Exception {
         HttpResponse<String> response = post(new MultipartBody().field("title", "a").field(MARKER, MARKER)
-                .file("file", "a.mp4", "video/mp4", video(MP4_HEADER, 1024)).build());
+                .file("file", "a.mp4", "video/mp4", mp4(1024)).build());
 
         expectProblem(response, 400, "UNEXPECTED_FIELD");
         assertNothingStored();
@@ -526,7 +519,7 @@ class VideoUploadHttpTest {
     }
 
     @Test
-    void healthProbesAreUnchanged() throws Exception {
+    void livenessStaysAPlainHealthResponse() throws Exception {
         HttpResponse<String> liveness = send(HttpRequest.newBuilder(uri("/actuator/health/liveness")).GET());
 
         assertThat(liveness.statusCode()).isEqualTo(200);
@@ -534,8 +527,7 @@ class VideoUploadHttpTest {
                 type -> assertThat(type).doesNotContain("problem"));
     }
 
-    private void expectProblem(HttpResponse<String> response, int status, String code) throws IOException {
-        lastProblem = response.body();
+    private JsonNode expectProblem(HttpResponse<String> response, int status, String code) throws IOException {
         assertThat(response.statusCode()).isEqualTo(status);
         assertThat(response.headers().firstValue("Content-Type")).contains("application/problem+json");
         JsonNode body = json.readTree(response.body());
@@ -544,23 +536,16 @@ class VideoUploadHttpTest {
         assertThat(body.get("detail").asString()).isEqualTo(ProblemTexts.ofUpload(code));
         assertThat(body.get("instance").asString()).isIn("about:blank", "/api/v1/videos");
         assertThat(response.body()).doesNotContain(MARKER).doesNotContain("Exception").doesNotContain("upload_");
+        return body;
     }
 
     /**
-     * The last problem came from the container's limit, not from the service's own size check:
+     * The problem came from the container's limit, not from the service's own size check:
      * parsing failed before a handler was chosen, so no route matched. The service's 413 carries
      * the upload route.
      */
-    private void assertRejectedByTheContainer() throws IOException {
-        assertThat(json.readTree(lastProblem).get("instance").asString()).isEqualTo("about:blank");
-    }
-
-    private void awaitFinishedRequests(int expected) throws InterruptedException {
-        long deadline = System.nanoTime() + WAIT.toNanos();
-        while (finishedRequests.count() < expected && System.nanoTime() < deadline) {
-            Thread.sleep(20);
-        }
-        assertThat(finishedRequests.count()).as("requests finished by the server").isGreaterThanOrEqualTo(expected);
+    private static void assertRejectedByTheContainer(JsonNode problem) {
+        assertThat(problem.get("instance").asString()).isEqualTo("about:blank");
     }
 
     /** Sends raw bytes on a new connection and returns everything the server answers until it closes. */
@@ -635,36 +620,6 @@ class VideoUploadHttpTest {
 
     private URI uri(String path) {
         return URI.create("http://127.0.0.1:" + port + path);
-    }
-
-    private static byte[] video(byte[] header, int length) {
-        byte[] content = new byte[length];
-        System.arraycopy(header, 0, content, 0, header.length);
-        return content;
-    }
-
-    /**
-     * Counts finished requests that carry {@link #HEADER}, so a test can wait for the one request it
-     * cannot see the end of, and not be satisfied by a late notice from another test's request.
-     * Spring Boot registers {@code ServletRequestListener} beans with the embedded server.
-     */
-    @TestConfiguration(proxyBeanMethods = false)
-    static class FinishedRequests implements ServletRequestListener {
-
-        static final String HEADER = "X-Test-Tracked";
-
-        private final AtomicInteger finished = new AtomicInteger();
-
-        @Override
-        public void requestDestroyed(ServletRequestEvent event) {
-            if (event.getServletRequest() instanceof HttpServletRequest request && request.getHeader(HEADER) != null) {
-                finished.incrementAndGet();
-            }
-        }
-
-        int count() {
-            return finished.get();
-        }
     }
 
     /**

@@ -132,6 +132,7 @@ class DomainSchemaAlignmentTest {
         Video video = videoTitled("t");
         insert(video);
         IngestionJob valid = IngestionJob.pendingFor(JobId.newId(), video.id(), NOW);
+        insert(valid);
 
         assertThatThrownBy(() -> jdbc.update("update ingestion_jobs set last_error = ? where id = ?", "a\u0000b",
                 valid.id().value())).isInstanceOf(DataIntegrityViolationException.class);

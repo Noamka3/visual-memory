@@ -14,6 +14,12 @@ import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
 
+/**
+ * The filter that closes a started response a handler could not complete, and the last-resort
+ * handler's part in that contract ({@link GlobalExceptionHandler#handleUnexpected}): it writes
+ * nothing into a started response and marks it for the filter instead, and still answers with a
+ * {@code 500} when the response has not started.
+ */
 @ExtendWith(OutputCaptureExtension.class)
 class AbortedResponseFilterTest {
 

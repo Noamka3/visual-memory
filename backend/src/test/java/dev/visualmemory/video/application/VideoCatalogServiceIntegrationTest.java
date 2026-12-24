@@ -150,7 +150,7 @@ class VideoCatalogServiceIntegrationTest {
 
         @Test
         void theDatabaseRefusesAWriteInsideTheTransaction() {
-            VideoRepository writing = new DelegatingVideos() {
+            VideoRepository writing = new ForwardingVideos(videos) {
                 @Override
                 public List<Video> findNewestFirst(int offset, int limit) {
                     entityManager.createNativeQuery("delete from videos").executeUpdate();
@@ -185,7 +185,7 @@ class VideoCatalogServiceIntegrationTest {
         void theTotalIsCountedFromTheSameSnapshotAsThePage() {
             saved("first", NOW);
             saved("second", NOW.plusSeconds(1));
-            VideoRepository uploadsBetweenQueries = new DelegatingVideos() {
+            VideoRepository uploadsBetweenQueries = new ForwardingVideos(videos) {
                 @Override
                 public List<Video> findNewestFirst(int offset, int limit) {
                     List<Video> page = super.findNewestFirst(offset, limit);
@@ -302,7 +302,7 @@ class VideoCatalogServiceIntegrationTest {
         @Test
         void aConnectionLostBetweenTheQueriesIsUnavailableAndThePoolRecovers(CapturedOutput output) {
             saved("Lecture", NOW);
-            VideoRepository killedAfterThePage = new DelegatingVideos() {
+            VideoRepository killedAfterThePage = new ForwardingVideos(videos) {
                 @Override
                 public List<Video> findNewestFirst(int offset, int limit) {
                     Object backend = entityManager.createNativeQuery("select pg_backend_pid()").getSingleResult();
@@ -337,7 +337,7 @@ class VideoCatalogServiceIntegrationTest {
         @Test
         void aConnectionLostDuringTheContentLookupIsUnavailableToo(CapturedOutput output) {
             Video video = saved("Lecture", NOW);
-            VideoRepository killedBeforeTheLookup = new DelegatingVideos() {
+            VideoRepository killedBeforeTheLookup = new ForwardingVideos(videos) {
                 @Override
                 public Optional<Video> findById(VideoId id) {
                     Object backend = entityManager.createNativeQuery("select pg_backend_pid()").getSingleResult();
@@ -365,10 +365,9 @@ class VideoCatalogServiceIntegrationTest {
         @Test
         void aStoredRowThatBreaksADomainRuleIsAFailureOfTheRequestNotAnOutage() {
             UUID id = UUID.randomUUID();
-            outside.update("insert into videos (id, title, storage_key, content_type, size_bytes, status, created_at)"
-                            + " values (?, ?, ?, ?, ?, ?, ?)",
-                    id, "corrupted", "videos/" + UUID.randomUUID() + ".mp4", "video/mp4", 10L, "UPLOADED",
-                    OffsetDateTime.ofInstant(NOW, ZoneOffset.UTC));
+            // The database accepts any well-formed key; Video requires the key derived from its own id.
+            String anotherVideosKey = "videos/" + UUID.randomUUID() + ".mp4";
+            insertVideo(id, anotherVideosKey, NOW);
 
             Throwable fromList = catchThrowable(() -> service.list(new VideoPageRequest(0, 20)));
             Throwable fromDetails = catchThrowable(() -> service.details(new VideoId(id)));
@@ -461,9 +460,13 @@ class VideoCatalogServiceIntegrationTest {
     }
 
     private void insertVideo(UUID id, Instant createdAt) {
+        insertVideo(id, "videos/" + id + ".mp4", createdAt);
+    }
+
+    private void insertVideo(UUID id, String storageKey, Instant createdAt) {
         outside.update("insert into videos (id, title, storage_key, content_type, size_bytes, status, created_at)"
                         + " values (?, ?, ?, ?, ?, ?, ?)",
-                id, "from another client", "videos/" + id + ".mp4", "video/mp4", 10L, "UPLOADED",
+                id, "from another client", storageKey, "video/mp4", 10L, "UPLOADED",
                 OffsetDateTime.ofInstant(createdAt, ZoneOffset.UTC));
     }
 
@@ -483,33 +486,43 @@ class VideoCatalogServiceIntegrationTest {
     }
 
     /** The real repository, to be overridden where a test needs something to happen between queries. */
-    private class DelegatingVideos implements VideoRepository {
+    private static class ForwardingVideos implements VideoRepository {
+
+        private final VideoRepository delegate;
+
+        ForwardingVideos(VideoRepository delegate) {
+            this.delegate = delegate;
+        }
 
         @Override
         public void add(Video video) {
-            videos.add(video);
+            delegate.add(video);
         }
 
         @Override
         public Optional<Video> findById(VideoId id) {
-            return videos.findById(id);
+            return delegate.findById(id);
         }
 
         @Override
         public List<Video> findNewestFirst(int offset, int limit) {
-            return videos.findNewestFirst(offset, limit);
+            return delegate.findNewestFirst(offset, limit);
         }
 
         @Override
         public long count() {
-            return videos.count();
+            return delegate.count();
         }
     }
 
     /** Records, before each query, the settings of the transaction the query is about to run in. */
-    private class ProbingVideos extends DelegatingVideos {
+    private class ProbingVideos extends ForwardingVideos {
 
         final List<Object[]> settings = new ArrayList<>();
+
+        ProbingVideos() {
+            super(videos);
+        }
 
         List<Integer> backends() {
             return settings.stream().map(row -> ((Number) row[2]).intValue()).distinct().toList();

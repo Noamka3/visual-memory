@@ -7,18 +7,22 @@ import java.io.ByteArrayInputStream;
 import java.io.InputStream;
 import java.util.Random;
 
-/** Upload content and input streams shared by the upload tests. */
-final class TestVideoContent {
+/**
+ * Upload content and input streams shared by the upload tests. The two content methods are
+ * public, so that the HTTP tests of {@code video.api} upload bytes from the same definition.
+ */
+public final class TestVideoContent {
 
     private TestVideoContent() {
     }
 
     /** A valid MP4 start followed by deterministic pseudo-random bytes, {@code length} in total. */
-    static byte[] mp4(int length) {
+    public static byte[] mp4(int length) {
         return padded(REAL_MP4, length);
     }
 
-    static byte[] webm(int length) {
+    /** The same with a valid WebM start. */
+    public static byte[] webm(int length) {
         return padded(REAL_WEBM, length);
     }
 

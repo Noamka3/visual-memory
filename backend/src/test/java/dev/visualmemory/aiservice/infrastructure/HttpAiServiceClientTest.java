@@ -231,7 +231,7 @@ class HttpAiServiceClientTest {
 
     @Test
     void logsEachInvalidResponseExactlyOnce(CapturedOutput output) {
-        respondToReadiness(HttpStatus.OK, MediaType.APPLICATION_JSON, "{\"status\":\"DOWN\",\"checks\":{\"database\":\"DOWN\"}}");
+        respondToReadiness(HttpStatus.OK, MediaType.APPLICATION_JSON, DOWN_BODY);
 
         assertThatThrownBy(client::checkReadiness).isInstanceOf(AiServiceInvalidResponseException.class);
 

@@ -106,7 +106,7 @@ class StoredBytesTest {
     }
 
     @Test
-    void aMissingFileOnDiskIsThatFailure(@TempDir Path directory) {
+    void aMissingFileOnDiskIsAStorageFailureToo(@TempDir Path directory) {
         assertThatThrownBy(() -> StoredBytes.of(new FileSystemResource(directory.resolve("missing")), 0, 1))
                 .satisfies(StoredBytesTest::isAStorageFailure);
     }

@@ -94,6 +94,10 @@ class AiServicePropertiesTest {
         assertThat(violations(new AiServiceProperties("http://x", VALID_TIMEOUT, null))).containsExactly("readTimeout");
         assertThat(violations(new AiServiceProperties("http://x", VALID_TIMEOUT, Duration.ofMillis(99)))).containsExactly("readTimeout");
         assertThat(violations(new AiServiceProperties("http://x", VALID_TIMEOUT, Duration.ofMillis(60_001)))).containsExactly("readTimeout");
+    }
+
+    @Test
+    void rejectsABlankBaseUrl() {
         assertThat(violations(new AiServiceProperties(" ", VALID_TIMEOUT, VALID_TIMEOUT))).containsExactly("baseUrl");
     }
 

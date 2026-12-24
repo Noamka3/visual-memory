@@ -63,8 +63,10 @@ class VideoContentServiceTest {
 
     @Test
     void anUnknownIdIsNotFoundAndStorageIsNotTouched() {
-        assertThatThrownBy(() -> service.locate(VideoId.newId())).isInstanceOf(VideoNotFoundException.class);
-        assertThat(calls).hasSize(3).noneMatch(call -> call.startsWith("open"));
+        VideoId id = VideoId.newId();
+
+        assertThatThrownBy(() -> service.locate(id)).isInstanceOf(VideoNotFoundException.class);
+        assertThat(calls).containsExactly("begin", "findById " + id, "commit");
     }
 
     @Test
@@ -126,10 +128,11 @@ class VideoContentServiceTest {
         RuntimeException rollbackFailure = new IllegalStateException("connection is closed");
         videos.failure = lookupFailure;
         transactions.rollbackFailure = rollbackFailure;
+        VideoId id = VideoId.newId();
 
-        assertThatThrownBy(() -> service.locate(VideoId.newId())).isSameAs(lookupFailure);
+        assertThatThrownBy(() -> service.locate(id)).isSameAs(lookupFailure);
         assertThat(lookupFailure.getSuppressed()).containsExactly(rollbackFailure);
-        assertThat(calls).containsExactly("begin", "rollback");
+        assertThat(calls).containsExactly("begin", "findById " + id, "rollback");
     }
 
     @Test
@@ -168,10 +171,10 @@ class VideoContentServiceTest {
 
         @Override
         public Optional<Video> findById(VideoId id) {
+            calls.add("findById " + id);
             if (failure != null) {
                 throw failure;
             }
-            calls.add("findById " + id);
             return byId.filter(video -> video.id().equals(id));
         }
 

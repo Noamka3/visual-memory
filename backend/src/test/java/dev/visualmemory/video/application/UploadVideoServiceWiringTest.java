@@ -66,7 +66,8 @@ class UploadVideoServiceWiringTest {
             assertThatThrownBy(() -> service.upload(
                     "Over the limit", "video/mp4", new ByteArrayInputStream(mp4(ONE_MIB + 1))))
                     .isExactlyInstanceOf(VideoFileTooLargeException.class)
-                    .satisfies(ex -> assertThat(((VideoFileTooLargeException) ex).maxBytes()).isEqualTo(ONE_MIB));
+                    .isInstanceOfSatisfying(VideoFileTooLargeException.class,
+                            ex -> assertThat(ex.maxBytes()).isEqualTo(ONE_MIB));
         });
     }
 

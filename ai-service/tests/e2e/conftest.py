@@ -137,9 +137,15 @@ def non_event_lines(log: str) -> list[int]:
 
 
 def strings_in(value: object) -> list[str]:
+    """Every string inside a parsed JSON value, at any depth."""
     if isinstance(value, str):
         return [value]
-    children = value.values() if isinstance(value, dict) else value if isinstance(value, list) else []
+    if isinstance(value, dict):
+        children = value.values()
+    elif isinstance(value, list):
+        children = value
+    else:
+        return []  # numbers, booleans and null hold no text
     return [text for child in children for text in strings_in(child)]
 
 

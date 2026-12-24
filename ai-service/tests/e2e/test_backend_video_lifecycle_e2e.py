@@ -12,9 +12,10 @@ import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
+from typing import NamedTuple
 
 import pytest
-from sqlalchemy import Engine, create_engine, text
+from sqlalchemy import Engine, Row, create_engine, text
 
 from tests.conftest import leaked_secrets, unused_local_port
 from tests.e2e.conftest import (
@@ -27,9 +28,7 @@ from tests.e2e.conftest import (
     searchable_log,
     secrets_of,
 )
-from tests.e2e.test_backend_video_catalog_e2e import get
-from tests.e2e.test_backend_video_content_e2e import fetch
-from tests.e2e.test_backend_video_upload_e2e import MP4_HEADER, multipart, upload
+from tests.e2e.video_api import MP4_HEADER, fetch, get, multipart, upload
 from tests.integration.conftest import IsolatedDatabase, started_database
 
 pytestmark = pytest.mark.e2e
@@ -96,9 +95,9 @@ def migration_versions() -> list[str]:
     return sorted(versions, key=int)
 
 
-def rows(admin: Engine, sql: str) -> list[tuple[object, ...]]:
+def rows(admin: Engine, sql: str) -> list[Row]:
     with admin.connect() as connection:
-        return [tuple(row) for row in connection.execute(text(sql))]
+        return list(connection.execute(text(sql)))
 
 
 def upload_video(base_url: str, video: Upload) -> dict[str, object]:
@@ -125,8 +124,8 @@ def assert_rows(admin: Engine, created: list[dict[str, object]]) -> None:
     assert len(videos) == len(jobs) == len(created)
     for video, row, job, ids in zip((FIRST, SECOND), videos, jobs, created, strict=True):
         video_id = uuid.UUID(str(ids["videoId"]))
-        written_at = row[7]
-        assert row[:7] == (
+        written_at = row.created_at
+        assert (row.id, row.title, row.storage_key, row.content_type, row.size_bytes, row.duration_ms, row.status) == (
             video_id,
             video.title,
             f"videos/{video_id}.{video.extension}",
@@ -135,8 +134,10 @@ def assert_rows(admin: Engine, created: list[dict[str, object]]) -> None:
             None,
             "UPLOADED",
         )
-        assert job[:6] == (uuid.UUID(str(ids["jobId"])), video_id, "PENDING", 0, None, None)
-        assert job[6:] == (written_at, written_at, written_at)
+        assert (job.id, job.video_id, job.status, job.submit_attempts, job.last_error, job.submitted_at) == (
+            uuid.UUID(str(ids["jobId"])), video_id, "PENDING", 0, None, None
+        )
+        assert (job.next_attempt_at, job.created_at, job.updated_at) == (written_at, written_at, written_at)
 
 
 def stored_files(storage_dir: Path) -> dict[str, tuple[int, str]]:
@@ -230,8 +231,15 @@ def assert_invalid_requests_are_refused(base_url: str, video_id: object) -> None
         assert (status, json.loads(body)["code"]) == (expected_status, expected_code), path
 
 
-def persistent_state(admin: Engine, storage_dir: Path) -> tuple[object, ...]:
-    return (
+class PersistentState(NamedTuple):
+    videos: list[Row]
+    jobs: list[Row]
+    stored_files: dict[str, tuple[int, str]]
+    incoming: list[str]
+
+
+def persistent_state(admin: Engine, storage_dir: Path) -> PersistentState:
+    return PersistentState(
         rows(admin, "SELECT * FROM core.videos ORDER BY id"),
         rows(admin, "SELECT * FROM core.ingestion_jobs ORDER BY id"),
         stored_files(storage_dir),
@@ -263,7 +271,7 @@ def test_two_videos_from_an_empty_catalog_to_playback(
 
     # Requests that are refused leave the rows, the stored files and the temporary directory as they were.
     before = persistent_state(admin, clean_storage_dir)
-    assert before[3] == []
+    assert before.incoming == []
     assert_invalid_requests_are_refused(base_url, created[0]["videoId"])
     assert persistent_state(admin, clean_storage_dir) == before
 

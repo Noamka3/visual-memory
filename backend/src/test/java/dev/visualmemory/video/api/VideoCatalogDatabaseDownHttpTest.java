@@ -11,6 +11,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.List;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -28,9 +29,9 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 /**
- * The catalog endpoints when the database really goes away: this class has its own PostgreSQL
- * container and stops it. The application must answer {@code 503} quickly, say nothing about the
- * database, and stay alive.
+ * The video endpoints that read the database (list, details and content) when the database
+ * really goes away: this class has its own PostgreSQL container and stops it. The application must
+ * answer {@code 503} quickly, say nothing about the database, and stay alive.
  *
  * <p>The short connection timeout keeps each request to about a second; the context is discarded
  * afterwards, since its database is gone.
@@ -57,7 +58,7 @@ class VideoCatalogDatabaseDownHttpTest {
     private final ObjectMapper json = new ObjectMapper();
 
     @Test
-    void aStoppedDatabaseIs503OnBothEndpointsWithoutDetailsAndTheApplicationStaysAlive(CapturedOutput output)
+    void aStoppedDatabaseIs503OnEveryVideoReadWithoutDetailsAndTheApplicationStaysAlive(CapturedOutput output)
             throws Exception {
         assertThat(get("/api/v1/videos").statusCode()).as("works while the database is up").isEqualTo(200);
         String jdbcUrl = connectionDetails.getJdbcUrl();
@@ -69,7 +70,7 @@ class VideoCatalogDatabaseDownHttpTest {
         HttpResponse<String> list = get("/api/v1/videos");
         HttpResponse<String> details = get("/api/v1/videos/" + UUID.randomUUID());
         HttpResponse<String> content = get("/api/v1/videos/" + UUID.randomUUID() + "/content");
-        for (HttpResponse<String> response : new HttpResponse[] {list, details, content}) {
+        for (HttpResponse<String> response : List.of(list, details, content)) {
             assertThat(response.statusCode()).as(response.body()).isEqualTo(503);
             assertThat(response.headers().firstValue("Content-Type")).contains("application/problem+json");
             JsonNode problem = json.readTree(response.body());

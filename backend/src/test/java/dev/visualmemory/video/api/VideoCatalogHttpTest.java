@@ -1,5 +1,7 @@
 package dev.visualmemory.video.api;
 
+import static dev.visualmemory.video.application.TestVideoContent.mp4;
+import static dev.visualmemory.video.application.TestVideoContent.webm;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import dev.visualmemory.support.LogEvents;
@@ -20,7 +22,6 @@ import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.HexFormat;
-import java.util.Iterator;
 import java.util.List;
 import java.util.UUID;
 import org.junit.jupiter.api.AfterEach;
@@ -62,10 +63,6 @@ import tools.jackson.databind.ObjectMapper;
 class VideoCatalogHttpTest {
 
     private static final String LIST = "/api/v1/videos";
-    private static final byte[] MP4_HEADER =
-            HexFormat.of().parseHex("00000020667479706973" + "6f6d0000020069736f6d69736f32617663316d703431");
-    private static final byte[] WEBM_HEADER = HexFormat.of().parseHex("1a45dfa39f42868101" + "42f7810142f2810442f38108"
-            + "4282847765626d4287810242858102");
     private static final Instant BASE = Instant.parse("2026-05-06T07:08:09.123456Z");
     /** Sent in requests and stored where clients must not see it; never in a response body or a log line. */
     private static final String MARKER = "MARKER-64ad";
@@ -100,7 +97,7 @@ class VideoCatalogHttpTest {
 
         @Test
         void theLocationOfAnUploadLeadsToItsDetails() throws Exception {
-            byte[] content = video(WEBM_HEADER, 4096);
+            byte[] content = webm(4096);
             HttpResponse<String> uploaded = upload("My First Video", "clip.webm", "video/webm", content);
             assertThat(uploaded.statusCode()).isEqualTo(201);
             JsonNode created = json.readTree(uploaded.body());
@@ -112,7 +109,7 @@ class VideoCatalogHttpTest {
             assertThat(response.statusCode()).isEqualTo(200);
             assertThat(response.headers().firstValue("Content-Type")).contains("application/json");
             JsonNode details = json.readTree(response.body());
-            assertThat(fieldNames(details)).containsExactly("videoId", "title", "status", "contentType", "sizeBytes",
+            assertThat(details.propertyNames()).containsExactly("videoId", "title", "status", "contentType", "sizeBytes",
                     "durationMs", "createdAt", "playbackUrl", "latestJob");
             assertThat(details.get("videoId").asString()).isEqualTo(videoId);
             assertThat(details.get("title").asString()).isEqualTo("My First Video");
@@ -123,14 +120,14 @@ class VideoCatalogHttpTest {
             assertThat(Instant.parse(details.get("createdAt").asString())).isEqualTo(createdAtOf(videoId));
             assertThat(details.get("createdAt").asString()).endsWith("Z");
             assertThat(details.get("playbackUrl").asString()).isEqualTo(location + "/content");
-            assertThat(fieldNames(details.get("latestJob"))).containsExactly("jobId", "status");
+            assertThat(details.get("latestJob").propertyNames()).containsExactly("jobId", "status");
             assertThat(details.get("latestJob").get("jobId").asString()).isEqualTo(created.get("jobId").asString());
             assertThat(details.get("latestJob").get("status").asString()).isEqualTo("PENDING");
         }
 
         @Test
         void thePlaybackUrlOfAnUploadReturnsTheUploadedBytes() throws Exception {
-            byte[] uploaded = video(MP4_HEADER, 70_000);
+            byte[] uploaded = mp4(70_000);
             String location = upload("clip", "clip.mp4", "video/mp4", uploaded)
                     .headers().firstValue("Location").orElseThrow();
             String playbackUrl = json.readTree(get(location).body()).get("playbackUrl").asString();
@@ -145,22 +142,22 @@ class VideoCatalogHttpTest {
 
         @Test
         void uploadedVideosAreListedNewestFirstWithTheSameFieldsAsTheirDetails() throws Exception {
-            String first = idOf(upload("first", "a.mp4", "video/mp4", video(MP4_HEADER, 1000)));
-            String second = idOf(upload("second", "b.webm", "video/webm", video(WEBM_HEADER, 2000)));
+            String first = idOf(upload("first", "a.mp4", "video/mp4", mp4(1000)));
+            String second = idOf(upload("second", "b.webm", "video/webm", webm(2000)));
 
             JsonNode page = json.readTree(expectOk(get(LIST)).body());
 
-            assertThat(fieldNames(page)).containsExactly("items", "page", "size", "totalItems", "totalPages");
+            assertThat(page.propertyNames()).containsExactly("items", "page", "size", "totalItems", "totalPages");
             assertThat(page.get("totalItems").asLong()).isEqualTo(2);
             assertThat(page.get("totalPages").asLong()).isEqualTo(1);
             assertThat(page.get("page").asInt()).isZero();
             assertThat(page.get("size").asInt()).isEqualTo(20);
             assertThat(ids(page)).containsExactly(second, first);
             JsonNode item = page.get("items").get(0);
-            assertThat(fieldNames(item)).containsExactly(
+            assertThat(item.propertyNames()).containsExactly(
                     "videoId", "title", "status", "contentType", "sizeBytes", "durationMs", "createdAt");
             JsonNode details = json.readTree(get(LIST + "/" + second).body());
-            for (String field : fieldNames(item)) {
+            for (String field : item.propertyNames()) {
                 assertThat(item.get(field)).as(field).isEqualTo(details.get(field));
             }
         }
@@ -170,7 +167,7 @@ class VideoCatalogHttpTest {
             String title = "הרצאה 3 — שלום עולם 🎬 e\u0301 中文 ".repeat(4).strip();
             title = title + "א".repeat(200 - title.codePointCount(0, title.length()));
             assertThat(title.codePointCount(0, title.length())).isEqualTo(200);
-            String id = idOf(upload(title, "a.mp4", "video/mp4", video(MP4_HEADER, 1000)));
+            String id = idOf(upload(title, "a.mp4", "video/mp4", mp4(1000)));
 
             HttpResponse<byte[]> raw = http.send(HttpRequest.newBuilder(uri(LIST + "/" + id)).build(),
                     HttpResponse.BodyHandlers.ofByteArray());
@@ -181,7 +178,7 @@ class VideoCatalogHttpTest {
 
         @Test
         void theUploadEndpointKeepsItsOwnRules() throws Exception {
-            byte[] body = new MultipartBody().field("title", "x").file("file", "a.mp4", "video/mp4", video(MP4_HEADER, 500))
+            byte[] body = new MultipartBody().field("title", "x").file("file", "a.mp4", "video/mp4", mp4(500))
                     .build();
             HttpResponse<String> withQuery = send(HttpRequest.newBuilder(uri(LIST + "?page=1"))
                     .header("Content-Type", MultipartBody.CONTENT_TYPE).POST(HttpRequest.BodyPublishers.ofByteArray(body)));
@@ -190,7 +187,7 @@ class VideoCatalogHttpTest {
             HttpResponse<String> wrongMethod = send(HttpRequest.newBuilder(uri(LIST)).DELETE());
             expectProblem(wrongMethod, 405, "METHOD_NOT_ALLOWED");
             assertThat(wrongMethod.headers().firstValue("Allow").orElseThrow()).contains("GET").contains("POST");
-            assertThat(count("videos")).isZero();
+            assertThat(videoCount()).isZero();
         }
     }
 
@@ -297,7 +294,7 @@ class VideoCatalogHttpTest {
             String body = expectOk(get(LIST + "/" + video)).body();
 
             JsonNode latestJob = json.readTree(body).get("latestJob");
-            assertThat(fieldNames(latestJob)).containsExactly("jobId", "status");
+            assertThat(latestJob.propertyNames()).containsExactly("jobId", "status");
             assertThat(latestJob.get("jobId").asString()).isEqualTo(job.toString());
             assertThat(latestJob.get("status").asString()).isEqualTo("FAILED");
             assertThat(body).doesNotContain(MARKER).doesNotContain("10.0.0.7").doesNotContain("refused");
@@ -314,7 +311,7 @@ class VideoCatalogHttpTest {
         }
 
         @Test
-        void aKnownDurationAndEveryStatusAreReported() throws Exception {
+        void aKnownDurationAndAStatusOtherThanUploadedAreReported() throws Exception {
             UUID video = insertVideo("indexed", BASE);
             jdbc.update("update videos set status = 'INDEXED', duration_ms = 125000 where id = ?", video);
 
@@ -371,9 +368,10 @@ class VideoCatalogHttpTest {
                 "?page=%00, 400, INVALID_PAGINATION", "?page=1%, 400, INVALID_PAGINATION",
                 "?page=101&size=100, 400, INVALID_PAGINATION",
                 "?%70age=1, 400, UNEXPECTED_PARAMETER", "?Page=1, 400, UNEXPECTED_PARAMETER", "?limit=1, 400, UNEXPECTED_PARAMETER",
-                "?page=1&, 400, UNEXPECTED_PARAMETER", "?&, 400, UNEXPECTED_PARAMETER", "?title=MARKER-64ad, 400, UNEXPECTED_PARAMETER",
+                "?page=1&, 400, UNEXPECTED_PARAMETER", "?&, 400, UNEXPECTED_PARAMETER",
+                "?title=" + MARKER + ", 400, UNEXPECTED_PARAMETER",
                 "?page=1&x=%zz, 400, UNEXPECTED_PARAMETER", ";page=1, 400, UNEXPECTED_PARAMETER",
-                ";x=MARKER-64ad?page=1, 400, UNEXPECTED_PARAMETER"})
+                ";x=" + MARKER + "?page=1, 400, UNEXPECTED_PARAMETER"})
         void aBadListRequestIsRejected(String suffix, int status, String code, CapturedOutput output) throws Exception {
             insertVideo("present", BASE);
 
@@ -402,11 +400,11 @@ class VideoCatalogHttpTest {
                 "/a4dd640f-70f6-4ee6-a845-1c196c78da5d0, 400, INVALID_VIDEO_ID",
                 "/%7Ba4dd640f-70f6-4ee6-a845-1c196c78da5d%7D, 400, INVALID_VIDEO_ID",
                 "/a4dd640f-70f6-4ee6-a845-1c196c78da5d%20, 400, INVALID_VIDEO_ID",
-                "/MARKER-64ad, 400, INVALID_VIDEO_ID",
+                "/" + MARKER + ", 400, INVALID_VIDEO_ID",
                 "/a4dd640f-70f6-4ee6-a845-1c196c78da5d?x=1, 400, UNEXPECTED_PARAMETER",
                 "/a4dd640f-70f6-4ee6-a845-1c196c78da5d?, 400, UNEXPECTED_PARAMETER",
                 "/a4dd640f-70f6-4ee6-a845-1c196c78da5d;x=1, 400, UNEXPECTED_PARAMETER",
-                "/abc;x=MARKER-64ad, 400, UNEXPECTED_PARAMETER",
+                "/abc;x=" + MARKER + ", 400, UNEXPECTED_PARAMETER",
                 "/a4dd640f-70f6-4ee6-a845-1c196c78da5d, 404, VIDEO_NOT_FOUND",
                 "/A4DD640F-70F6-4EE6-A845-1C196C78DA5D, 404, VIDEO_NOT_FOUND",
                 "/a4dd640f-70f6-4ee6-a845-1c196c78da5d/, 404, NOT_FOUND",
@@ -486,20 +484,20 @@ class VideoCatalogHttpTest {
         @Test
         void aStoredRowThatBreaksADomainRuleIs500WithoutDetails(CapturedOutput output) throws Exception {
             UUID id = UUID.randomUUID();
-            String foreignKey = "videos/" + UUID.randomUUID() + ".mp4";
+            String mismatchedStorageKey = "videos/" + UUID.randomUUID() + ".mp4";
             jdbc.update("insert into videos (id, title, storage_key, content_type, size_bytes, status, created_at)"
-                    + " values (?, ?, ?, 'video/mp4', 10, 'UPLOADED', ?)", id, MARKER, foreignKey, at(BASE));
+                    + " values (?, ?, ?, 'video/mp4', 10, 'UPLOADED', ?)", id, MARKER, mismatchedStorageKey, at(BASE));
 
             HttpResponse<String> list = get(LIST);
             HttpResponse<String> details = get(LIST + "/" + id);
 
             expectProblem(list, 500, "DATABASE_FAILED");
             expectProblem(details, 500, "DATABASE_FAILED");
-            assertThat(list.body() + details.body()).doesNotContain(foreignKey).doesNotContain("storage");
+            assertThat(list.body() + details.body()).doesNotContain(mismatchedStorageKey).doesNotContain("storage");
             LogEvents logs = LogEvents.of(output);
             assertThat(logs.messages()).contains("code=DATABASE_FAILED, route=/api/v1/videos,")
                     .contains("code=DATABASE_FAILED, route=/api/v1/videos/{id},");
-            assertThat(logs.text()).doesNotContain(MARKER).doesNotContain(foreignKey).doesNotContain(id.toString());
+            assertThat(logs.text()).doesNotContain(MARKER).doesNotContain(mismatchedStorageKey).doesNotContain(id.toString());
 
             jdbc.update("delete from videos where id = ?", id);
             expectOk(get(LIST));
@@ -537,7 +535,7 @@ class VideoCatalogHttpTest {
         assertThat(problem.get("status").asInt()).isEqualTo(status);
         assertThat(problem.get("code").asString()).isEqualTo(code);
         assertThat(problem.get("detail").asString()).isEqualTo(ProblemTexts.ofCatalogAndContent(code));
-        assertThat(fieldNames(problem)).containsExactlyInAnyOrder("title", "status", "detail", "instance", "code");
+        assertThat(problem.propertyNames()).containsExactlyInAnyOrder("title", "status", "detail", "instance", "code");
         assertThat(problem.get("instance").asString()).isIn("about:blank", LIST);
         assertThat(response.body()).doesNotContain("a4dd640f").doesNotContain("A4DD640F");
     }
@@ -624,8 +622,8 @@ class VideoCatalogHttpTest {
                 UUID.fromString(videoId)).toInstant();
     }
 
-    private long count(String table) {
-        return jdbc.queryForObject("select count(*) from " + table, Long.class);
+    private long videoCount() {
+        return jdbc.queryForObject("select count(*) from videos", Long.class);
     }
 
     private static OffsetDateTime at(Instant instant) {
@@ -637,22 +635,9 @@ class VideoCatalogHttpTest {
         return left.compareTo(right);
     }
 
-    private static byte[] video(byte[] header, int length) {
-        byte[] content = new byte[length];
-        System.arraycopy(header, 0, content, 0, header.length);
-        return content;
-    }
-
     private static List<String> ids(JsonNode page) {
         List<String> ids = new ArrayList<>();
         page.get("items").forEach(item -> ids.add(item.get("videoId").asString()));
         return ids;
-    }
-
-    private static List<String> fieldNames(JsonNode node) {
-        List<String> names = new ArrayList<>();
-        Iterator<String> iterator = node.propertyNames().iterator();
-        iterator.forEachRemaining(names::add);
-        return names;
     }
 }

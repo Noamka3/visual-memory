@@ -684,6 +684,14 @@ class LocalVideoFileStorageTest {
     /** Generates {@code length} bytes on the fly (never held in memory) and counts what was read. */
     private static final class PatternStream extends InputStream {
 
+        /**
+         * A prime, so it does not divide the storage's power-of-two buffer size: neighbouring full
+         * buffers start at different points of the pattern and hold different bytes. A copy that
+         * wrote one buffer twice and skipped the next would leave the size right but change the
+         * content, and with it the CRC the tests compare.
+         */
+        private static final int PERIOD = 251;
+
         private final long length;
         private long position;
 
@@ -697,7 +705,7 @@ class LocalVideoFileStorageTest {
 
         @Override
         public int read() {
-            return position < length ? (int) (position++ % 251) : -1;
+            return position < length ? (int) (position++ % PERIOD) : -1;
         }
 
         @Override
@@ -707,7 +715,7 @@ class LocalVideoFileStorageTest {
             }
             int n = (int) Math.min(count, length - position);
             for (int i = 0; i < n; i++) {
-                buffer[offset + i] = (byte) (position++ % 251);
+                buffer[offset + i] = (byte) (position++ % PERIOD);
             }
             return n;
         }

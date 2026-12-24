@@ -573,8 +573,8 @@ class UploadVideoServiceIntegrationTest {
                     .isExactlyInstanceOf(VideoUploadOutcomeUnknownException.class)
                     .hasMessage("the outcome of the upload is unknown")
                     .hasCause(failure)
-                    .satisfies(unknown -> {
-                        VideoId videoId = ((VideoUploadOutcomeUnknownException) unknown).videoId();
+                    .isInstanceOfSatisfying(VideoUploadOutcomeUnknownException.class, unknown -> {
+                        VideoId videoId = unknown.videoId();
                         assertThat(videos.findById(videoId)).as("the rows were committed").isPresent();
                         assertThat(jobs.findLatestForVideo(videoId)).isPresent();
                         Path file = root.resolve(StorageKey.forVideo(videoId, VideoFormat.MP4).value());

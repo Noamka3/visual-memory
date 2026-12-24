@@ -67,19 +67,19 @@ def test_settings_reject_a_blank_database_password(monkeypatch: pytest.MonkeyPat
 @pytest.mark.parametrize(
     ("variable", "value"),
     [
-        ("DB_CONNECT_TIMEOUT_SECONDS", "0"),
-        ("DB_CONNECT_TIMEOUT_SECONDS", "1"),
-        ("DB_CONNECT_TIMEOUT_SECONDS", "31"),
-        ("DB_READINESS_TIMEOUT_SECONDS", "0"),
-        ("DB_READINESS_TIMEOUT_SECONDS", "31"),
-        ("DB_READINESS_STATEMENT_TIMEOUT_MS", "0"),
-        ("DB_READINESS_STATEMENT_TIMEOUT_MS", "30001"),
-        ("DB_READINESS_MAX_CONCURRENCY", "0"),
-        ("DB_POOL_TIMEOUT_SECONDS", "0"),
-        ("DB_POOL_TIMEOUT_SECONDS", "31"),
+        pytest.param("DB_CONNECT_TIMEOUT_SECONDS", "0", id="connect timeout of zero, below libpq's 2 s minimum"),
+        pytest.param("DB_CONNECT_TIMEOUT_SECONDS", "1", id="connect timeout of 1 s, below libpq's 2 s minimum"),
+        pytest.param("DB_CONNECT_TIMEOUT_SECONDS", "31", id="connect timeout above the 30 s cap"),
+        pytest.param("DB_READINESS_TIMEOUT_SECONDS", "0", id="readiness budget of zero"),
+        pytest.param("DB_READINESS_TIMEOUT_SECONDS", "31", id="readiness budget above the 30 s cap"),
+        pytest.param("DB_READINESS_STATEMENT_TIMEOUT_MS", "0", id="statement timeout of zero"),
+        pytest.param("DB_READINESS_STATEMENT_TIMEOUT_MS", "30001", id="statement timeout above the 30 s cap"),
+        pytest.param("DB_READINESS_MAX_CONCURRENCY", "0", id="no readiness probe allowed"),
+        pytest.param("DB_POOL_TIMEOUT_SECONDS", "0", id="pool timeout of zero"),
+        pytest.param("DB_POOL_TIMEOUT_SECONDS", "31", id="pool timeout above the 30 s cap"),
     ],
 )
-def test_settings_reject_unbounded_timeouts(monkeypatch: pytest.MonkeyPatch, variable: str, value: str) -> None:
+def test_settings_reject_limits_out_of_range(monkeypatch: pytest.MonkeyPatch, variable: str, value: str) -> None:
     monkeypatch.setenv("AI_DB_PASSWORD", SECRET)
     monkeypatch.setenv(variable, value)
 

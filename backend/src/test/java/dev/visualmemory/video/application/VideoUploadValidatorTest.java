@@ -169,6 +169,13 @@ class VideoUploadValidatorTest {
                     .hasMessage("title must be 1 to 200 characters after trimming")
                     .hasMessageNotContaining("secret-title");
         }
+
+        @Test
+        void toStringNeverShowsTheTitle() {
+            ValidatedVideoUpload upload = validator.validate("private title", "video/mp4", stream(mp4(64)));
+
+            assertThat(upload.toString()).isEqualTo("ValidatedVideoUpload[format=MP4]");
+        }
     }
 
     @Nested
@@ -276,13 +283,6 @@ class VideoUploadValidatorTest {
         }
 
         @Test
-        void toStringNeverShowsTheTitle() {
-            ValidatedVideoUpload upload = validator.validate("private title", "video/mp4", stream(mp4(64)));
-
-            assertThat(upload.toString()).isEqualTo("ValidatedVideoUpload[format=MP4]");
-        }
-
-        @Test
         void requiresContent() {
             assertThatThrownBy(() -> validator.validate(TITLE, "video/mp4", null))
                     .isInstanceOf(NullPointerException.class);
@@ -293,7 +293,8 @@ class VideoUploadValidatorTest {
         assertThatThrownBy(action::run)
                 .isExactlyInstanceOf(VideoUploadRejectedException.class)
                 .hasMessage(message)
-                .satisfies(ex -> assertThat(((VideoUploadRejectedException) ex).reason()).isEqualTo(reason));
+                .isInstanceOfSatisfying(VideoUploadRejectedException.class,
+                        ex -> assertThat(ex.reason()).isEqualTo(reason));
     }
 
     private static byte[] readInSmallChunks(InputStream in) throws IOException {

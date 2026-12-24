@@ -16,34 +16,35 @@ import org.springframework.context.annotation.Import;
 @Import({TestcontainersConfiguration.class, UnreachableAiServiceConfiguration.class})
 class BackendApplicationTests {
 
-	@Autowired
-	private VideoStorageProperties videoStorage;
+    @Autowired
+    private VideoStorageProperties videoStorage;
 
-	@Autowired
-	private MultipartConfigElement multipartConfig;
+    @Autowired
+    private MultipartConfigElement multipartConfig;
 
-	@Test
-	void contextLoads() {
-	}
+    @Test
+    void contextLoads() {
+    }
 
-	/** Guards src/test/resources/config/application.properties: tests never touch development videos. */
-	@Test
-	void videoStorageIsAFreshTemporaryDirectoryNotTheDevelopmentOne() {
-		Path storageRoot = videoStorage.root().toAbsolutePath().normalize();
-		Path temporaryRoot = Path.of(System.getProperty("java.io.tmpdir"), "visual-memory-tests")
-				.toAbsolutePath().normalize();
+    /** Guards src/test/resources/config/application.properties: tests never touch development videos. */
+    @Test
+    void videoStorageIsAFreshTemporaryDirectoryNotTheDevelopmentOne() {
+        Path storageRoot = videoStorage.root().toAbsolutePath().normalize();
+        Path temporaryRoot = Path.of(System.getProperty("java.io.tmpdir"), "visual-memory-tests")
+                .toAbsolutePath().normalize();
 
-		assertThat(storageRoot.getParent()).isEqualTo(temporaryRoot);
-		assertThat(storageRoot.getFileName().toString()).matches("[0-9a-f-]{36}");
-	}
+        assertThat(storageRoot.getParent()).isEqualTo(temporaryRoot);
+        assertThat(storageRoot.getFileName().toString()).matches("[0-9a-f-]{36}");
+    }
 
-	/** The application's only multipart configuration is the one derived from the 1GB upload limit. */
-	@Test
-	void multipartLimitsAreDerivedFromTheUploadLimit() {
-		long oneGib = 1024L * 1024 * 1024;
+    /** The application's only multipart configuration is the one derived from the 1GB upload limit. */
+    @Test
+    void multipartLimitsAreDerivedFromTheUploadLimit() {
+        long oneGib = 1024L * 1024 * 1024;
+        long multipartOverhead = 1024 * 1024; // boundaries, part headers and the title field
 
-		assertThat(multipartConfig.getMaxFileSize()).isEqualTo(oneGib);
-		assertThat(multipartConfig.getMaxRequestSize()).isEqualTo(oneGib + 1024 * 1024);
-	}
+        assertThat(multipartConfig.getMaxFileSize()).isEqualTo(oneGib);
+        assertThat(multipartConfig.getMaxRequestSize()).isEqualTo(oneGib + multipartOverhead);
+    }
 
 }

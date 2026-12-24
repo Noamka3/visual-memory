@@ -4,28 +4,16 @@ Real HTTP to the jar and the throwaway database (see conftest.py). Run with ``uv
 after building the backend jar (see docs/TESTING.md).
 """
 
-import json
-import urllib.error
-import urllib.request
 import uuid
 
 import pytest
 
 from tests.e2e.conftest import RunningService
-from tests.e2e.test_backend_video_upload_e2e import MP4_HEADER, multipart, upload
+from tests.e2e.video_api import MP4_HEADER, get, multipart, upload
 
 pytestmark = pytest.mark.e2e
 
 TITLE = "הרצאה שנייה 🎬"
-
-
-def get(base_url: str, path: str) -> tuple[int, dict[str, str], dict[str, object]]:
-    request = urllib.request.Request(f"{base_url}{path}", method="GET")  # noqa: S310 (fixed local URL)
-    try:
-        with urllib.request.urlopen(request, timeout=30) as response:  # noqa: S310
-            return response.status, dict(response.headers), json.loads(response.read())
-    except urllib.error.HTTPError as error:
-        return error.code, dict(error.headers), json.loads(error.read())
 
 
 def test_the_location_of_an_upload_leads_to_its_details_and_the_video_is_listed(backend: RunningService) -> None:

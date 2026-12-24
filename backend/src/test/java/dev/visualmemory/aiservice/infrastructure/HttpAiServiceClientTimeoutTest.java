@@ -17,7 +17,6 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -143,7 +142,6 @@ class HttpAiServiceClientTimeoutTest {
      * deterministically in {@link AiServiceClientConfigurationTest}.
      */
     @Test
-    @Tag("network")
     @EnabledIfSystemProperty(named = "tests.network", matches = "true")
     void enforcesTheConnectTimeoutWhenTheHostDoesNotAnswer() {
         assertThat(connectAttemptsHang())
