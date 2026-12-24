@@ -77,13 +77,18 @@ def start(container: PostgresContainer) -> None:
     """Starts the container; a failure is reported in fixed words.
 
     While it waits for the database, testcontainers runs psql with the administrator password on the
-    command line, and its error for a database that did not become ready quotes that command.
+    command line, and its error for a database that did not become ready quotes that command. The
+    failure is handled after the `except` block: an exception raised inside the block, by `stop()` for
+    instance, would carry that error along as its context, and pytest prints the context too.
     """
+    failed = False
     try:
         container.start()
     except Exception:
+        failed = True
+    if failed:
         container.stop()
-        raise RuntimeError("The test database container could not be started.") from None
+        raise RuntimeError("The test database container could not be started.")
 
 
 @contextmanager

@@ -184,4 +184,6 @@ def test_a_video_four_times_the_heap_is_uploaded_and_played_back(small_heap_back
     assert status == 206
     assert headers["content-range"] == f"bytes {last - CHUNK + 1}-{last}/{LARGE_VIDEO_BYTES}"
     assert digest(body) == digest(numbered_megabyte(LARGE_VIDEO_BYTES // CHUNK - 1))
-    assert "OutOfMemoryError" not in small_heap_backend.log()
+    # Looked for on a line of its own: a failing assertion then shows True or False, not the log.
+    ran_out_of_memory = "OutOfMemoryError" in small_heap_backend.log()
+    assert not ran_out_of_memory

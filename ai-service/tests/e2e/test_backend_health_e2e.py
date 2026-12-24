@@ -34,7 +34,10 @@ def client_events(backend: RunningService, after_offset: int) -> list[LogEvent]:
 
 
 def assert_no_secrets(database: IsolatedDatabase, *services: RunningService) -> None:
-    """For services that are still running. A stopped service's log is already redacted: the harness searched it first."""
+    """For services that are still running. A stopped service's log is already redacted: the harness searched it first.
+
+    Called before the checks that read the log: those print the text they searched when they fail.
+    """
     for service in services:
         assert leaked_secrets(searchable_log(service.log()), secrets_of(database)) == [], service.log_path.name
 
@@ -77,8 +80,8 @@ def test_hanging_database_is_reported_as_not_ready_within_budget(
     assert ai_group.elapsed < budget
     assert liveness.status == 200 and liveness.elapsed < MARGIN_SECONDS
     assert clients_released
-    assert client_events(backend, log_offset) == []  # a valid "not ready" answer, not a transport failure
     assert_no_secrets(isolated_database, backend)
+    assert client_events(backend, log_offset) == []  # a valid "not ready" answer, not a transport failure
 
 
 def test_stopped_ai_service_is_down_without_affecting_backend_probes(
@@ -93,6 +96,7 @@ def test_stopped_ai_service_is_down_without_affecting_backend_probes(
     assert ai_group.status == 503
     assert liveness.status == 200
     assert readiness.status == 200
+    assert_no_secrets(isolated_database, backend)
     # One warning, logged under the identifier the server gave the request; the client's is ignored.
     [request_id] = ai_group.request_ids
     assert REQUEST_ID.fullmatch(request_id)
@@ -100,4 +104,3 @@ def test_stopped_ai_service_is_down_without_affecting_backend_probes(
     assert [(event.level, event.request_id) for event in warnings] == [("WARN", request_id)]
     assert "ConnectException" in warnings[0].message
     assert CLIENT_ID not in searchable_log(backend.log())
-    assert_no_secrets(isolated_database, backend)

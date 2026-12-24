@@ -19,7 +19,9 @@ def test_backend_prepares_and_reports_the_isolated_storage_directory(
     assert (video_storage_dir / "videos").is_dir()
     assert (video_storage_dir / ".incoming").is_dir()
     messages = [event.message for event in log_events(backend.log())]
-    assert f"Video storage directory: {video_storage_dir.resolve()}" in messages
+    # Looked for on a line of its own: a failing assertion then shows True or False, not the log.
+    reports_the_directory = f"Video storage directory: {video_storage_dir.resolve()}" in messages
+    assert reports_the_directory
 
 
 def test_a_launch_is_recognized_by_its_own_sessions_only(
