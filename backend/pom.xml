@@ -13,6 +13,8 @@
 	<version>0.0.1-SNAPSHOT</version>
 	<name>backend</name>
 	<description>Visual Memory core backend</description>
+	<!-- Empty on purpose: without these elements the project would inherit the URL, license,
+	     developers and SCM of spring-boot-starter-parent. -->
 	<url/>
 	<licenses>
 		<license/>

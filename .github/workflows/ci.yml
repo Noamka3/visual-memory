@@ -112,13 +112,13 @@ jobs:
         run: >-
           uv run --locked pytest -m "not e2e"
           -o junit_logging=no
-          --junitxml="${{ runner.temp }}/ai-service-reports/junit.xml"
+          --junitxml="${RUNNER_TEMP}/ai-service-reports/junit.xml"
 
       - name: Check test reports for credentials
         id: report-scan
         if: failure()
         working-directory: .
-        run: .github/scripts/check-no-credentials.sh "${{ runner.temp }}/ai-service-reports"
+        run: .github/scripts/check-no-credentials.sh "${RUNNER_TEMP}/ai-service-reports"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure() && steps.report-scan.outcome == 'success'

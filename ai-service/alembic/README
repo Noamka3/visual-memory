@@ -1,1 +1,1 @@
-Generic single-database configuration.
+Alembic migrations for the ai-service's retrieval schema; see ../alembic.ini and env.py.
