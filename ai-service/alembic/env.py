@@ -3,6 +3,9 @@
 The connection URL is never stored in alembic.ini. It is built from environment variables
 (app.core.config.Settings), or a connection is passed in by tests via
 config.attributes["connection"].
+
+Tests also set config.attributes["configure_logger"] to False. Otherwise fileConfig would disable
+the loggers that already exist, and later tests in the same run would capture nothing from them.
 """
 
 from logging.config import fileConfig

@@ -1,4 +1,5 @@
-# Continuous integration: backend tests + jar, ai-service tests, and end-to-end health tests.
+# Continuous integration: backend tests + jar, ai-service tests, and end-to-end tests that run
+# the backend jar, the ai-service and an isolated database together.
 # No secrets are used: every test database is a throwaway Testcontainers instance with random
 # per-run credentials. Local equivalents of every step are listed in README.md.
 name: CI

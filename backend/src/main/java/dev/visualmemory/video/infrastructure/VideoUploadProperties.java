@@ -8,7 +8,9 @@ import org.springframework.util.unit.DataSize;
  *
  * <p>{@code maxSize} is the largest accepted video file. Sizes use binary units: {@code 1GB} is
  * 1,073,741,824 bytes. The allowed range guards against typos and keeps the derived multipart
- * request limit far from overflow. Error messages never echo the configured value.
+ * request limit far from overflow. This record's own error messages never echo the configured
+ * value. A value that is not a size at all never reaches the record: Spring Boot rejects it while
+ * binding, and its message quotes the value.
  */
 @ConfigurationProperties("app.video-upload")
 public record VideoUploadProperties(DataSize maxSize) {

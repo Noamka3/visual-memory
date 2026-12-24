@@ -8,8 +8,9 @@ import org.springframework.core.io.Resource;
  * Stores and serves video files by their server-generated {@link StorageKey}.
  *
  * <p>This port lives in the application layer, not in the domain: {@link #open} returns a
- * Spring {@link Resource}, which Spring MVC can stream to a response (the content endpoint,
- * ARCHITECTURE §11.7). The domain stays free of Spring.
+ * Spring {@link Resource}, which gives the file's length and opens its stream only when asked.
+ * The content endpoint reads the requested bytes from that stream itself; it does not hand the
+ * resource to Spring MVC (ARCHITECTURE §10.2 and §11.7). The domain stays free of Spring.
  *
  * <p>Failures:
  * <ul>
@@ -17,8 +18,7 @@ import org.springframework.core.io.Resource;
  *       arguments throw {@link NullPointerException} or {@link IllegalArgumentException}.</li>
  *   <li>Exception messages name at most the storage key, but causes may contain absolute paths,
  *       and so may a returned resource's description or file. None of these is ever sent to a
- *       client: client responses are built from fixed texts and typed values, such as
- *       {@link VideoFileTooLargeException#maxBytes()}.</li>
+ *       client: the API answers storage failures with fixed texts.</li>
  * </ul>
  */
 public interface VideoFileStorage {
@@ -31,8 +31,8 @@ public interface VideoFileStorage {
      *   <li>An existing file is never overwritten: storing to a used key fails.</li>
      *   <li>At most {@code maxBytes + 1} bytes are read. More than {@code maxBytes} fails with
      *       {@link VideoFileTooLargeException}; empty content fails too.</li>
-     *   <li>A failure while reading {@code content} (for example, the client disconnected) throws
-     *       {@link VideoContentReadException}, so it can be told apart from a storage failure.</li>
+     *   <li>A failure while reading {@code content} throws {@link VideoContentReadException}, so it
+     *       can be told apart from a storage failure.</li>
      *   <li>The caller owns {@code content} and closes it.</li>
      * </ul>
      *

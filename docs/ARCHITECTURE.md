@@ -131,7 +131,7 @@ flowchart TB
 
 ### 3.2 Build tool
 
-**Maven, via the Maven Wrapper** (`./mvnw`). The wrapper script and `.mvn/wrapper/maven-wrapper.properties` are committed, so everyone builds with the same Maven version without installing it. Dependency versions are managed by the Spring Boot parent BOM; plugin versions are pinned explicitly.
+**Maven, via the Maven Wrapper** (`./mvnw`). The wrapper script and `.mvn/wrapper/maven-wrapper.properties` are committed, so everyone builds with the same Maven version without installing it. Dependency versions are managed by the Spring Boot parent BOM; plugin versions are pinned explicitly. *Status after Phase 1:* `pom.xml` declares no plugin version; the Spring Boot parent's plugin management pins them.
 
 ### 3.3 Proposed package layout
 
@@ -167,7 +167,7 @@ backend/
         ├── aiservice/          internal ai-service API: AiServiceClient (port), health DTOs,
         │   │                   AiServiceException hierarchy
         │   ├── infrastructure/ AiServiceProperties, AiServiceClientConfiguration (bounded RestClient),
-        │   │                   HttpAiServiceClient, AiServiceResponseValidator
+        │   │                   HttpAiServiceClient, BoundedJsonBodyReader, AiServiceResponseValidator
         │   └── health/         AiServiceHealthIndicator ("aiService" component)
         └── shared/
             ├── error/          GlobalExceptionHandler, domain exceptions
@@ -261,7 +261,7 @@ ai-service/
 - **Dependency injection** via FastAPI `Depends` and explicit constructor arguments — no global singletons other than the app-scoped model registry created in `lifespan`.
 - **The worker loop runs inside the ai-service process** (started in `lifespan`), executing heavy model work in a thread pool so the API stays responsive. Exactly one worker in the MVP (Section 5.5); leases allow more later (Section 5.6).
 - **Full type hints**, checked with a type checker in CI (tool TBD).
-- **Synchronous database access** (SQLAlchemy 2 + psycopg 3, connection pool with bounded connect, acquisition and statement timeouts). The work is CPU/GPU-bound, FastAPI runs `def` endpoints in a thread pool, and Alembic is synchronous; psycopg 3 leaves room for async later if a real need appears. The pooled engine is created only by code that needs it: today only Alembic. The application gets one when its first repository is added. Readiness never uses the pool (Section 11.4).
+- **Synchronous database access** (SQLAlchemy 2 + psycopg 3, connection pool with bounded connect, acquisition and statement timeouts). The work is CPU/GPU-bound, FastAPI runs `def` endpoints in a thread pool, and Alembic is synchronous; psycopg 3 leaves room for async later if a real need appears. The pooled engine is created only by code that needs it: today only Alembic. The application gets one when its first repository is added. Readiness never uses the pool (Section 11.4). *Status after Phase 1:* the only pool, Alembic's, has connect and acquisition timeouts but no statement timeout; the application's pool gets one when it is added (Section 11.4, and M4 in PROCESS.md).
 - **Schema changes only through explicit Alembic migrations**, run as a separate command — never on application startup and never via SQLAlchemy `create_all`. Migrations connect with `search_path=public` so autogenerate always sees `retrieval` by its explicit name and reflects no other schema.
 - **Run command:** `uvicorn app.main:create_app --factory` — importing the app module never reads the environment.
 - **Serving code never imports training code.** Training may import shared feature-extraction code from `app/ml`, so features at training and inference time are computed identically.
@@ -829,7 +829,7 @@ The database repeats the application's validation as a last line of defence, so 
 - Status transitions are not enforced by the database. They belong to the domain model (Phase 1 step 1.2); the database only rejects unknown values.
 - Without an `ON DELETE` action, a video with jobs cannot be deleted. Deleting videos is not part of Phase 1 and will be designed when needed.
 - `REVOKE ALL ... FROM PUBLIC` on both tables. Only the owner, `backend_app`, can access them; `ai_app` has no `USAGE` on schema `core`. `CoreSchemaMigrationTest` checks this from both roles.
-- **Adjustment to the original requirements (Phase 1):** `duration_ms` stays `NULL` in Phase 1. Reading the duration, and validating codecs, needs a media decoder (e.g. ffprobe); both are deferred to the processing phase. Phase 1 only identifies the container format from the file's header (see 10.2).
+- **Adjustment to the original requirements (Phase 1):** `duration_ms` stays `NULL` in Phase 1. Reading the duration, and validating codecs, needs a media decoder (e.g. ffprobe); both are deferred to the processing phase. Phase 1 only identifies the container format from the file's header (see 10.3).
 - **Domain rules beyond the database.** The domain model (`video.domain`, `ingestion.domain`) enforces every constraint above, plus four rules the database does not check:
   - a video's storage key is exactly `videos/<its id>.<its format's extension>`, so two videos never share a file;
   - a title needs at least one visible character (a title of only no-break or zero-width spaces is rejected);
@@ -871,9 +871,9 @@ The database repeats the application's validation as a last line of defence, so 
 4. Publishes it with a **hard link** to `videos/<key>`. Creating a link is atomic and fails if the name is taken, so a partial file is never visible under a key and an existing file is never overwritten. `ATOMIC_MOVE` is not used: on both Linux and macOS it silently replaces an existing target (verified with a probe on both systems).
 5. Removes the temporary name. On a failure it removes only the temporary file that this call created.
 
-**Startup checks (fail fast, messages never echo the configured value):** the root is created if missing and resolved with `toRealPath()` (the root itself may be a symbolic link, chosen by the operator). `videos/` and `.incoming/` must be real directories, not symbolic links, and a probe file must be linkable from `.incoming/` into `videos/`. This proves the directory is writable and supports hard links between the two directories.
+**Startup checks (fail fast; the messages never echo the configured value, but an I/O failure is attached as the cause and its text names the directory, as the startup log line of Section 14.2 does):** the root is created if missing and resolved with `toRealPath()` (the root itself may be a symbolic link, chosen by the operator). `videos/` and `.incoming/` must be real directories, not symbolic links, and a probe file must be linkable from `.incoming/` into `videos/`. This proves the directory is writable and supports hard links between the two directories.
 
-**Failures:** `VideoStorageException` (unchecked), with `VideoFileTooLargeException` (limit exceeded) and `VideoContentReadException` (the caller's stream failed, e.g. a client disconnect, so not a storage fault) as subclasses. Messages name at most the storage key. Causes, and a returned `Resource`'s description, may contain absolute paths, so client responses are built only from fixed texts and typed values.
+**Failures:** `VideoStorageException` (unchecked), with `VideoFileTooLargeException` (limit exceeded) and `VideoContentReadException` (the caller's stream failed, so not a storage fault; in the HTTP upload that stream is the container's temporary copy of the file part, and a client disconnect is a multipart failure instead, Section 11.5) as subclasses. Messages name at most the storage key. Causes, and a returned `Resource`'s description, may contain absolute paths, so client responses are built only from fixed texts and typed values.
 
 **Limits (threat model: bugs and malformed keys, not a local attacker who can write to the storage directory):**
 - **Check, then use:** `open` checks with `NOFOLLOW_LINKS` that the entry is a regular file, then returns a resource that opens it later. A process that can write to the directory could swap the file in between. Only the backend writes there.
@@ -902,7 +902,7 @@ Rejections are `VideoUploadRejectedException` with a reason: `INVALID_TITLE`, `U
 - that its codecs play in a browser;
 - that it is safe for a decoder.
 
-WebM is a subset of Matroska in the same EBML container; the DocType is the only difference visible in the header. So a Matroska file renamed to `.webm` is rejected, but a `webm` DocType says nothing about the codecs. The file stays untrusted input: real validation happens when ai-service decodes it. Playback (step 1.9) will send the stored content type with `X-Content-Type-Options: nosniff`, so a browser does not guess another type from the content.
+WebM is a subset of Matroska in the same EBML container; the DocType is the only difference visible in the header. So a Matroska file renamed to `.webm` is rejected, but a `webm` DocType says nothing about the codecs. The file stays untrusted input: real validation happens when ai-service decodes it. Playback (step 1.9, Section 11.7) sends the stored content type with `X-Content-Type-Options: nosniff`, so a browser does not guess another type from the content.
 
 **Deliberate MVP policy, which may reject valid files:**
 - The declared type must match the content. A client that sends `application/octet-stream`, for example `curl` without `;type=video/mp4`, is rejected.
@@ -1001,7 +1001,7 @@ upload(title, contentType, stream)
 - **Contracts:** OpenAPI generated by both frameworks (springdoc for Spring, built-in for FastAPI). *Status after Phase 1:* the backend has no springdoc dependency and generates no OpenAPI document; its contract is Sections 11.5 to 11.7 and the tests. The ai-service OpenAPI is the contract the backend client is written against; contract tests protect it.
 - **Versioning:** URL prefix (`/api/v1`, `/v1`). Breaking changes require a new version.
 - **Field naming:** `camelCase` in JSON on both services; times as integer milliseconds (`startMs`, `endMs`); IDs as UUID strings.
-- **Errors:** both services return **RFC 9457 Problem Details** (`application/problem+json`) with a stable `code` field.
+- **Errors:** both services return **RFC 9457 Problem Details** (`application/problem+json`) with a stable `code` field. *Status after Phase 1:* the backend does; the ai-service has only its health endpoints and no error handler yet, so its other errors, such as an unknown route, get FastAPI's default JSON body.
 - **Idempotency:** job submission uses the `jobId` in the body as the key (no separate header needed, since the ID is part of the resource).
 - **Correlation:** the backend gives every request it handles a new random UUID, returned in the `X-Request-ID` response header and attached to what the application logs while it handles the request (Section 14.2, with its limits). An `X-Request-ID` sent by a client is ignored: the design said "generated if absent", and on 2026-12-22 it was decided never to trust a client's value. *Planned, not implemented:* forwarding the identifier to the ai-service, the dispatcher using the `jobId` as correlation ID for background calls, and the ai-service logging it.
 - **HTTP client:** Spring **RestClient** (synchronous) over the JDK `HttpClient`, selected explicitly. One dedicated, pre-configured client per base URL (`AI_SERVICE_BASE_URL`, default `http://127.0.0.1:8000`); redirects are not followed. The base URL must be absolute `http(s)` with a host and without credentials, query or fragment; startup fails otherwise, without echoing the value.
@@ -1021,7 +1021,7 @@ upload(title, contentType, stream)
 |-------|---------|---------|-------------|
 | backend → ai-service | connect / whole-response read timeout | 2 s / 5 s | JDK `HttpClient` (Section 11.3) |
 | ai-service readiness | total deadline (`DB_READINESS_TIMEOUT_SECONDS`) | 3 s | measured from the start of the probe |
-| connect | `DB_CONNECT_TIMEOUT_SECONDS` (minimum 2, libpq rounds smaller values up to 2) | 2 s | libpq, **per resolved address** |
+| connect | `DB_CONNECT_TIMEOUT_SECONDS` (minimum 2; psycopg follows libpq and rounds smaller values up to 2) | 2 s | psycopg, **per resolved address** |
 | query | remaining budget after connect | ≤ 3 s − connect time | `ConnectionDeadline`: a timer that shuts down the connection's socket |
 | query (server side) | `statement_timeout` (`DB_READINESS_STATEMENT_TIMEOUT_MS`) | 1 s | PostgreSQL (only while the server is reachable) |
 | concurrency | `DB_READINESS_MAX_CONCURRENCY` | 2 | non-blocking semaphore: a third concurrent probe fails immediately (`503`) |
@@ -1305,6 +1305,7 @@ Problem responses are a few hundred bytes of JSON, never video bytes, and carry 
 - **The text of `416` describes only one of its two causes.** Its fixed `detail` says that the range starts after the end of the video. The same text is returned for a suffix of length 0 (`bytes=-0`), which selects no byte for another reason. Clients should rely on the status, the `code` and `Content-Range: bytes */<size>`; the text is kept as it is so that the response contract does not change.
 - **Playback and seeking in a browser were verified once, by an automated browser, not by a person.** In step 1.10 Chrome 159 on macOS, driven through Playwright, opened the playback URL of a VP8 WebM and of an H.264 MP4 (90 seconds, 1280x720, about 34 MB each) on an isolated backend. Each played, was moved to 80%, 10% and 50% of its duration and kept playing after every move, and the server answered the browser's `Range: bytes=N-` requests with `206` (TESTING.md, "Browser playback check"). Not covered: other browsers, mobile devices, a person using the player controls, audio, and very long or very large files. The check is not part of the automated suites.
 - The stored file is sent as it is: no transcoding, and no check that a browser can actually decode it (the upload validates the container's signature only, Section 10.3).
+- **Two last-resort error paths are weaker than the rules above; no current endpoint reaches them.** Found by reading the code on 2026-12-23, not by a test. (a) `GlobalExceptionHandler.handleUnexpected` answers an unexpected failure before the response has started without resetting the response, so headers set before the failure, such as the media headers, could stay on the problem. (b) When one of Spring MVC's own exceptions arrives after the response has started, the inherited `ResponseEntityExceptionHandler` only logs `Response already committed. Ignoring: <exception>` at `WARN`, with the exception's message, and the connection is not closed. Both need fixing before an endpoint can fail in one of these ways.
 
 ---
 
@@ -1344,6 +1345,7 @@ flowchart LR
 ### 13.1 Local development
 
 - `infra/docker-compose.yml` runs **PostgreSQL + pgvector** (and later RabbitMQ). Services can run either in Compose or directly from the IDE against the Compose database.
+- After the database container starts, `infra/scripts/db-bootstrap.sh` creates the service roles and schemas, with the passwords from `.env`. It is idempotent and can be run again at any time; `infra/postgres/bootstrap/verify-roles-and-schemas.sql` checks the result (read-only).
 - Configuration via environment variables only; `.env.example` is committed, `.env` is not.
 - Database address is configurable on both services (`DB_HOST`, `DB_PORT`). Defaults target the host-mapped Compose port (ai-service `127.0.0.1:5434`, backend `localhost:5434`). Containers must set `DB_HOST` to the database service name and `DB_PORT` to `5432`; the same applies to `AI_SERVICE_BASE_URL` for the backend.
 - Spring profiles: `dev`, `test`. Python: `pydantic-settings` with an `APP_ENV` variable. *Status after Phase 1:* the backend defines no Spring profile; it is configured by environment variables only, and its tests override properties through a test-only `config/application.properties` (TESTING.md).
@@ -1362,7 +1364,7 @@ flowchart LR
 
 | Level | backend | ai-service |
 |-------|---------|-----------|
-| Unit | JUnit 5 + Mockito; domain and application layers with fakes. `RetryPolicy` backoff and state transitions with a fixed `Clock`. | pytest; pipeline steps (incl. OCR de-duplication and segment alignment), RRF fusion, agent nodes with fake encoders/OCR/LLM |
+| Unit | JUnit 5 + Mockito (*status after Phase 1:* JUnit Jupiter 6, which the Spring Boot 4.1 parent manages); domain and application layers with fakes. `RetryPolicy` backoff and state transitions with a fixed `Clock`. | pytest; pipeline steps (incl. OCR de-duplication and segment alignment), RRF fusion, agent nodes with fake encoders/OCR/LLM |
 | Integration | Testcontainers PostgreSQL; JPA, Flyway migrations, controllers (MockMvc). **Range requests:** `206` + correct `Content-Range`, full `200`, `416`, `404`. | Testcontainers PostgreSQL + pgvector; repositories, Alembic migrations, API via FastAPI `TestClient` |
 | Reliability (MVP) | Dispatcher against a stubbed ai-service (WireMock): retry on `5xx`/timeout, no retry on `400`, `FAILED` after max attempts, resubmit on `404` during polling. **Claim persisted:** after TX1 commits, a second dispatcher cycle does not pick the claimed job; a job whose claim timed out (simulated crash during the HTTP call) becomes due again. **No open transaction during HTTP** (verified by a slow stub while another transaction updates the same row). **Idempotent outcome:** TX2 updates are no-ops when the job is no longer `PENDING`. | Intake: row committed before `202`; duplicate `jobId` returns the existing job without new work; `409` on payload mismatch. Worker: claim committed before processing; startup recovery resets orphaned `RUNNING` jobs and fails those over max attempts; **processing the same job twice yields identical segments** (no duplicates). |
 | Contract | client tests against a stubbed ai-service built from its OpenAPI | schema tests ensuring responses match the published OpenAPI |
@@ -1372,7 +1374,7 @@ flowchart LR
 
 - Test fixtures are **tiny generated videos** (a few seconds, created with ffmpeg), including one with **burned-in text** (ffmpeg `drawtext`) for OCR and one with generated speech or a tone-only track — no private data.
 - Tests never touch the dev database; each run gets a fresh Testcontainers database.
-- How to run every suite, including the backend ↔ ai-service E2E health tests (`uv run pytest -m e2e` after building the backend jar): see [TESTING.md](TESTING.md).
+- How to run every suite, including the end-to-end tests of the backend jar, the ai-service and an isolated database (`uv run pytest -m e2e` after building the backend jar): see [TESTING.md](TESTING.md).
 - Slow tests that load real models are marked and run separately from the fast suite.
 
 ---
@@ -1400,7 +1402,7 @@ flowchart LR
 **Status (note added 2026-12-22, step 1.10).** The table is the approved design and is unchanged. Of its "Phase 1" column the health endpoints exist, delivered in Phase 0; steps 1.1 to 1.9 added nothing to this table. Step 1.10 added the backend's part of the logs row, approved on 2026-12-22 as a separate change:
 
 - **JSON logs.** The backend writes every log event as one JSON object per line in the Elastic Common Schema (ECS), with Spring Boot's own structured logging (`logging.structured.format.console=ecs`); no dependency was added. The tests log the same way: a JUnit extension (`ApplicationLogging`, registered for every test class) sets logging up from `application.properties` before the first test class runs, and the tests read the log as parsed JSON (`LogEvents`, docs/TESTING.md). The ai-service's logs are unchanged.
-- **`X-Request-ID`.** `RequestIdFilter` runs at the highest filter precedence, which only Spring Boot's character-encoding filter shares (it logs nothing), for every request, the error-page dispatch included, and gives the request a new random UUID: in the `X-Request-ID` response header, and as `http.request.id` (an ECS field) in the logging context (SLF4J MDC) while the request runs; it is removed however the request ends. The error page reuses the identifier of the request it answers. A client's `X-Request-ID` is ignored: it is never answered back or logged. The one handler that resets a response that has not started (`VideoCatalogExceptionHandler`, a stored file that cannot be read) sets the header again. The other resets in Spring MVC, Spring Boot and Tomcat were inspected: the only one that can happen in this application is Tomcat's (`ErrorReportValve`), for a recorded failure that no page answered, such as an error page that fails itself; that answer has no identifier. This was established by reading the code, not by a test. Problem bodies do not contain the identifier.
+- **`X-Request-ID`.** `RequestIdFilter` runs at the highest filter precedence, which only Spring Boot's character-encoding filter shares (it logs nothing), for every request, the error-page dispatch included, and gives the request a new random UUID: in the `X-Request-ID` response header, and as `http.request.id` (an ECS field) in the logging context (SLF4J MDC) while the request runs; it is removed however the request ends. The error page reuses the identifier of the request it answers. A client's `X-Request-ID` is ignored: it is never answered back or logged. The one handler that resets a response that has not started (`VideoCatalogExceptionHandler`, for a stored file that cannot be read or a response that cannot be written) sets the header again. The other resets in Spring MVC, Spring Boot and Tomcat were inspected: the only one that can happen in this application is Tomcat's (`ErrorReportValve`), for a recorded failure that no page answered, such as an error page that fails itself; that answer has no identifier. This was established by reading the code, not by a test. Problem bodies do not contain the identifier.
 - **No completion log.** No line is logged per request. The identifier is attached to the events the backend already logs during a request (server errors, the ai-service client's warnings, upload and storage warnings); a request that logs nothing leaves no trace in the log, and its identifier is only in the response.
 - **Limits.** A request that Tomcat rejects before any filter runs (a malformed request line or URI, for example) gets no identifier, and Tomcat's own events logged outside the filter (such as its report of an exception that escaped the application) carry none. The logging context belongs to the thread: it is not carried to other threads, nor to the ai-service. Today every request is handled on one thread (no endpoint is asynchronous) and the backend runs no background work. `jobId` and `videoId` are not separate log fields; some messages name the video.
 - **The startup line with a path.** At startup the storage logs the absolute path of the video storage directory once (`Video storage directory: …`). It is kept as a local-development exception: it is the operator's own setting, logged once, and the only evidence in the log of where a relative setting resolved; the end-to-end tests rely on it. Spring Boot's own startup line already shows the jar's path, the user name and the working directory. Risk: the log reveals the machine's user name and directory layout. To be revisited before logs leave the machine. Request-time log lines never contain paths.

@@ -5,7 +5,7 @@ package dev.visualmemory.video.application;
  * regular file, cannot be read, or its size differs from the size recorded at upload.
  *
  * <p>This is a server-side inconsistency, never "not found". The message is fixed; the cause may
- * contain a path and is meant for server-side logs only.
+ * contain a path: it never reaches a client, and logs name only its class, never its message.
  */
 public class VideoContentUnavailableException extends RuntimeException {
 

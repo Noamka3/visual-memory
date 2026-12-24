@@ -50,7 +50,13 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
         return super.handleExceptionInternal(ex, problem, headers, statusCode, request);
     }
 
-    /** Size limits are {@code MaxUploadSizeExceededException}, handled above as a 413. */
+    /**
+     * Multipart failures other than size limits. A size limit is a
+     * {@code MaxUploadSizeExceededException}, which is a {@link MultipartException} too, but the
+     * inherited {@link ResponseEntityExceptionHandler} declares that exact type and Spring chooses
+     * the handler with the closest declared type: it becomes a 413 through
+     * {@link #handleExceptionInternal}, not here.
+     */
     @ExceptionHandler(MultipartException.class)
     ProblemDetail handleMultipartFailure(MultipartException ex, HttpServletRequest request) {
         if (MultipartFailures.isClientFault(ex, request)) {

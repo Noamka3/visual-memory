@@ -9,8 +9,8 @@ import org.springframework.stereotype.Component;
  * the first connection attempt fail with a misleading authentication error.
  *
  * <p>It validates the effective {@link HikariDataSource} as it is created, before Flyway or
- * Hibernate use it. Connections supplied by Testcontainers ({@code @ServiceConnection}) carry
- * their own credentials, so isolated integration tests pass without extra configuration.
+ * Hibernate use it. Integration tests supply their own {@code JdbcConnectionDetails} (a
+ * Testcontainers database with per-run credentials), so they pass without extra configuration.
  * The error message never contains credential values.
  */
 @Component

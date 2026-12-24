@@ -81,7 +81,7 @@ def test_leaves_no_thread_behind(socket_pair: tuple[socket.socket, socket.socket
 
     with ConnectionDeadline(client.fileno(), DEADLINE_SECONDS):  # expires
         client.recv(1)
-    # A fresh pair: the first one is shut down now (and writing to it fails on Linux).
+    # A fresh pair for the second guard: the first pair is shut down now.
     fresh, peer = socket.socketpair()
     with fresh, peer, ConnectionDeadline(fresh.fileno(), DEADLINE_SECONDS):  # cancelled in time
         pass

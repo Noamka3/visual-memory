@@ -8,8 +8,9 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.util.unit.DataSize;
 
 /**
- * Upload validation and the servlet multipart limits, both derived from one setting
- * ({@link VideoUploadProperties#maxSize()}).
+ * Wires the upload validator and derives the servlet multipart limits from the upload limit
+ * ({@link VideoUploadProperties#maxSize()}). The validator does not check size: these limits and
+ * the storage, which gets the same limit in {@link UploadVideoServiceConfiguration}, enforce it.
  *
  * <ul>
  *   <li>File part limit: exactly the upload limit. Tomcat enforces it while parsing, on the bytes

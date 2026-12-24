@@ -116,8 +116,8 @@ Each is deferred by decision and documented where it belongs.
 | Connect time grows per resolved address; DNS resolution is bounded only by the OS resolver | ARCHITECTURE §11.4 | Accepted. `DB_HOST` defaults to one address. |
 | Orphan PostgreSQL backends after a network partition | ARCHITECTURE §11.4 | Server keepalive / `client_connection_check_interval` settings, with approval |
 | The uv version is pinned only in the workflow (`UV_VERSION`) | README | Update it when upgrading uv locally |
-| No branch protection yet | README | Configure required status checks on GitHub (manual) |
-| Action SHAs are updated manually (no Dependabot) | README | Periodically, or by adding Dependabot with approval |
+| No branch protection yet | README (**2026-12-23, correction:** the README never mentioned it; this log is the only record) | Configure required status checks on GitHub (manual) |
+| Action SHAs are updated manually (no Dependabot) | README (**2026-12-23, correction:** the README says only that actions are pinned by SHA; the manual updates are recorded only here) | Periodically, or by adding Dependabot with approval |
 | Default database host differs: backend `localhost`, ai-service `127.0.0.1` | ARCHITECTURE §13.1 | When the backend gets the same multi-address concern, or when the services are containerized |
 | The services are not containerized yet (no Dockerfiles). In containers, `DB_HOST`, `DB_PORT` and `AI_SERVICE_BASE_URL` must be set. | ARCHITECTURE §13.1 | When the services move into Compose |
 | No linter, formatter or type checker chosen yet (Python and Java) | ARCHITECTURE §16, item 10 | Before the codebase grows; then add them to CI |

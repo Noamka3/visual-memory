@@ -1,6 +1,6 @@
 # Running the Tests
 
-All test suites are self-contained. They never use the development database or the repository's `.env`. Every run that needs PostgreSQL starts a throwaway Testcontainers database (`pgvector/pgvector:0.8.2-pg17`), initialized with the same scripts as `infra/postgres` and with random credentials that exist only for that run. No secrets have to be provided, locally or in CI.
+All test suites are self-contained. They never use the development database or the repository's `.env`. Every run that needs PostgreSQL starts a throwaway Testcontainers database (`pgvector/pgvector:0.8.2-pg17`) with random credentials that exist only for that run. Each is initialized with the role and schema bootstrap of `infra/postgres/bootstrap`. The Python suites also run `infra/postgres/init`, which enables the `vector` extension; the backend's tests do not, and no backend migration uses it. No secrets have to be provided, locally or in CI.
 
 ## Requirements
 
@@ -35,9 +35,9 @@ Run from the repository root:
 ## Video storage in tests
 
 - **Unit tests** of `LocalVideoFileStorage` use JUnit's `@TempDir`.
-- **Spring tests** get `app.video-storage.dir=${java.io.tmpdir}/visual-memory-tests/<random uuid>` from `backend/src/test/resources/config/application.properties`. That file is only on the test classpath and overrides the main configuration. `BackendApplicationTests` fails if a test context points anywhere else. Each context leaves an empty directory there; it is safe to delete.
+- **Spring tests** get `app.video-storage.dir=${java.io.tmpdir}/visual-memory-tests/<random uuid>` from `backend/src/test/resources/config/application.properties`. That file is only on the test classpath and overrides the main configuration. `BackendApplicationTests` checks this for its own context. A test class that set the property for its own context would escape that check; none does. Each context leaves an empty directory there; it is safe to delete.
 - **Permission tests** (an unwritable `.incoming/` or `videos/`) are skipped when the tests run as `root`, as in the Linux container command below, because root ignores file permissions. They run on macOS and in CI.
-- **Not covered by tests:** a `FileChannel` that writes only part of a buffer. `FileChannel` cannot be replaced in a test, so the loop in `writeFully` is checked by reading the code only. A hard-link failure across two filesystems cannot be tested either; the startup probe is there for that case. For the same reason, no test notices if the probe links inside one directory instead of from `.incoming/` into `videos/`: the deliberate-defect check confirmed this, so that detail is checked by reading the code.
+- **Not covered by tests:** a `FileChannel` that writes only part of a buffer. `FileChannel` cannot be replaced in a test, so the loop in `writeFully` is checked by reading the code only. The same holds for forcing the content to disk before it is published (`channel.force(true)`) and for creating the temporary file with `CREATE_NEW`: its name is a random UUID, so a test cannot put a file there first. A hard-link failure across two filesystems cannot be tested either; the startup probe is there for that case. For the same reason, no test notices if the probe links inside one directory instead of from `.incoming/` into `videos/`: the deliberate-defect check confirmed this, so that detail is checked by reading the code.
 - **A leftover temporary file is logged without its path:** the test makes `.incoming/` read-only at the moment the content has been read, so the file is stored and only removing its temporary file fails. The store succeeds, and the warning names the leftover file (a random name chosen by the storage) and the exception class. The test expects exactly that form and that the name of the directory appears nowhere in the output, which also rules out a stack trace, whose first line would carry the full path. Skipped as `root`, like the other permission tests. The matching warning for a start-up probe file that cannot be removed has no test, because that failure cannot be caused from outside the class.
 - **Time limit:** `LocalVideoFileStorageTest` has a class-level `@Timeout` in a separate thread. A broken size check can loop forever, and without the limit the suite would hang instead of failing (found by the deliberate-defect check).
 
@@ -57,7 +57,7 @@ Run from the repository root:
   - before a handler is chosen (Spring's own parse): a missing boundary, a body without its closing boundary and an invalid chunked encoding are `400`, while an unwritable Tomcat temporary directory (`VideoUploadHttpTest$ServerSideFailure`, permissions removed for the test and restored afterwards) is `500 UPLOAD_FAILED`, logged with class names only;
   - in the controller, after Tomcat recorded a read error: in `VideoUploadControllerTest`, `getParts()` failing with `BadRequestException` is `400 MALFORMED_MULTIPART` and not logged as a server error, with `FileNotFoundException` it is `500 UPLOAD_FAILED`; over real HTTP, a test-only filter records the error the way Tomcat does, and with the temporary directory unwritable the answer is `500` with the upload route as `instance` (the controller's mapping answered). The real client case on this path is the disconnect test.
 
-  The temporary directory tests are skipped when directory permissions are not enforced, that is when the tests run as root (as in the Ubuntu container command below). GitHub Actions runs them, because it runs as a normal user (the first run that included them skipped 1 test of 660, like macOS). To run them on Linux locally, use the container as a normal user; the Docker socket on Docker Desktop is group `root`, hence `--group-add 0`:
+  The temporary directory tests are skipped when directory permissions are not enforced, that is when the tests run as root (as in the Ubuntu container command below). GitHub Actions runs them, because it runs as a normal user: there, as on macOS, the only skipped test is the opt-in network test (see Commands). To run them on Linux locally, use the container as a normal user; the Docker socket on Docker Desktop is group `root`, hence `--group-add 0`:
 
   ```bash
   REPO="$(git rev-parse --show-toplevel)"
@@ -99,7 +99,7 @@ The two read endpoints of ARCHITECTURE 11.6.
 - **`VideoPageRequestTest`**, **`VideoCatalogParametersTest`**, **`DatabaseFailuresTest`** (plain unit tests): the paging limits and their boundaries (offset exactly 10,000 and one past it, values that would overflow an `int`), the matrix of accepted and rejected query strings and ids, and which exception chains count as "database unavailable".
 - **`VideoCatalogServiceTest`** (fakes and a recording transaction manager): the order of the calls, the transaction definition, no job lookup for a missing video, a failing rollback attached to the query's failure and not replacing it, a failing commit reported, refusal to run inside another transaction.
 - **`VideoCatalogServiceIntegrationTest`** (Testcontainers, the real repositories). What the fakes cannot show is asked of PostgreSQL itself:
-  - *Settings:* a repository wrapper runs `SHOW transaction_isolation` / `SHOW transaction_read_only` inside the service's transaction; a write there is refused with SQLSTATE `25006`.
+  - *Settings:* a repository wrapper reads `current_setting('transaction_isolation')` and `current_setting('transaction_read_only')` inside the service's transaction; a write there is refused with SQLSTATE `25006`.
   - *Snapshot:* the wrapper inserts a row through a second connection between the service's two queries. The total (or the latest job) must not include it, and the next call must.
   - *Cleanup:* the pool is reduced to one connection, so the next statement provably runs on the connection the service just used. After a success, a missing video and a failing query it must be idle, `read committed`, writable.
   - *Failures:* no free connection; the connection terminated (`pg_terminate_backend`) between the two queries; a row that breaks a domain rule. The first two must classify as unavailable and the pool must recover, the third must not.
@@ -255,12 +255,13 @@ Test passwords are random per run, so no pattern scan can recognize them. The te
 - Leak checks use `leaked_secrets(text, secrets) == []` (in `tests/conftest.py`) instead of `secret not in text`. A failing assertion then shows only positions, never the secret.
 - E2E service logs are redacted (`[REDACTED]`) when each process stops. The leak assertions run on the original log before redaction.
 - pytest JUnit reports are written with `junit_logging=no`, so captured logs are not included.
+- These checks and the redaction look for a secret's complete value. Output that held only a part of a password would pass the checks, and the redaction would leave that part in the log.
 
 In CI, `.github/scripts/check-no-credentials.sh` is the second line of defence. It scans reports and logs for structured credentials (key=value secrets, credentials in URLs, private keys, tokens) before upload. You can run it locally on any path, e.g. `.github/scripts/check-no-credentials.sh backend/target/surefire-reports`.
 
 ## Continuous integration
 
-The workflow runs exactly the commands above; see the CI section of the [README](../README.md). Verified locally:
+The workflow runs the same suites as the commands above, with these differences: the backend job runs `./mvnw verify` once (the tests and the jar in one run), the end-to-end job uses that jar instead of building its own, and the Python commands add `--locked` and the JUnit report options. See the CI section of the [README](../README.md). Verified locally:
 - the job commands were run in sequence;
 - the workflow was checked with actionlint;
 - the scan script was tested with both BSD and GNU grep.

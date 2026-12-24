@@ -8,7 +8,8 @@ import java.util.Objects;
  *
  * <p>The stored file is kept: if the rows were committed, they point to it. If they were not, the
  * file is an orphan, which is accepted (ARCHITECTURE §10.4). The message is fixed; the cause may
- * contain database details and is meant for server-side logs only.
+ * contain database details: it never reaches a client, and logs name only its class and SQLSTATE,
+ * never its message.
  */
 public class VideoUploadOutcomeUnknownException extends RuntimeException {
 

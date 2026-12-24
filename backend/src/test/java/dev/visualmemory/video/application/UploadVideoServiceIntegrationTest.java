@@ -81,7 +81,8 @@ import org.springframework.transaction.support.TransactionTemplate;
  */
 @SpringBootTest(properties = {
         "spring.datasource.hikari.pool-name=" + UploadVideoServiceIntegrationTest.POOL,
-        // A bug that leaves transactions open exhausts the pool; fail fast (milliseconds) instead of waiting 30 s per test.
+        // 2 s instead of Hikari's default of 30 s: a bug that leaves transactions open exhausts the
+        // pool, and each later test then fails after 2 s instead of waiting 30 s.
         "spring.datasource.hikari.connection-timeout=2000"})
 @Import({TestcontainersConfiguration.class, UnreachableAiServiceConfiguration.class})
 @Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
@@ -602,8 +603,9 @@ class UploadVideoServiceIntegrationTest {
     }
 
     /**
-     * What the current thread holds at one moment: an active transaction, the entity manager bound
-     * to it (if any), the number of bound transaction resources, and the pool's connections in use.
+     * What the current thread holds at one moment: whether a transaction and transaction
+     * synchronization are active, the resource JPA bound for the entity manager factory (if any),
+     * the number of bound transaction resources, and the pool's connections in use.
      */
     private record TransactionSnapshot(boolean transactionActive, boolean synchronizationActive,
             Object entityManager, int boundResources, int activeConnections) {

@@ -1,8 +1,8 @@
 package dev.visualmemory.video.application;
 
 /**
- * The content was larger than the accepted maximum; nothing was stored. A client response uses
- * {@link #maxBytes()}, not this exception's message.
+ * The content was larger than the accepted maximum; nothing was stored. The client's response is
+ * a fixed text: neither this message nor {@link #maxBytes()} is sent.
  */
 public class VideoFileTooLargeException extends VideoStorageException {
 

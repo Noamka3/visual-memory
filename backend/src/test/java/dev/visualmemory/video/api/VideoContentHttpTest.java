@@ -18,6 +18,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.RandomAccessFile;
 import java.net.Socket;
+import java.net.SocketException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -544,8 +545,11 @@ class VideoContentHttpTest {
                 assertThat(received).as("the body ended early and the connection with it").isBetween(1, 100_000);
                 assertThat(new String(rest, StandardCharsets.ISO_8859_1)).as("no second response on this connection")
                         .doesNotContain("HTTP/1.1").doesNotContain("\"items\"").doesNotContain("\"status\"");
-            } catch (java.net.SocketException reset) {
-                // The connection was reset instead of closed in order: just as clear to a client.
+            } catch (SocketException reset) {
+                // The server reset the connection instead of closing it in order, so the response
+                // ends there for the client too, and the assertions above are skipped. A connection
+                // left open, which this test exists for, still fails: the read then times out with
+                // a SocketTimeoutException, which is not a SocketException.
             }
             assertThat(LogEvents.of(output, logStart).text()).doesNotContain(MARKER).doesNotContain(storage.root().toString());
             assertThat(get(contentOf(video)).body()).as("the server serves the next connection").isEqualTo(content);

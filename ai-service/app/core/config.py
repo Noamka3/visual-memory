@@ -29,7 +29,8 @@ class Settings(BaseSettings):
     ai_db_user: str = "ai_app"
     ai_db_password: SecretStr
 
-    # Connection and pool limits (pooled engine: Alembic migrations).
+    # Connection limits. The connect timeout applies to every connection, readiness probes
+    # included; the pool settings apply only to the pooled engine (Alembic migrations).
     db_connect_timeout_seconds: int = Field(default=2, ge=MIN_CONNECT_TIMEOUT_SECONDS, le=30)
     db_pool_timeout_seconds: float = Field(default=5.0, gt=0, le=30)
     db_pool_size: int = Field(default=5, ge=1, le=50)
