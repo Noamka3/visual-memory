@@ -5,6 +5,7 @@ credentials, the backend jar and the ai-service on free ports. No development da
 no .env and no machine-specific paths. Logs go to pytest's temporary directory.
 """
 
+import hashlib
 import json
 import os
 import shutil
@@ -41,6 +42,15 @@ class RunningService:
 
     def log(self) -> str:
         return self.log_path.read_text(encoding="utf-8", errors="replace")
+
+
+def digest(content: bytes) -> tuple[int, str]:
+    """Length and SHA-256 of a content, compared instead of the bytes themselves.
+
+    On CI pytest explains a failed comparison with a full diff of both operands, which for two
+    different contents of a few hundred kilobytes takes longer than the job's time limit.
+    """
+    return len(content), hashlib.sha256(content).hexdigest()
 
 
 def secrets_of(database: IsolatedDatabase) -> tuple[str, ...]:

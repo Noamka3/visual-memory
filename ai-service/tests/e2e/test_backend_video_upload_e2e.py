@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 from sqlalchemy import create_engine, text
 
-from tests.e2e.conftest import RunningService
+from tests.e2e.conftest import RunningService, digest
 from tests.integration.conftest import IsolatedDatabase
 
 pytestmark = pytest.mark.e2e
@@ -81,7 +81,7 @@ def test_an_uploaded_video_is_stored_and_both_rows_are_created(
     assert video.title == TITLE
     assert video.content_type == "video/mp4"
     assert video.size_bytes == len(content)
-    assert (video_storage_dir / video.storage_key).read_bytes() == content
+    assert digest((video_storage_dir / video.storage_key).read_bytes()) == digest(content)
     assert job.video_id == video_id
     assert job.status == "PENDING"
     assert list((video_storage_dir / ".incoming").iterdir()) == []

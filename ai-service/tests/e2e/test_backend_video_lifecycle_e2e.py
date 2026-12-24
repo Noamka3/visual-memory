@@ -6,7 +6,6 @@ empty database itself, and the test then follows two videos of different formats
 playback. Run with ``uv run pytest -m e2e`` after building the backend jar (see docs/TESTING.md).
 """
 
-import hashlib
 import json
 import random
 import uuid
@@ -18,7 +17,7 @@ import pytest
 from sqlalchemy import Engine, create_engine, text
 
 from tests.conftest import leaked_secrets, unused_local_port
-from tests.e2e.conftest import AI_SERVICE_DIR, RunningService, backend_jar, secrets_of
+from tests.e2e.conftest import AI_SERVICE_DIR, RunningService, backend_jar, digest, secrets_of
 from tests.e2e.test_backend_video_catalog_e2e import get
 from tests.e2e.test_backend_video_content_e2e import fetch
 from tests.e2e.test_backend_video_upload_e2e import MP4_HEADER, multipart, upload
@@ -80,15 +79,6 @@ def clean_backend(
     log_path = tmp_path_factory.mktemp("e2e-lifecycle") / "backend.log"
     with backend_jar(clean_database, unused_local_port(), clean_storage_dir, log_path) as service:
         yield service
-
-
-def digest(content: bytes) -> tuple[int, str]:
-    """Length and SHA-256, compared instead of the bytes themselves.
-
-    On CI pytest explains a failed comparison with a full diff of both operands, which takes minutes
-    for two different contents of this size, longer than the job's time limit.
-    """
-    return len(content), hashlib.sha256(content).hexdigest()
 
 
 def migration_versions() -> list[str]:

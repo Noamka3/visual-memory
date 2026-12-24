@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 
 import pytest
 
-from tests.e2e.conftest import RunningService, backend_jar
+from tests.e2e.conftest import RunningService, backend_jar, digest
 from tests.e2e.test_backend_video_catalog_e2e import get
 from tests.e2e.test_backend_video_upload_e2e import BOUNDARY, MP4_HEADER, multipart, upload
 from tests.integration.conftest import IsolatedDatabase
@@ -69,15 +69,17 @@ def test_the_playback_url_returns_the_uploaded_bytes_whole_and_in_ranges(backend
     assert "content-range" not in headers
     assert body == b""
 
-    assembled = b""
+    assembled = hashlib.sha256()
+    assembled_bytes = 0
     for start in range(0, size, CHUNK):
         end = min(start + CHUNK, size) - 1
         status, headers, body = fetch(backend.base_url, playback_url, headers={"Range": f"bytes={start}-{end}"})
         assert status == 206
         assert headers["content-range"] == f"bytes {start}-{end}/{size}"
         assert headers["content-length"] == str(end - start + 1)
-        assembled += body
-    assert assembled == content
+        assembled.update(body)
+        assembled_bytes += len(body)
+    assert (assembled_bytes, assembled.hexdigest()) == digest(content)
 
     status, headers, body = fetch(backend.base_url, playback_url, headers={"Range": "bytes=-1000"})
 
@@ -110,7 +112,7 @@ def test_ranges_that_cannot_be_served_are_small_problems_or_the_whole_file(backe
 
         assert status == 200, ignored
         assert "content-range" not in headers
-        assert body == content
+        assert digest(body) == digest(content), ignored
 
 
 @pytest.fixture(scope="module")
@@ -191,5 +193,5 @@ def test_a_video_four_times_the_heap_is_uploaded_and_played_back(small_heap_back
 
     assert status == 206
     assert headers["content-range"] == f"bytes {last - CHUNK + 1}-{last}/{LARGE_VIDEO_BYTES}"
-    assert body == (LARGE_VIDEO_BYTES // CHUNK - 1).to_bytes(8, "big") * (CHUNK // 8)
+    assert digest(body) == digest((LARGE_VIDEO_BYTES // CHUNK - 1).to_bytes(8, "big") * (CHUNK // 8))
     assert "OutOfMemoryError" not in small_heap_backend.log()
