@@ -121,13 +121,14 @@ class RequestIdFilterTest {
     }
 
     @Test
-    void theIdCanBeSetAgainAfterTheResponseWasReset() throws Exception {
+    void theRequestsOwnIdIsSetAgainAfterTheResponseWasReset() throws Exception {
         filter.doFilter(request, response, (chainRequest, chainResponse) -> {
+            inChain.set(MDC.get(MDC_KEY));
             chainResponse.reset();
             RequestIdFilter.restoreHeader(request, response);
         });
 
-        assertThat(response.getHeaders(HEADER)).singleElement().asString().matches(LogEvents.REQUEST_ID);
+        assertThat(response.getHeaders(HEADER)).singleElement().asString().matches(LogEvents.REQUEST_ID).isEqualTo(inChain.get());
     }
 
     @Test
