@@ -3,6 +3,11 @@
 Everything runs locally and in isolation: a throwaway Testcontainers database with random
 credentials, the backend jar and the ai-service on free ports. No development database,
 no .env and no machine-specific paths. Logs go to pytest's temporary directory.
+
+Two safeguards do not depend on the tests that use these processes. A backend is handed to a
+test only after it was seen to use the storage directory and the database it was given
+(require_isolation). And when a process stops, its log is searched for the run's secrets as the
+process wrote it, before it is redacted (running).
 """
 
 import hashlib
@@ -15,18 +20,21 @@ import sys
 import time
 import urllib.error
 import urllib.request
+import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
+from sqlalchemy import create_engine, text
 
-from tests.conftest import unused_local_port
+from tests.conftest import leaked_secrets, unused_local_port
 from tests.integration.conftest import IsolatedDatabase, isolated_database  # noqa: F401  (shared session fixture)
 
 AI_SERVICE_DIR = Path(__file__).resolve().parents[2]
-BACKEND_TARGET_DIR = AI_SERVICE_DIR.parent / "backend" / "target"
+REPOSITORY_DIR = AI_SERVICE_DIR.parent
+BACKEND_TARGET_DIR = REPOSITORY_DIR / "backend" / "target"
 BACKEND_JAR_VARIABLE = "E2E_BACKEND_JAR"
 BACKEND_STARTUP_SECONDS = 120
 AI_SERVICE_STARTUP_SECONDS = 30
@@ -204,7 +212,12 @@ def redact(log_path: Path, secrets: tuple[str, ...]) -> None:
 def running(
     command: list[str], *, cwd: Path, env: dict[str, str], log_path: Path, secrets: tuple[str, ...]
 ) -> Iterator[subprocess.Popen]:
-    """Runs a process for the duration of the block; afterwards its log is redacted."""
+    """Runs a process for the duration of the block.
+
+    Afterwards its log is searched for the secrets as the process wrote it, and then redacted. A
+    secret in the log fails the test. The log is redacted first, so it is safe to keep either way,
+    and the failure shows no traceback: one would print this function's arguments, the secrets.
+    """
     with log_path.open("w", encoding="utf-8") as log:
         process = subprocess.Popen(command, cwd=cwd, env=env, stdout=log, stderr=subprocess.STDOUT)
         try:
@@ -216,7 +229,11 @@ def running(
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.wait()
+            written = log_path.read_text(encoding="utf-8", errors="replace")
+            leaked = leaked_secrets(searchable_log(written), secrets)
             redact(log_path, secrets)
+            if leaked:
+                pytest.fail(f"{log_path.name} held secrets of this run (positions {leaked}).", pytrace=False)
 
 
 def find_backend_jar() -> Path:
@@ -254,6 +271,48 @@ def video_storage_dir(tmp_path_factory: pytest.TempPathFactory) -> Path:
     return tmp_path_factory.mktemp("video-storage")
 
 
+def require_outside_the_repository(*directories: Path) -> None:
+    """Stops the test unless every directory is outside this checkout, which holds the development data."""
+    for directory in directories:
+        if directory.resolve().is_relative_to(REPOSITORY_DIR):
+            pytest.fail("The backend's storage and working directories must be outside the repository.", pytrace=False)
+
+
+STORAGE_REPORT = "Video storage directory: "
+
+
+def reported_storage_directories(log: str) -> list[str]:
+    """The directory named by the backend's start-up line, once for every time the line was logged."""
+    messages = [event.message for event in log_events(log)]
+    return [message.removeprefix(STORAGE_REPORT) for message in messages if message.startswith(STORAGE_REPORT)]
+
+
+def sessions_named(database: IsolatedDatabase, application_name: str) -> int:
+    """How many of the database's sessions carry this application name."""
+    engine = create_engine(database.admin_url())
+    try:
+        with engine.connect() as connection:
+            count = connection.execute(
+                text("SELECT count(*) FROM pg_stat_activity WHERE application_name = :name"),
+                {"name": application_name},
+            ).scalar_one()
+    finally:
+        engine.dispose()
+    return count
+
+
+def require_isolation(log: str, storage_dir: Path, sessions: int) -> None:
+    """Stops the test unless the backend is seen to use the storage directory and the database it was given.
+
+    log is what the backend has written so far; sessions is how many sessions of this launch the
+    isolated database holds.
+    """
+    if reported_storage_directories(log) != [str(storage_dir.resolve())]:
+        pytest.fail("The backend did not report the isolated storage directory; no test may use it.", pytrace=False)
+    if sessions == 0:
+        pytest.fail("The backend has no session in the isolated database; no test may use it.", pytrace=False)
+
+
 @contextmanager
 def backend_jar(
     database: IsolatedDatabase,
@@ -262,8 +321,15 @@ def backend_jar(
     log_path: Path,
     jvm_options: tuple[str, ...] = (),
 ) -> Iterator[RunningService]:
-    """The packaged backend jar on a free port, with the given storage directory and JVM options."""
+    """The packaged backend jar on a free port, with the given storage directory and JVM options.
+
+    It is handed over only after require_isolation has passed, so no request of a test reaches a
+    backend that writes anywhere else.
+    """
+    working_dir = log_path.parent
+    require_outside_the_repository(storage_dir, working_dir)
     port = unused_local_port()
+    session_name = f"e2e-{uuid.uuid4().hex}"
     env = base_environment() | {
         "DB_HOST": database.host,
         "DB_PORT": str(database.port),
@@ -274,11 +340,17 @@ def backend_jar(
     command = [
         find_java(), *jvm_options, "-jar", str(find_backend_jar()),
         f"--server.port={port}", "--server.address=127.0.0.1",
+        # Names this launch's database sessions, so that they can be told from those of any other jar.
+        f"--spring.datasource.hikari.data-source-properties.ApplicationName={session_name}",
     ]
-    with running(command, cwd=AI_SERVICE_DIR, env=env, log_path=log_path, secrets=secrets_of(database)) as process:
+    # Started in a temporary directory: the default storage path is relative (../data/storage), and
+    # from a folder of this checkout it is the development storage.
+    with running(command, cwd=working_dir, env=env, log_path=log_path, secrets=secrets_of(database)) as process:
         base_url = f"http://127.0.0.1:{port}"
         wait_until_up(f"{base_url}/actuator/health/liveness", BACKEND_STARTUP_SECONDS, process)
-        yield RunningService(base_url, log_path)
+        service = RunningService(base_url, log_path)
+        require_isolation(service.log(), storage_dir, sessions_named(database, session_name))
+        yield service
 
 
 @pytest.fixture(scope="module")

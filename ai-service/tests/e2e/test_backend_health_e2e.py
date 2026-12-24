@@ -34,6 +34,7 @@ def client_events(backend: RunningService, after_offset: int) -> list[LogEvent]:
 
 
 def assert_no_secrets(database: IsolatedDatabase, *services: RunningService) -> None:
+    """For services that are still running. A stopped service's log is already redacted: the harness searched it first."""
     for service in services:
         assert leaked_secrets(searchable_log(service.log()), secrets_of(database)) == [], service.log_path.name
 
@@ -43,7 +44,7 @@ def test_healthy_stack_is_up(
 ) -> None:
     with ai_service(
         ai_service_port, isolated_database.host, isolated_database.port, isolated_database, tmp_path / "ai-service.log"
-    ) as ai:
+    ):
         ai_group = http_get(f"{backend.base_url}/actuator/health/ai-service")
         readiness = http_get(f"{backend.base_url}/actuator/health/readiness")
         root = http_get(f"{backend.base_url}/actuator/health")
@@ -51,7 +52,7 @@ def test_healthy_stack_is_up(
     assert (ai_group.status, ai_group.body) == (200, {"status": "UP", "components": {"aiService": {"status": "UP"}}})
     assert readiness.status == 200
     assert root.status == 200
-    assert_no_secrets(isolated_database, backend, ai)
+    assert_no_secrets(isolated_database, backend)
 
 
 def test_hanging_database_is_reported_as_not_ready_within_budget(
@@ -77,7 +78,7 @@ def test_hanging_database_is_reported_as_not_ready_within_budget(
     assert liveness.status == 200 and liveness.elapsed < MARGIN_SECONDS
     assert clients_released
     assert client_events(backend, log_offset) == []  # a valid "not ready" answer, not a transport failure
-    assert_no_secrets(isolated_database, backend, ai)
+    assert_no_secrets(isolated_database, backend)
 
 
 def test_stopped_ai_service_is_down_without_affecting_backend_probes(

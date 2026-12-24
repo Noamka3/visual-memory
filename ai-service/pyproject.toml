@@ -28,7 +28,10 @@ package = false
 testpaths = ["tests"]
 pythonpath = ["."]
 # End-to-end tests are opt-in (they need the backend jar and Java): run them with `-m e2e`.
-addopts = "-ra --strict-markers -m 'not e2e'"
+# --tb=short: a full traceback prints the arguments of every function on the way, and for a failed
+# database connection those include the connection string with its password. A precaution only:
+# the tests keep secrets out of their own failures, and CI scans the reports before uploading them.
+addopts = "-ra --strict-markers -m 'not e2e' --tb=short"
 # Diagnostics only: if a test runs longer than this, dump every thread's stack (nothing fails).
 faulthandler_timeout = 120
 markers = [

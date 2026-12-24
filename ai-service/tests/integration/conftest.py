@@ -73,6 +73,19 @@ def run_bootstrap(container: PostgresContainer, admin_user: str) -> None:
         raise RuntimeError(f"Database bootstrap failed with exit code {result.exit_code}")
 
 
+def start(container: PostgresContainer) -> None:
+    """Starts the container; a failure is reported in fixed words.
+
+    While it waits for the database, testcontainers runs psql with the administrator password on the
+    command line, and its error for a database that did not become ready quotes that command.
+    """
+    try:
+        container.start()
+    except Exception:
+        container.stop()
+        raise RuntimeError("The test database container could not be started.") from None
+
+
 @contextmanager
 def started_database() -> Iterator[IsolatedDatabase]:
     """A new throwaway database, initialized like the development one; removed when the block ends."""
@@ -93,7 +106,8 @@ def started_database() -> Iterator[IsolatedDatabase]:
         .with_volume_mapping(str(INFRA_POSTGRES / "init"), "/docker-entrypoint-initdb.d", "ro")
         .with_volume_mapping(str(INFRA_POSTGRES / "bootstrap"), "/bootstrap", "ro")
     )
-    with container:
+    start(container)
+    try:
         run_bootstrap(container, admin_user)
         yield IsolatedDatabase(
             host=container.get_container_host_ip(),
@@ -104,6 +118,8 @@ def started_database() -> Iterator[IsolatedDatabase]:
             backend_password=backend_password,
             container=container,
         )
+    finally:
+        container.stop()
 
 
 @pytest.fixture(scope="session")

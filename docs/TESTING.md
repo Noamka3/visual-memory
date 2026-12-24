@@ -66,7 +66,7 @@ Run from the repository root:
   REPO="$(git rev-parse --show-toplevel)"
   docker run --rm -u 1000:0 --group-add 0 -e HOME=/tmp/home -v "${REPO}:/repo:ro" -v /var/run/docker.sock:/var/run/docker.sock \
     -e TESTCONTAINERS_HOST_OVERRIDE=host.docker.internal eclipse-temurin:21-jdk-noble \
-    bash -c 'mkdir -p /tmp/home /tmp/work && cd /repo && tar --exclude=./backend/target --exclude=./ai-service/.venv --exclude=./.git --exclude=./data -cf - . | tar -xf - -C /tmp/work && cd /tmp/work/backend && ./mvnw -B test -Dtest="VideoUploadHttpTest*"'
+    bash -c 'mkdir -p /tmp/home /tmp/work && cd /repo && tar --exclude=./backend/target --exclude=./ai-service/.venv --exclude=./.git --exclude=./data --exclude=./.env -cf - . | tar -xf - -C /tmp/work && cd /tmp/work/backend && ./mvnw -B test -Dtest="VideoUploadHttpTest*"'
   ```
 - **`ProblemErrorControllerTest`** gives the error page every attribute Tomcat records (status, exception, request URI, message, servlet name) plus a query string, each carrying a marker, and checks that the body has only the fixed fields and code, `instance: about:blank`, and that no marker reaches the body or the log. The test request is matched to `/error` as in a real dispatch, so `about:blank` comes from the controller itself and not from a missing route. A recorded status from 400 to 599 is kept (400, 500, 503 and 599 are tested); a direct request and a recorded 200 or 600 are answered as `404`.
 - **One limit at a time.** The class runs with a 1 MB upload limit (file ≤ 1 MiB, request ≤ 2 MiB) and `server.tomcat.max-http-form-post-size=64KB`. Each limit test is built so that only one limit can be the cause, and has a control just under it that gets past parsing. The service checks the file size too and answers with the same `413` and code; a container rejection is told apart by `instance: about:blank` (parsing failed before a route matched), the service's by the upload route:
@@ -201,12 +201,16 @@ What a run does:
    - **video upload:** `POST /api/v1/videos` stores the file and both rows; a rejected upload stores nothing;
    - **catalog and playback:** the upload's `Location` leads to its details, and its `playbackUrl` returns the same bytes, whole and in ranges; a second backend with a 96 MB heap uploads and plays back a 384 MB video (see "Content API tests");
    - **the whole life of two videos** (`test_backend_video_lifecycle_e2e.py`): one continuous scenario on a database and a storage directory of its own (see below).
-5. Scans all logs for the run's random passwords, in the text as written and in every value decoded from the backend's JSON lines.
+5. Searches every service's log for the run's random passwords when the process stops, in the text as written and in every value decoded from the backend's JSON lines, and only then redacts it.
 
 Details:
 
 - **Child process environment:** the child processes get only `PATH`, `HOME`, `JAVA_HOME`, `TMPDIR`, `LANG` and `SYSTEMROOT` from the parent environment, plus their test configuration.
-- **Video storage:** the backend gets `VIDEO_STORAGE_DIR` set to a fresh pytest temporary directory, never the development `data/storage`. Without it, the default `../data/storage` would resolve from the backend's working directory (`ai-service/`) to the development directory. `test_backend_video_storage_e2e.py` checks that the backend prepared and logged that directory.
+- **Isolation of the backend (storage and database):** the backend gets `VIDEO_STORAGE_DIR` set to a fresh pytest temporary directory, and the address and random password of the isolated database. It is started in the temporary directory of its log, because the default `../data/storage` is relative: from a folder of the checkout it would be the development storage. The harness (`backend_jar` in `tests/e2e/conftest.py`) checks this itself:
+  - before it starts anything, it refuses a storage or working directory inside the repository;
+  - after the start, it hands the backend to a test only if the backend's start-up line names exactly the given directory and the isolated database holds sessions of this launch. They are recognized by a JDBC `ApplicationName` that is unique to the launch. Otherwise the test fails before it sends a request.
+
+  What the backend writes while it starts (the migrations, the storage probe) comes before the second check. The working directory keeps that part of the storage out of the checkout, and the random password, which no other database knows, keeps the migrations in the isolated one. `test_isolation_checks.py` (unit, no Docker) shows each check failing. `test_backend_video_storage_e2e.py` checks that the backend prepared and logged the directory, and that sessions are counted by the launch's name only. That the working directory is the one passed to the check is seen by reading `backend_jar`.
 - **Logs:** written to pytest's temporary directory (`--basetemp` to choose it).
 - **Lifecycle scenario:** the other modules share one database, so none of them can rely on an empty catalog. `test_backend_video_lifecycle_e2e.py` starts a second container and its own backend. In order, it checks that:
   1. the jar itself applied every migration found in `backend/src/main/resources/db/migration` to the empty database, and the catalog is empty (a jar older than the migration files fails here);
@@ -244,13 +248,13 @@ docker run --rm -v "${REPO}:${REPO}:ro" -v /var/run/docker.sock:/var/run/docker.
 
 `TESTCONTAINERS_HOST_OVERRIDE` is needed only on Docker Desktop, where sibling containers are reached through `host.docker.internal`. Write `${REPO}` in braces: in zsh, `$REPO:ro` would be read as a `:r` modifier.
 
-The backend suite runs the same way in the official Temurin image (Ubuntu 24.04). The repository is mounted read-only and copied inside the container, so Maven's `target/` stays in the container:
+The backend suite runs the same way in the official Temurin image (Ubuntu 24.04). The repository is mounted read-only and copied inside the container without its `.env`, so Maven's `target/` stays in the container and the tests' working tree holds no development configuration:
 
 ```bash
 REPO="$(git rev-parse --show-toplevel)"
 docker run --rm -v "${REPO}:/repo:ro" -v /var/run/docker.sock:/var/run/docker.sock \
   -e TESTCONTAINERS_HOST_OVERRIDE=host.docker.internal eclipse-temurin:21-jdk-noble \
-  bash -c 'mkdir /work && cd /repo && tar --exclude=./backend/target --exclude=./ai-service/.venv --exclude=./.git --exclude=./data -cf - . | tar -xf - -C /work && cd /work/backend && ./mvnw -B verify'
+  bash -c 'mkdir /work && cd /repo && tar --exclude=./backend/target --exclude=./ai-service/.venv --exclude=./.git --exclude=./data --exclude=./.env -cf - . | tar -xf - -C /work && cd /work/backend && ./mvnw -B verify'
 ```
 
 Read the result from Maven's final `Tests run:` line. Surefire's per-class `.txt` summaries show `0` for a class whose tests are all in `@Nested` classes; the XML reports list every test case.
@@ -266,8 +270,10 @@ Writing to a socket whose peer was shut down raises `BrokenPipeError` on Linux, 
 Test passwords are random per run, so no pattern scan can recognize them. The tests keep them out of anything that is kept or uploaded:
 
 - Leak checks use `leaked_secrets(text, secrets) == []` (in `tests/conftest.py`) instead of `secret not in text`. A failing assertion then shows only positions, never the secret.
-- E2E service logs are redacted (`[REDACTED]`) when each process stops. The leak assertions run on the original log before redaction.
+- When an E2E service process stops, the harness (`running` in `tests/e2e/conftest.py`) searches its log for the run's secrets as the process wrote it, redacts it (`[REDACTED]`), and then fails the test if a secret was found. That failure is shown without a traceback, because a traceback would print the arguments of the harness function, which are the secrets. `test_log_redaction.py` shows it failing on made-up secrets. The tests' own checks read the log of a backend that is still running, so they also see it as written.
 - pytest JUnit reports are written with `junit_logging=no`, so captured logs are not included.
+- pytest runs with `--tb=short` (`pyproject.toml`). A full traceback prints the arguments of every function on the way, and for a failed database connection those include the connection string with its password. This is a precaution, not a guarantee: `--tb=long` or `--showlocals` on the command line print them again.
+- A test database container that cannot be started is reported in fixed words (`start` in `tests/integration/conftest.py`). The library's own error quotes its readiness command, which carries the container's administrator password.
 - These checks and the redaction look for a secret's complete value. Output that held only a part of a password would pass the checks, and the redaction would leave that part in the log.
 - The configuration tests are the exception. `tests/core/test_rejected_configuration.py` rejects made-up ai-service configurations, in the process and by running the two commands that build the settings (the service start and `alembic current`) as child processes whose database address is one where nothing listens. `leaked_pieces` (`tests/conftest.py`) then looks in everything they print for any four characters of a made-up secret, so a value printed only in part is found too.
 
