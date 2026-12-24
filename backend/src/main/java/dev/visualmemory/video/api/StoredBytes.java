@@ -88,14 +88,26 @@ final class StoredBytes extends FilterInputStream {
 
     @Override
     public long skip(long count) throws IOException {
-        long skipped = in.skip(Math.min(count, remaining));
+        if (count <= 0) {
+            return 0; // a file's own stream would move backwards for a negative count
+        }
+        long skipped;
+        try {
+            skipped = in.skip(Math.min(count, remaining));
+        } catch (IOException ex) {
+            throw new StoredFileReadException(ex);
+        }
         remaining -= skipped;
         return skipped;
     }
 
     @Override
     public int available() throws IOException {
-        return (int) Math.min(in.available(), remaining);
+        try {
+            return (int) Math.min(in.available(), remaining);
+        } catch (IOException ex) {
+            throw new StoredFileReadException(ex);
+        }
     }
 
     @Override

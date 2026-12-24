@@ -56,6 +56,17 @@ class StoredBytesTest {
         }
     }
 
+    /** The stream of a file on disk moves backwards for a negative count; this one skips nothing. */
+    @Test
+    void aNegativeSkipSkipsNothing(@TempDir Path directory) throws IOException {
+        Path file = Files.write(directory.resolve("video"), FILE);
+        try (InputStream bytes = StoredBytes.of(new FileSystemResource(file), 10, 5)) {
+            assertThat(bytes.read()).isEqualTo(11);
+            assertThat(bytes.skip(-3)).isZero();
+            assertThat(bytes.readAllBytes()).isEqualTo(Arrays.copyOfRange(FILE, 11, 15));
+        }
+    }
+
     @Test
     void aByteAbove127IsNotMistakenForTheEnd() throws IOException {
         try (InputStream bytes = StoredBytes.of(new ByteArrayResource(new byte[] {(byte) 0xff}), 0, 1)) {
@@ -135,6 +146,31 @@ class StoredBytesTest {
         try (InputStream bytes = StoredBytes.of(failing, 0, 10)) {
             assertThatThrownBy(bytes::read).isInstanceOf(StoredFileReadException.class)
                     .hasMessage("the stored file could not be read").hasCauseInstanceOf(IOException.class);
+        }
+    }
+
+    @Test
+    void aSkipOrAvailableErrorIsAStorageFailureToo() throws IOException {
+        Resource failing = resource(() -> new InputStream() {
+            @Override
+            public int read() throws IOException {
+                throw new IOException("disk error");
+            }
+
+            @Override
+            public long skip(long count) throws IOException {
+                throw new IOException("disk error");
+            }
+
+            @Override
+            public int available() throws IOException {
+                throw new IOException("disk error");
+            }
+        });
+
+        try (InputStream bytes = StoredBytes.of(failing, 0, 10)) {
+            assertThatThrownBy(() -> bytes.skip(1)).satisfies(StoredBytesTest::isAStorageFailure);
+            assertThatThrownBy(bytes::available).satisfies(StoredBytesTest::isAStorageFailure);
         }
     }
 
