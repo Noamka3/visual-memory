@@ -48,7 +48,8 @@ Documentation map:
 **Secrets**
 - Never hard-code, log, print or echo secret values — including in tool output during agent work. Check secrets by presence/length only.
 - Secrets live only in the git-ignored `.env`; `.env.example` holds placeholders.
-- Error and validation messages never echo configuration values or credentials.
+- Errors and logs that the project controls never expose credentials, tokens, secret configuration values or raw input that may contain a secret. A non-sensitive configuration value may appear in a diagnostic message where it helps.
+- Output of third-party frameworks and libraries is not assumed to be safe. Where it can carry a secret (start-up failures, validation errors, driver messages), check it, and say what could not be checked.
 - Test reports and logs never contain secrets. Leak assertions must not print the secret when they fail, e.g. compare a list of leaked positions instead of `secret not in text`.
 
 **Injection**
