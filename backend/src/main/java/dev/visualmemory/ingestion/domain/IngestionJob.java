@@ -78,4 +78,12 @@ public record IngestionJob(
     public static IngestionJob pendingFor(JobId id, VideoId videoId, Instant now) {
         return new IngestionJob(id, videoId, JobStatus.PENDING, 0, now, null, null, now, now);
     }
+
+    /** Leaves out {@code lastError}: it is text from another service, which may quote anything. */
+    @Override
+    public String toString() {
+        return "IngestionJob[id=" + id + ", videoId=" + videoId + ", status=" + status
+                + ", submitAttempts=" + submitAttempts + ", nextAttemptAt=" + nextAttemptAt
+                + ", submittedAt=" + submittedAt + ", createdAt=" + createdAt + ", updatedAt=" + updatedAt + "]";
+    }
 }

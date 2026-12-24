@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException
 import static org.assertj.core.api.Assertions.assertThatNullPointerException;
 
 import dev.visualmemory.video.domain.VideoId;
+import java.lang.reflect.RecordComponent;
 import java.time.Instant;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -96,6 +97,19 @@ class IngestionJobTest {
     void countsLastErrorLengthInCodePoints() {
         String error = "\uD83C\uDFAC".repeat(IngestionJob.MAX_ERROR_LENGTH);
         assertThat(job(JobStatus.FAILED, 1, null, error, NOW).lastError()).isEqualTo(error);
+    }
+
+    /** The last error is text from another service, which may quote anything. */
+    @Test
+    void toStringLeavesOutOnlyTheLastError() {
+        String text = job(JobStatus.FAILED, 1, null, "remote text that may quote a title", NOW).toString();
+
+        assertThat(text).doesNotContain("remote text").doesNotContain("lastError");
+        for (RecordComponent component : IngestionJob.class.getRecordComponents()) {
+            if (!component.getName().equals("lastError")) {
+                assertThat(text).contains(component.getName() + "=");
+            }
+        }
     }
 
     @ParameterizedTest

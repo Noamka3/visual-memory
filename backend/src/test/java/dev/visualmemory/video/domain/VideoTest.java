@@ -124,6 +124,13 @@ class VideoTest {
         assertThatNullPointerException().isThrownBy(() -> uploaded.transitionTo(null));
     }
 
+    @Test
+    void toStringNeverShowsTheTitle() {
+        Video video = Video.uploaded(VideoId.newId(), TITLE, VideoFormat.MP4, 10, NOW);
+
+        assertThat(video.toString()).doesNotContain(TITLE.value()).contains("title=VideoTitle[hidden]");
+    }
+
     private static Video videoWith(Long duration, VideoStatus status) {
         VideoId id = VideoId.newId();
         StorageKey key = StorageKey.forVideo(id, VideoFormat.MP4);

@@ -63,9 +63,10 @@ class VideoTitleTest {
                 .withMessage("title must be valid Unicode text");
     }
 
+    /** A title is user text; printing a domain object must not put it into a log line. */
     @Test
-    void printsAsItsValue() {
-        assertThat(new VideoTitle("A video")).hasToString("A video");
+    void toStringNeverShowsTheTitle() {
+        assertThat(new VideoTitle("A video")).hasToString("VideoTitle[hidden]");
     }
 
     @Test

@@ -48,9 +48,10 @@ public record VideoTitle(String value) {
         }
     }
 
+    /** Never shows the title: it is user text, and printing a domain object must not put it into a log line. */
     @Override
     public String toString() {
-        return value;
+        return "VideoTitle[hidden]";
     }
 
     /** {@link String#codePoints} yields an unpaired surrogate as a code point of its own. */
