@@ -276,11 +276,11 @@ Writing to a socket whose peer was shut down raises `BrokenPipeError` on Linux, 
 
 ## Keeping credentials out of reports and logs
 
-Test passwords are random per run, so no pattern scan can recognize them. The tests keep them out of anything that is kept or uploaded:
+Test passwords are random per run, so no pattern scan can recognize them. The tests keep them out of the reports that are kept or uploaded:
 
-- Leak checks use `leaked_secrets(text, secrets) == []` (in `tests/conftest.py`) instead of `secret not in text`. A failing assertion then shows only positions, never the secret.
+- Leak checks use `leaked_secrets(text, secrets) == []` (in `tests/conftest.py`) instead of `secret not in text`. A failing assertion then shows only positions, never the secret. Other checks of the same text come after it, because a failed check of a text prints that text.
 - When an E2E service process stops, the harness (`running` in `tests/e2e/conftest.py`) searches its log for the run's secrets as the process wrote it, redacts it (`[REDACTED]`), and then fails the test if a secret was found. That failure is shown without a traceback, because a traceback would print the arguments of the harness function, which are the secrets. `test_log_redaction.py` shows it failing on made-up secrets. The tests' own checks read the log of a backend that is still running, so they also see it as written. A check of its contents comes after the search for the run's secrets, or shows only True or False when it fails, because a failed check of a text prints the text it searched.
-- pytest JUnit reports are written with `junit_logging=no`, so captured logs are not included.
+- pytest JUnit reports are written with `junit_logging=no`, so captured logs are not included. The console still shows the captured log of a failed test, so a password that the code under test logged appears there.
 - pytest runs with `--tb=short` (`pyproject.toml`). A full traceback prints the arguments of every function on the way, and for a failed database connection those include the connection string with its password. This is a precaution, not a guarantee: `--tb=long` or `--showlocals` on the command line print them again.
 - A test database container that cannot be started is reported in fixed words (`start` in `tests/integration/conftest.py`), and an error of the clean-up that follows does not carry the library's error along. The library's own error quotes its readiness command, which carries the container's administrator password.
 - These checks and the redaction look for a secret's complete value. Output that held only a part of a password would pass the checks, and the redaction would leave that part in the log.

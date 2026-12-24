@@ -136,12 +136,13 @@ def test_authentication_failure_is_reported_without_credentials(
         response = client.get("/health/ready")
 
     assert response.status_code == 503
+    # Searched first: the checks below print the text they compare when they fail.
+    secrets = (wrong_password, isolated_database.ai_password, isolated_database.admin_password)
+    assert leaked_secrets(caplog.text, secrets) == []
+    assert leaked_secrets(response.text, secrets) == []
     assert response.json() == {"status": "DOWN", "checks": {"database": "DOWN"}}
     assert "OperationalError" in caplog.text
     # Other libraries log at DEBUG too; only the application's own warning is compared. psycopg gives
     # no SQLSTATE for a failed connection attempt, a rejected password included.
     readiness_warnings = [record.getMessage() for record in caplog.records if record.name == "app.db.health"]
     assert readiness_warnings == ["Database readiness check failed: OperationalError (sqlstate=None)"]
-    secrets = (wrong_password, isolated_database.ai_password, isolated_database.admin_password)
-    assert leaked_secrets(caplog.text, secrets) == []
-    assert leaked_secrets(response.text, secrets) == []
