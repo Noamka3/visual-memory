@@ -46,7 +46,7 @@ def run_script(tmp_path: Path, dotenv: str | None, **environment: str) -> subpro
     (tree / "infra" / "postgres" / "bootstrap" / "01-roles-and-schemas.sql").write_text(SQL)
     if dotenv is not None:
         (tree / ".env").write_bytes(dotenv.encode())
-    docker = recorded(tmp_path, "docker")
+    docker = tmp_path / "bin" / "docker"
     docker.parent.mkdir()
     docker.write_text(STAND_IN_DOCKER)
     docker.chmod(0o755)
@@ -68,9 +68,9 @@ def with_ai_password(value: str) -> str:
 def test_hands_the_names_to_psql_and_the_passwords_through_the_environment_only(tmp_path: Path) -> None:
     finished = run_script(tmp_path, PLAIN_DOTENV)
 
+    assert finished.returncode == 0
     arguments = recorded(tmp_path, "arguments").read_text().splitlines()
     shown = "\n".join([*arguments, finished.stdout, finished.stderr])
-    assert finished.returncode == 0
     assert arguments[-4:] == ["-U", "made_up_admin", "-d", "made_up_db"]
     assert recorded(tmp_path, "backend-password").read_text() == BACKEND_PASSWORD
     assert recorded(tmp_path, "ai-password").read_text() == AI_PASSWORD
