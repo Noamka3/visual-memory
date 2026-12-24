@@ -225,13 +225,15 @@ public final class LocalVideoFileStorage implements VideoFileStorage {
 
     /**
      * The file is already stored under its key, so a failure here is only logged. The leftover is a
-     * second hard link: it keeps the data on disk even after {@link #delete}.
+     * second hard link: it keeps the data on disk even after {@link #delete}. The log names the
+     * leftover file, which is a random name chosen here, and never its directory.
      */
     private static void removeTemporaryAfterPublish(Path temporary, StorageKey key) {
         try {
             Files.delete(temporary);
         } catch (IOException ex) {
-            log.warn("Stored storage key {} but could not remove its temporary file", key, ex);
+            log.warn("Stored storage key {} but could not remove its temporary file {}: {}",
+                    key, temporary.getFileName(), ex.getClass().getName());
         }
     }
 
@@ -301,7 +303,8 @@ public final class LocalVideoFileStorage implements VideoFileStorage {
         try {
             Files.delete(probe);
         } catch (IOException ex) {
-            log.warn("Could not remove a startup probe file from the video storage directory", ex);
+            log.warn("Could not remove a startup probe file from the video storage directory: {}",
+                    ex.getClass().getName());
         }
     }
 }

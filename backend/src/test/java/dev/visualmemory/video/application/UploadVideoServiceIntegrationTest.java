@@ -127,8 +127,19 @@ class UploadVideoServiceIntegrationTest {
         emptyTables();
     }
 
+    /** However an upload ended, it gave its database connection back to the pool. */
     @AfterEach
-    void emptyTables() {
+    void tearDown() throws SQLException {
+        try {
+            assertThat(dataSource.unwrap(HikariDataSource.class).getHikariPoolMXBean().getActiveConnections())
+                    .as("connections still borrowed after the test")
+                    .isZero();
+        } finally {
+            emptyTables();
+        }
+    }
+
+    private void emptyTables() {
         jdbc.update("delete from ingestion_jobs");
         jdbc.update("delete from videos");
     }

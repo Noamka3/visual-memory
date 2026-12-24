@@ -186,6 +186,35 @@ class VideoContentHttpTest {
             assertThat(response.header("Accept-Ranges")).isEqualTo("bytes");
             assertThat(response.body()).isEqualTo(content);
         }
+
+        /**
+         * The media type is the one recorded at upload and is not negotiated: a request whose
+         * {@code Accept} does not list it still gets the video, never {@code 406}. A problem stays
+         * problem JSON whatever the client accepts.
+         */
+        @ParameterizedTest
+        @ValueSource(strings = {
+                "Accept: */*", "Accept: video/mp4", "Accept: video/webm", "Accept: application/json", "Accept: text/html;q=0.9",
+                "Accept: video/webm,video/ogg,video/*;q=0.9,application/ogg;q=0.7,audio/*;q=0.6,*/*;q=0.5"})
+        void theAcceptHeaderDoesNotChangeTheResponse(String accept) throws Exception {
+            Response whole = get(contentOf(video), accept);
+            assertThat(whole.status()).as(accept).isEqualTo(200);
+            assertThat(whole.header("Content-Type")).isEqualTo("video/mp4");
+            assertThat(whole.body()).isEqualTo(content);
+
+            Response part = get(contentOf(video), accept, "Range: bytes=0-9");
+            assertThat(part.status()).as(accept).isEqualTo(206);
+            assertThat(part.header("Content-Type")).isEqualTo("video/mp4");
+            assertThat(part.body()).isEqualTo(Arrays.copyOfRange(content, 0, 10));
+
+            Response headers = head(contentOf(video), accept);
+            assertThat(headers.status()).as(accept).isEqualTo(200);
+            assertThat(headers.header("Content-Type")).isEqualTo("video/mp4");
+
+            expectProblem(get(contentOf(UUID.randomUUID()), accept), 404, "VIDEO_NOT_FOUND");
+            expectProblem(get(contentOf(video), accept, "Range: bytes=999999999-"), 416, "RANGE_NOT_SATISFIABLE");
+            expectProblem(get(contentOf(video), accept, "Range: bytes=10-5"), 400, "INVALID_RANGE");
+        }
     }
 
     @Nested

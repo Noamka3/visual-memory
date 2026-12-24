@@ -8,6 +8,7 @@ The container is initialized exactly like the development one: the init scripts
 
 import secrets
 from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -71,8 +72,9 @@ def run_bootstrap(container: PostgresContainer, admin_user: str) -> None:
         raise RuntimeError(f"Database bootstrap failed with exit code {result.exit_code}")
 
 
-@pytest.fixture(scope="session")
-def isolated_database() -> Iterator[IsolatedDatabase]:
+@contextmanager
+def started_database() -> Iterator[IsolatedDatabase]:
+    """A new throwaway database, initialized like the development one; removed when the block ends."""
     admin_user = "test_admin"
     admin_password = random_password()
     ai_password = random_password()
@@ -100,6 +102,12 @@ def isolated_database() -> Iterator[IsolatedDatabase]:
             ai_password=ai_password,
             backend_password=backend_password,
         )
+
+
+@pytest.fixture(scope="session")
+def isolated_database() -> Iterator[IsolatedDatabase]:
+    with started_database() as database:
+        yield database
 
 
 @pytest.fixture(scope="session")

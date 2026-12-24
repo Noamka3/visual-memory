@@ -7,8 +7,8 @@ import dev.visualmemory.video.domain.Video;
  * One video's details: the fields of {@link VideoSummaryResponse}, where to play it and its
  * latest ingestion job.
  *
- * @param playbackUrl relative to the backend's base URL. The content endpoint is added in step
- *                    1.9; until then this URL answers 404.
+ * @param playbackUrl relative to the backend's base URL; the address of the content endpoint
+ *                    ({@link VideoContentController})
  * @param latestJob   {@code null} if the video has no job
  */
 public record VideoDetailsResponse(

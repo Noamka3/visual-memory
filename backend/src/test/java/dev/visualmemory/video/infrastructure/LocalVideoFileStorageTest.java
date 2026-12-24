@@ -16,6 +16,7 @@ import dev.visualmemory.video.domain.StorageKey;
 import dev.visualmemory.video.domain.VideoFormat;
 import dev.visualmemory.video.domain.VideoId;
 import java.io.ByteArrayInputStream;
+import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
@@ -37,9 +38,12 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.core.io.Resource;
 
 /**
@@ -48,6 +52,7 @@ import org.springframework.core.io.Resource;
  * ignores interruption.
  */
 @Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+@ExtendWith(OutputCaptureExtension.class)
 class LocalVideoFileStorageTest {
 
     private static final long NO_LIMIT = Long.MAX_VALUE;
@@ -196,6 +201,46 @@ class LocalVideoFileStorageTest {
             }
             assertThat(pathOf(key)).doesNotExist();
             assertThat(incomingFiles()).isEmpty();
+        }
+
+        /**
+         * The directory of temporary files turns read-only once the content has been read. The
+         * temporary file exists and the link under the key still works; only removing the
+         * temporary file fails.
+         */
+        @Test
+        void aTemporaryFileThatCannotBeRemovedIsLoggedByNameWithoutItsPath(CapturedOutput output) throws IOException {
+            assumeFalse("root".equals(System.getProperty("user.name")), "root ignores file permissions");
+            Path incoming = root.resolve(INCOMING_DIRECTORY);
+            StorageKey key = newKey(VideoFormat.MP4);
+            byte[] bytes = "stored although its temporary file stays".getBytes(UTF_8);
+            InputStream content = new FilterInputStream(new ByteArrayInputStream(bytes)) {
+                @Override
+                public int read(byte[] buffer, int offset, int length) throws IOException {
+                    int read = super.read(buffer, offset, length);
+                    if (read < 0) {
+                        Files.setPosixFilePermissions(incoming, PosixFilePermissions.fromString("r-xr-xr-x"));
+                    }
+                    return read;
+                }
+            };
+
+            long stored;
+            try {
+                stored = storage.store(key, content, NO_LIMIT);
+            } finally {
+                Files.setPosixFilePermissions(incoming, PosixFilePermissions.fromString("rwxr-xr-x"));
+            }
+
+            assertThat(stored).isEqualTo(bytes.length);
+            assertThat(pathOf(key)).hasBinaryContent(bytes);
+            List<Path> leftovers = incomingFiles();
+            assertThat(leftovers).hasSize(1);
+            // An exception logged with its message, or a stack trace, would name the directory.
+            assertThat(output.getAll())
+                    .contains("could not remove its temporary file " + leftovers.getFirst().getFileName()
+                            + ": java.nio.file.AccessDeniedException")
+                    .doesNotContain(INCOMING_DIRECTORY);
         }
 
         @Test

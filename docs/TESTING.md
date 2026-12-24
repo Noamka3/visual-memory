@@ -38,12 +38,14 @@ Run from the repository root:
 - **Spring tests** get `app.video-storage.dir=${java.io.tmpdir}/visual-memory-tests/<random uuid>` from `backend/src/test/resources/config/application.properties`. That file is only on the test classpath and overrides the main configuration. `BackendApplicationTests` fails if a test context points anywhere else. Each context leaves an empty directory there; it is safe to delete.
 - **Permission tests** (an unwritable `.incoming/` or `videos/`) are skipped when the tests run as `root`, as in the Linux container command below, because root ignores file permissions. They run on macOS and in CI.
 - **Not covered by tests:** a `FileChannel` that writes only part of a buffer. `FileChannel` cannot be replaced in a test, so the loop in `writeFully` is checked by reading the code only. A hard-link failure across two filesystems cannot be tested either; the startup probe is there for that case. For the same reason, no test notices if the probe links inside one directory instead of from `.incoming/` into `videos/`: the deliberate-defect check confirmed this, so that detail is checked by reading the code.
+- **A leftover temporary file is logged without its path:** the test makes `.incoming/` read-only at the moment the content has been read, so the file is stored and only removing its temporary file fails. The store succeeds, and the warning names the leftover file (a random name chosen by the storage) and the exception class. The test expects exactly that form and that the name of the directory appears nowhere in the output, which also rules out a stack trace, whose first line would carry the full path. Skipped as `root`, like the other permission tests. The matching warning for a start-up probe file that cannot be removed has no test, because that failure cannot be caused from outside the class.
 - **Time limit:** `LocalVideoFileStorageTest` has a class-level `@Timeout` in a separate thread. A broken size check can loop forever, and without the limit the suite would hang instead of failing (found by the deliberate-defect check).
 
 ## Upload service tests
 
 - **`UploadVideoServiceIntegrationTest`** builds the service by hand from the real beans (Testcontainers database) and a `LocalVideoFileStorage` in `@TempDir`, wrapping one collaborator per test to inject a failure: a repository that throws, a storage whose delete fails, a transaction manager whose commit commits and then throws. Its `SpringBean` tests use the real wired bean.
 - **Connection measurement:** the test that proves no connection is held during the file write reads the Hikari pool's active connections. The class sets its own `spring.datasource.hikari.pool-name`, which gives it its own Spring context and pool, so no other test class uses that pool; the test asserts the pool name and checks that the count is positive during the inserts (a control that the measurement works). Keep that property unique to the class.
+- **Connections given back:** after every test of the class, whichever way the upload ended (success, a rejected file, a failed insert, a failed rollback, a failed commit), the pool must have no connection in use. A defect that skips the rollback leaves one borrowed and fails this check at once.
 - **Connection timeout:** the class also sets `spring.datasource.hikari.connection-timeout=2000`. A defect that leaves transactions open exhausts the pool; with the default 30 seconds per test the suite hangs instead of failing (found by the deliberate-defect check). Keep it.
 - **Not covered by a real database failure:** a COMMIT that fails inside PostgreSQL (for example a deferred constraint) is simulated with a wrapped transaction manager; the schema has no deferred constraints.
 
@@ -146,7 +148,17 @@ docker run --rm -v "${REPO}:${REPO}:ro" -v /var/run/docker.sock:/var/run/docker.
   The large files are **sparse** (`RandomAccessFile.setLength`): they have a length but occupy no disk space, on macOS (APFS) and on Linux alike.
 - **E2E** (`test_backend_video_content_e2e.py`, packaged jar): an upload's `playbackUrl` returns the uploaded bytes, whole (compared by SHA-256), as `HEAD`, and in consecutive ranges; `416`, `400` and the ignored ranges. **Small heap:** a second backend is started with `-Xmx96m`, a 384 MB video is uploaded in pieces and downloaded again in pieces, and the SHA-256 must match. A heap a quarter of the file's size cannot hold it, so this fails if either direction buffers the file.
 
-**Not verified: playback and seeking in a real browser.** No manual Postman or browser test was run for this step (skipped by decision on 2026-12-22). What is tested is the HTTP behaviour a browser relies on (`206`, `Content-Range`, `Accept-Ranges`, byte-exact ranges), with raw sockets, Java's and Python's HTTP clients and `curl`; that a `<video>` element actually plays and seeks through this endpoint has not been observed.
+- **`Accept` is not negotiated** (`VideoContentHttpTest`): with `Accept: application/json`, `video/webm`, `text/html`, `*/*` or a browser's media list, the whole file, a range and `HEAD` are answered as without the header, and `404` and `416` stay `application/problem+json`.
+
+### Browser playback check
+
+Playback and seeking were checked once in a real browser, by automation and not by a person (step 1.10, 2026-12-22). The check is not part of the automated suites and adds no dependency to the project; it used tools already on the developer's machine (ffmpeg to make the videos, a Playwright-driven Chrome).
+
+- **Setup:** the packaged jar on a throwaway Testcontainers database and a temporary storage directory, started with the end-to-end fixtures, with Tomcat's access log switched on by system properties for this run only. Two videos made with ffmpeg (`testsrc2`, 90 seconds, 1280x720, about 34 MB each) were uploaded through the API: a VP8 WebM, and an H.264 MP4 whose index (`moov`) is at the end of the file.
+- **In the browser** (Chrome 159 on macOS): the playback URL was opened directly, and the page's `<video>` element was driven by script. For each file it reported the duration (90 s) and the frame size, played from the start, and was moved to 80%, 10% and 50% of the duration; after every move the position was the requested one and playback went on (`currentTime` advanced by 1.5 s, not paused, `readyState` 4, no media error). A frame drawn to a canvas differed at every position, and the browser counted hundreds of decoded frames.
+- **On the wire** (the browser's own request list and the server's access log agree): an open-ended `Range: bytes=0-` answered `206` with `Content-Range: bytes 0-<last>/<size>`; a request for the end of the file, which both containers need for their index; and after each move a new `Range: bytes=N-` from the matching position, each answered `206`. The browser abandoned most of these responses part-way, as browsers do; the backend logged no warning or error for them.
+- **Not covered:** other browsers (Firefox, Safari) and mobile devices; a person using the player controls; audio; very long or very large files; a slow network.
+- The environment, the browser's files and the videos were removed afterwards. To repeat the check, start the jar the same way and open a video's `playbackUrl` in a browser.
 
 Also not tested: slow clients exhausting the request threads; a storage device that fails in the middle of a real read (simulated by the wrapper); a file replaced by another of the same size, which the server cannot detect (ARCHITECTURE 11.7).
 
@@ -164,7 +176,8 @@ What a run does:
    - **database hangs mid-query:** a TCP proxy stops forwarding after the first query. Python readiness returns `503` and the backend's `ai-service` group returns `DOWN`, both within the 3 s budget (+0.5 s margin). Backend liveness is unaffected, the stalled connections are released, and the backend logs no transport failure;
    - **ai-service stopped:** the `ai-service` group is `DOWN`, while liveness and readiness stay `UP`;
    - **video upload:** `POST /api/v1/videos` stores the file and both rows; a rejected upload stores nothing;
-   - **catalog and playback:** the upload's `Location` leads to its details, and its `playbackUrl` returns the same bytes, whole and in ranges; a second backend with a 96 MB heap uploads and plays back a 384 MB video (see "Content API tests").
+   - **catalog and playback:** the upload's `Location` leads to its details, and its `playbackUrl` returns the same bytes, whole and in ranges; a second backend with a 96 MB heap uploads and plays back a 384 MB video (see "Content API tests");
+   - **the whole life of two videos** (`test_backend_video_lifecycle_e2e.py`): one continuous scenario on a database and a storage directory of its own (see below).
 5. Scans all logs for the run's random passwords.
 
 Details:
@@ -172,6 +185,16 @@ Details:
 - **Child process environment:** the child processes get only `PATH`, `HOME`, `JAVA_HOME`, `TMPDIR`, `LANG` and `SYSTEMROOT` from the parent environment, plus their test configuration.
 - **Video storage:** the backend gets `VIDEO_STORAGE_DIR` set to a fresh pytest temporary directory, never the development `data/storage`. Without it, the default `../data/storage` would resolve from the backend's working directory (`ai-service/`) to the development directory. `test_backend_video_storage_e2e.py` checks that the backend prepared and logged that directory.
 - **Logs:** written to pytest's temporary directory (`--basetemp` to choose it).
+- **Lifecycle scenario:** the other modules share one database, so none of them can rely on an empty catalog. `test_backend_video_lifecycle_e2e.py` starts a second container and its own backend. In order, it checks that:
+  1. the jar itself applied every migration found in `backend/src/main/resources/db/migration` to the empty database, and the catalog is empty (a jar older than the migration files fails here);
+  2. an MP4 and a WebM with different contents are uploaded;
+  3. every column of both `videos` rows and of both `PENDING` jobs is as expected (no attempts, due at once, written at the same instant as the video), and the stored files hold the uploaded bytes;
+  4. the catalog lists the newer video first, and paging one item at a time gives each video its own page;
+  5. each video's details lead to a `playbackUrl` that returns that video's own bytes, whole, as `HEAD` and in ranges;
+  6. refused requests (four kinds of rejected upload, unknown and invalid ids, bad paging, an unsatisfiable and a malformed range) leave the rows, the stored files and `.incoming/` exactly as they were;
+  7. at the end the backend's database sessions exist and are all idle (its connection pool, with no transaction left open), and its log has none of the run's passwords and no `ERROR` line. The password check comes first, so a failure of the next one cannot print a password; and the test first finds an ` INFO ` line, which shows that levels are written in the form it searches for.
+
+  Contents are compared by length and SHA-256, never as raw bytes. With `CI` set, pytest explains a failed comparison with a full diff of both operands; for two different contents of this size that takes longer than the job's time limit, so a real failure would show up as a timeout without a message (measured: 13 seconds for 20 KB against 10 KB, and the time grows with the square of the size). `test_backend_video_content_e2e.py` and `test_backend_video_upload_e2e.py` still compare bytes directly in four places.
 - **Backend jar:** found as the single `backend/target/backend-*.jar`. Set `E2E_BACKEND_JAR` to use another one; a missing jar fails the run with a clear message.
 - **Ports:** only loopback ports chosen at runtime, so the run does not clash with services already running on 8080/8000.
 

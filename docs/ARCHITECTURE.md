@@ -7,8 +7,8 @@
 >
 > **Implementation status (as of 2026-12-22).** The step-by-step record is in [PROCESS.md](PROCESS.md).
 > - **Phase 0: complete**, committed and green in GitHub Actions.
-> - **Phase 1, steps 1.1 to 1.8: complete**, committed and green in GitHub Actions (latest commit `614e256`): the `core` schema migrations, the domain model, persistence, local file storage, upload validation, the upload service, the upload endpoint (Section 11.5) and the catalog endpoints `GET /api/v1/videos` and `GET /api/v1/videos/{id}` (Section 11.6).
-> - **Phase 1, step 1.9: implemented, not yet committed:** the content endpoint `GET` and `HEAD /api/v1/videos/{id}/content` with HTTP Range (Sections 8.1 and 11.7), which makes the `playbackUrl` of the details endpoint work.
+> - **Phase 1, steps 1.1 to 1.9: complete**, committed and green in GitHub Actions (latest commit `52f078e`): the `core` schema migrations, the domain model, persistence, local file storage, upload validation, the upload service, the upload endpoint (Section 11.5), the catalog endpoints `GET /api/v1/videos` and `GET /api/v1/videos/{id}` (Section 11.6) and the content endpoint `GET` and `HEAD /api/v1/videos/{id}/content` with HTTP Range (Sections 8.1 and 11.7).
+> - **Phase 1, step 1.10 (final verification): implemented, not yet committed.** Phase 1 stays in progress until this step is committed and green; what was verified and what remains open is in [PROCESS.md](PROCESS.md).
 > - **Phases 2 to 7: not started**, except the ai-service skeleton and health checks that Phase 0 delivered early. Everything else this document says about them is design.
 
 ## Table of Contents
@@ -175,6 +175,13 @@ backend/
 ```
 
 (The base package name is a placeholder — see Open Decisions.)
+
+**What Phase 1 actually built (note added 2026-12-22, step 1.10).** The layout above is the proposal and is unchanged; the code differs from it as follows:
+- The main class is `BackendApplication`.
+- `video.api` has one controller per use case (`VideoUploadController`, `VideoCatalogController`, `VideoContentController`) with their request parsing and response records, and two exception handlers. `video.application` has `VideoCatalogService` rather than a `VideoService`.
+- The shared API code is in `shared.api` (`GlobalExceptionHandler`, `ProblemErrorController`, `ApiProblem`, `ServerErrorLog`, `DatabaseFailures`, `MultipartFailures`, `AbortedResponseFilter`), not `shared.error`. There is no correlation ID filter yet (Section 14.2).
+- The repositories use JPA's `EntityManager` directly, not Spring Data repositories, and input is validated by the API's own code with fixed problem texts (Sections 11.5 to 11.7); Bean Validation is used only for configuration properties.
+- `ingestion` has only its `domain` and `infrastructure` packages; the dispatcher, the `search` package and the demo player (`resources/static`) belong to later phases.
 
 ---
 
@@ -614,7 +621,7 @@ sequenceDiagram
 `GET /api/v1/videos/{videoId}/content` streams the stored file.
 
 - **Range requests** let a browser `<video>` element seek without downloading the whole file. *How it works:* the browser sends `Range: bytes=1000000-`; the server answers `206 Partial Content` with `Content-Range: bytes 1000000-2499999/2500000` and only those bytes.
-- Responses always include `Accept-Ranges: bytes`, `Content-Type` (from the stored metadata) and `Content-Length`.
+- Successful responses (`200`, `206`) always include `Accept-Ranges: bytes`, `Content-Type` (from the stored metadata) and `Content-Length`. A problem response carries none of the media headers (Section 11.7).
 - No `Range` header → `200` with the full body. Unsatisfiable range → `416 Range Not Satisfiable` with `Content-Range: bytes */<size>`.
 - Single ranges are required; multi-range requests may be answered with the full content (allowed by HTTP).
 - Spring MVC has built-in Range handling for `Resource` responses. It was checked against the Spring version in use and found unsuitable as it is (a `416` that carries the whole file, multipart answers, no distinction between malformed and unsatisfiable). The implemented endpoint reads the `Range` header itself and lets Spring only copy the bytes; the exact rules and the reasons are in Section 11.7.
@@ -855,7 +862,7 @@ The database repeats the application's validation as a last line of defence, so 
 - Layout: `videos/<uuid>.<ext>` holds complete files only, one per storage key; `.incoming/<random uuid>.part` holds files while they are written.
 - Files are addressed by an opaque **storage key** (e.g. `videos/<uuid>.mp4`), never by user-supplied paths (prevents path traversal). The adapter also checks that the resolved path stays inside `videos/`.
 - Backend accesses storage through the `VideoFileStorage` port (`store`, `open`, `delete`), so moving to S3-compatible storage (e.g. MinIO locally) later changes only one adapter — playback would then use pre-signed URLs or keep proxying through the backend.
-- **The port is in `application`, not `domain`:** `open` returns Spring's `Resource`, so Spring MVC can serve HTTP Range requests (Section 8.1) without hand-written byte slicing. The domain stays free of Spring.
+- **The port is in `application`, not `domain`:** `open` returns Spring's `Resource`. The content endpoint does not hand that resource to Spring MVC: its own code selects the byte range and reads it from the resource (`RequestedRange`, `StoredBytes`), and Spring only copies the resulting stream, because Spring's built-in Range handling turned out to be unsuitable (Sections 8.1 and 11.7). The domain stays free of Spring.
 
 **How `LocalVideoFileStorage` stores a file:**
 1. Streams the content through a fixed 64 KiB buffer into a new temporary file in `.incoming/` (`CREATE_NEW`, which never follows a symbolic link). The whole video is never in memory.
@@ -976,6 +983,8 @@ upload(title, contentType, stream)
 | `POST` | `/api/v1/search` | Search moments (`mode`: `baseline` \| `agentic`) | `200` `{moments[], answer?}` |
 | `GET` | `/` | Static demo player | `200` |
 
+**Status (note added 2026-12-22, step 1.10):** the first four rows are implemented (Phase 1). `DELETE`, `POST /api/v1/search` and the demo player are design for later phases and do not exist.
+
 ### 11.2 Internal API (ai-service) — not exposed outside the Docker network
 
 | Method | Path | Purpose | Success |
@@ -989,7 +998,7 @@ upload(title, contentType, stream)
 
 ### 11.3 Conventions
 
-- **Contracts:** OpenAPI generated by both frameworks (springdoc for Spring, built-in for FastAPI). The ai-service OpenAPI is the contract the backend client is written against; contract tests protect it.
+- **Contracts:** OpenAPI generated by both frameworks (springdoc for Spring, built-in for FastAPI). *Status after Phase 1:* the backend has no springdoc dependency and generates no OpenAPI document; its contract is Sections 11.5 to 11.7 and the tests. The ai-service OpenAPI is the contract the backend client is written against; contract tests protect it.
 - **Versioning:** URL prefix (`/api/v1`, `/v1`). Breaking changes require a new version.
 - **Field naming:** `camelCase` in JSON on both services; times as integer milliseconds (`startMs`, `endMs`); IDs as UUID strings.
 - **Errors:** both services return **RFC 9457 Problem Details** (`application/problem+json`) with a stable `code` field.
@@ -1292,7 +1301,9 @@ Problem responses are a few hundred bytes of JSON, never video bytes, and carry 
 - **One request thread per transfer.** The copy is blocking, so a transfer occupies a Tomcat thread until it ends, and a client that reads slowly holds it for as long as it likes. Enough such clients exhaust the thread pool. No per-client limit, timeout policy or asynchronous sending was added; whether Tomcat's own write timeout ends a transfer to a client that stopped reading entirely was not measured.
 - **No authentication, authorization or rate limiting**, as for the other endpoints: anyone who can reach the API can download any video whose id they know or list (Section 17.7).
 - No `ETag`, `Last-Modified`, `Cache-Control` or `Content-Disposition`; no `multipart/byteranges`.
-- **Playback and seeking in a real browser have not been verified.** The endpoint was tested at the HTTP level only (TESTING.md, "Content API tests"); no browser was pointed at it.
+- **`Accept` is not negotiated.** The media type is the one recorded at upload: a request whose `Accept` header does not list it still gets the video (`200` or `206`), never `406`, and a problem is `application/problem+json` whatever the client accepts. This differs from the JSON endpoints, which answer `406` (Section 11.6).
+- **The text of `416` describes only one of its two causes.** Its fixed `detail` says that the range starts after the end of the video. The same text is returned for a suffix of length 0 (`bytes=-0`), which selects no byte for another reason. Clients should rely on the status, the `code` and `Content-Range: bytes */<size>`; the text is kept as it is so that the response contract does not change.
+- **Playback and seeking in a browser were verified once, by an automated browser, not by a person.** In step 1.10 Chrome 159 on macOS, driven through Playwright, opened the playback URL of a VP8 WebM and of an H.264 MP4 (90 seconds, 1280x720, about 34 MB each) on an isolated backend. Each played, was moved to 80%, 10% and 50% of its duration and kept playing after every move, and the server answered the browser's `Range: bytes=N-` requests with `206` (TESTING.md, "Browser playback check"). Not covered: other browsers, mobile devices, a person using the player controls, audio, and very long or very large files. The check is not part of the automated suites.
 - The stored file is sent as it is: no transcoding, and no check that a browser can actually decode it (the upload validates the container's signature only, Section 10.3).
 
 ---
@@ -1335,7 +1346,7 @@ flowchart LR
 - `infra/docker-compose.yml` runs **PostgreSQL + pgvector** (and later RabbitMQ). Services can run either in Compose or directly from the IDE against the Compose database.
 - Configuration via environment variables only; `.env.example` is committed, `.env` is not.
 - Database address is configurable on both services (`DB_HOST`, `DB_PORT`). Defaults target the host-mapped Compose port (ai-service `127.0.0.1:5434`, backend `localhost:5434`). Containers must set `DB_HOST` to the database service name and `DB_PORT` to `5432`; the same applies to `AI_SERVICE_BASE_URL` for the backend.
-- Spring profiles: `dev`, `test`. Python: `pydantic-settings` with an `APP_ENV` variable.
+- Spring profiles: `dev`, `test`. Python: `pydantic-settings` with an `APP_ENV` variable. *Status after Phase 1:* the backend defines no Spring profile; it is configured by environment variables only, and its tests override properties through a test-only `config/application.properties` (TESTING.md).
 - Job timing (dispatch interval, claim timeout, backoff, max attempts) is configurable, with short values in tests.
 - Model files and datasets are downloaded by explicit scripts into git-ignored folders; nothing large is committed.
 
@@ -1343,7 +1354,7 @@ flowchart LR
 
 | Service | Decision / proposal |
 |---------|---------------------|
-| backend | **Maven Wrapper** (`./mvnw`) committed; Java 21 enforced (e.g. Maven Enforcer); dependency versions from the Spring Boot parent BOM; plugin versions pinned |
+| backend | **Maven Wrapper** (`./mvnw`) committed; Java 21 enforced (e.g. Maven Enforcer); dependency versions from the Spring Boot parent BOM; plugin versions pinned. *Status after Phase 1:* there is no Maven Enforcer rule; Java 21 is set through the `java.version` property of the Spring Boot parent and is the JDK that CI installs |
 | ai-service | **uv**: Python 3.11 (`requires-python = ">=3.11,<3.12"`, `.python-version`) in the project-local `.venv`; dependencies declared in `pyproject.toml` (runtime + `dev` dependency group), exact versions and hashes locked in the committed **`uv.lock`**; install with `uv sync`, run with `uv run` |
 | containers | Base images pinned to explicit version tags |
 
@@ -1370,7 +1381,7 @@ flowchart LR
 
 ### 14.1 Error handling
 
-- **Validation errors** → `400` Problem Details with field details. **Not found** → `404`. **Conflicts** (e.g. deleting a video mid-indexing, `jobId` reused with a different payload) → `409`. **Unsatisfiable range** → `416`. **AI service unavailable** during search → backend returns `503` with a clear message; it never leaks stack traces.
+- **Validation errors** → `400` Problem Details with field details. *Status after Phase 1:* the implemented endpoints answer with a stable `code` and a fixed `detail` text and no per-field list, so that nothing a client sent is echoed (Section 11.5). **Not found** → `404`. **Conflicts** (e.g. deleting a video mid-indexing, `jobId` reused with a different payload) → `409`. **Unsatisfiable range** → `416`. **AI service unavailable** during search → backend returns `503` with a clear message; it never leaks stack traces.
 - **Domain exceptions** are typed (`VideoNotFoundException`, `IndexingFailedError`, …) and mapped to HTTP in one place per service. The backend's upload mapping, the shared problem format and the errors Spring MVC does not handle are described in Section 11.5; the catalog endpoints' mapping is in Section 11.6.
 - **Background failures are recorded, never swallowed:** submission errors in `ingestion_jobs.last_error` with the attempt count; pipeline failures in `index_jobs` with `current_step` and a sanitized `error_message`.
 - **External calls** (ai-service from backend, LLM from ai-service) have timeouts; the agent degrades to baseline results if the LLM fails, and says so in the response.
@@ -1385,6 +1396,8 @@ flowchart LR
 | Metrics | Request latency; search latency; **job metrics**: pending job count and age of oldest `PENDING`, submission attempts/failures, jobs recovered at startup, duration per pipeline step (incl. OCR) | Prometheus + Grafana dashboards |
 | Tracing | Correlation ID propagation | OpenTelemetry distributed tracing |
 | Agent | Log each LangGraph node, tool call, attempt count and token usage | LLM tracing tool if needed |
+
+**Status (note added 2026-12-22, step 1.10).** The table is the approved design and is unchanged. Of its "Phase 1" column only the health endpoints exist, and Phase 0 had already delivered them; steps 1.1 to 1.9 added nothing to this table. Structured JSON logs and `X-Request-ID` were not built; adding exactly these two was approved on 2026-12-22 as a separate change to be made before Phase 2, and it is not implemented yet. Metrics, tracing, external monitoring and correlation across the two services are deferred and will be decided when Phase 2 is planned. Until then the log lines of the API carry the error `code`, the route template and exception class names (Sections 11.5 to 11.7).
 
 ---
 
@@ -1405,6 +1418,8 @@ Each phase is a set of small steps, each approved before implementation.
 | As needed | Reliability increments from Section 5.6 (leases, heartbeat, fencing) — only when moving beyond a single worker | Concurrency tests: two workers never process the same job; stale worker's writes rejected |
 
 **Status of Phase 0 (note added 2026-12-22):** complete. The row above is the approved scope and is unchanged. In practice the phase also delivered runnable skeletons of both services with their own database access, health communication between them, and the CI pipeline; the record is in [PROCESS.md](PROCESS.md), Phase 0. Phase 1 is in progress; see the status block at the top of this document.
+
+**Status of Phase 1 (note added 2026-12-22, step 1.10):** steps 1.1 to 1.9 are complete and step 1.10, the final verification, is being closed. The row above is the approved scope and exit criterion and is unchanged. Against that criterion: upload and listing are covered by the automated suites, and "seek-play a video in a browser" was verified once by an automated browser (Section 11.7), not by a person, because Phase 1 has no user interface; the minimal demo player belongs to Phase 3. Three things the design placed in Phase 1 were not built in it: structured JSON logs with `X-Request-ID` (approved as a separate change before Phase 2, Section 14.2), and metrics and correlation ID propagation between the services (both deferred). The system has no authentication, authorization or rate limiting and must stay in a trusted local environment until those protections exist (Section 17.7).
 
 ---
 

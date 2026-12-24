@@ -65,7 +65,8 @@ class JpaVideoRepository implements VideoRepository {
     public Optional<Video> findById(VideoId id) {
         return entityManager.createQuery(BY_ID, VideoJpaEntity.class)
                 .setParameter("id", id.value())
-                .getResultStream()
+                .getResultList()
+                .stream()
                 .findFirst()
                 .map(VideoMapper::toDomain);
     }
