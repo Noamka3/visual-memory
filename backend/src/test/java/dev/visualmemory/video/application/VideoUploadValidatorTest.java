@@ -3,9 +3,13 @@ package dev.visualmemory.video.application;
 import static dev.visualmemory.video.application.TestVideoContent.mp4;
 import static dev.visualmemory.video.application.TestVideoContent.stream;
 import static dev.visualmemory.video.application.TestVideoContent.webm;
+import static dev.visualmemory.video.application.VideoHeaders.EBML_HEADER_ID;
 import static dev.visualmemory.video.application.VideoHeaders.REAL_MKV;
 import static dev.visualmemory.video.application.VideoHeaders.REAL_WEBM;
+import static dev.visualmemory.video.application.VideoHeaders.VOID_ID;
 import static dev.visualmemory.video.application.VideoHeaders.concat;
+import static dev.visualmemory.video.application.VideoHeaders.docType;
+import static dev.visualmemory.video.application.VideoHeaders.elementWithSize;
 import static dev.visualmemory.video.application.VideoHeaders.hex;
 import static dev.visualmemory.video.application.VideoUploadValidator.PREFIX_BYTES;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -213,6 +217,22 @@ class VideoUploadValidatorTest {
         @Test
         void matroskaDeclaredAsWebmIsRejected() {
             assertRejected(() -> validator.validate(TITLE, "video/webm", stream(concat(REAL_MKV, new byte[64]))),
+                    Reason.UNRECOGNIZED_CONTENT, "content is not a recognized MP4 or WebM video");
+        }
+
+        /** The documented prefix is 4 KiB: a header must lie inside the first 4096 bytes. */
+        @Test
+        void recognizesAHeaderEndingAtByte4096ButNotOneEndingAtByte4097() {
+            byte[] endsAt4096 = elementWithSize(EBML_HEADER_ID, hex("4ffa"), // 2-byte size: 4090
+                    concat(elementWithSize(VOID_ID, hex("4ff0"), new byte[4080]), docType("webm")));
+            byte[] endsAt4097 = elementWithSize(EBML_HEADER_ID, hex("4ffb"), // 2-byte size: 4091
+                    concat(elementWithSize(VOID_ID, hex("4ff1"), new byte[4081]), docType("webm")));
+
+            assertThat(endsAt4096).hasSize(4096);
+            assertThat(endsAt4097).hasSize(4097);
+            assertThat(validator.validate(TITLE, "video/webm", stream(concat(endsAt4096, new byte[100]))).format())
+                    .isEqualTo(VideoFormat.WEBM);
+            assertRejected(() -> validator.validate(TITLE, "video/webm", stream(concat(endsAt4097, new byte[100]))),
                     Reason.UNRECOGNIZED_CONTENT, "content is not a recognized MP4 or WebM video");
         }
 

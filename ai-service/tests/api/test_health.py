@@ -32,6 +32,19 @@ def test_health_endpoints_are_documented_in_openapi(client: TestClient) -> None:
     assert "get" in paths["/health/ready"]
 
 
+def test_readiness_documents_up_and_down_answers_with_its_schema(client: TestClient) -> None:
+    document = client.get("/openapi.json").json()
+    responses = document["paths"]["/health/ready"]["get"]["responses"]
+    readiness_schema = document["components"]["schemas"]["ReadinessResponse"]
+
+    assert {"200", "503"} <= responses.keys()
+    for status_code in ("200", "503"):
+        schema = responses[status_code]["content"]["application/json"]["schema"]
+        assert schema == {"$ref": "#/components/schemas/ReadinessResponse"}
+    assert readiness_schema["properties"]["status"]["enum"] == ["UP", "DOWN"]
+    assert readiness_schema["properties"]["checks"]["additionalProperties"]["enum"] == ["UP", "DOWN"]
+
+
 def test_unknown_route_returns_404(client: TestClient) -> None:
     response = client.get("/does-not-exist")
 

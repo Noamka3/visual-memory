@@ -1,6 +1,7 @@
 package dev.visualmemory.video.api;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.oneOf;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -334,11 +335,17 @@ class VideoCatalogControllerTest {
         verifyNoInteractions(catalog);
     }
 
+    /**
+     * Status, problem content type, stable code, the code's fixed text, an instance that is the
+     * list route or {@code about:blank}, and nothing internal in the body.
+     */
     private static ResultActions expectProblem(ResultActions result, int status, String code) throws Exception {
         result.andExpect(status().is(status))
                 .andExpect(header().string("Content-Type", MediaType.APPLICATION_PROBLEM_JSON_VALUE))
                 .andExpect(jsonPath("$.status").value(status))
-                .andExpect(jsonPath("$.code").value(code));
+                .andExpect(jsonPath("$.code").value(code))
+                .andExpect(jsonPath("$.detail").value(ProblemTexts.ofCatalogAndContent(code)))
+                .andExpect(jsonPath("$.instance").value(oneOf("about:blank", LIST)));
         String body = result.andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);
         assertThat(body).doesNotContain("MARKER-3c9e").doesNotContain("Exception").doesNotContain("/srv/")
                 .doesNotContain("select").doesNotContain("hunter2").doesNotContain(VIDEO.id().value().toString());

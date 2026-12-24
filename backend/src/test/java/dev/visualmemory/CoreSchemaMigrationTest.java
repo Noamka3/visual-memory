@@ -73,10 +73,13 @@ class CoreSchemaMigrationTest {
     @Test
     void acceptsAValidVideoWithAPendingJob() {
         UUID videoId = insertVideo(Map.of());
-        UUID jobId = insertJob(videoId, Map.of());
+        // Without submit_attempts, so that the value read back is the column default.
+        Map<String, Object> jobRow = new LinkedHashMap<>(jobDefaults(videoId));
+        jobRow.remove("submit_attempts");
+        insert("ingestion_jobs", jobRow);
 
         Map<String, Object> job = jdbc.queryForMap(
-                "select submit_attempts, last_error, submitted_at from ingestion_jobs where id = ?", jobId);
+                "select submit_attempts, last_error, submitted_at from ingestion_jobs where id = ?", jobRow.get("id"));
         assertThat(job.get("submit_attempts")).isEqualTo(0);
         assertThat(job.get("last_error")).isNull();
         assertThat(job.get("submitted_at")).isNull();
@@ -284,6 +287,9 @@ class CoreSchemaMigrationTest {
                 Arguments.of("storage_key", "videos/" + UUID.randomUUID().toString().toUpperCase() + ".mp4",
                         "videos_storage_key_check"),
                 Arguments.of("storage_key", "other/" + UUID.randomUUID() + ".mp4", "videos_storage_key_check"),
+                // A valid key with something before or after it: the whole value must be the key.
+                Arguments.of("storage_key", "x/videos/" + UUID.randomUUID() + ".mp4", "videos_storage_key_check"),
+                Arguments.of("storage_key", "videos/" + UUID.randomUUID() + ".mp4/x", "videos_storage_key_check"),
                 Arguments.of("content_type", "video/quicktime", "videos_content_type_check"),
                 Arguments.of("content_type", "VIDEO/MP4", "videos_content_type_check"),
                 Arguments.of("size_bytes", 0L, "videos_size_bytes_check"),

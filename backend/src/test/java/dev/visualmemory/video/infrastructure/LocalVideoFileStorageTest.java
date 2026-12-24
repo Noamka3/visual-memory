@@ -245,6 +245,33 @@ class LocalVideoFileStorageTest {
             assertThat(logs.text()).doesNotContain(INCOMING_DIRECTORY);
         }
 
+        /** The directory of temporary files turns read-only just before reading the content fails. */
+        @Test
+        void aTemporaryFileThatCannotBeDiscardedIsKeptAsASuppressedFailure() throws IOException {
+            assumeFalse("root".equals(System.getProperty("user.name")), "root ignores file permissions");
+            Path incoming = root.resolve(INCOMING_DIRECTORY);
+            StorageKey key = newKey(VideoFormat.MP4);
+            IOException broken = new IOException("connection reset");
+            InputStream content = new InputStream() {
+                @Override
+                public int read() throws IOException {
+                    Files.setPosixFilePermissions(incoming, PosixFilePermissions.fromString("r-xr-xr-x"));
+                    throw broken;
+                }
+            };
+
+            Throwable failure;
+            try {
+                failure = catchThrowable(() -> storage.store(key, content, NO_LIMIT));
+            } finally {
+                Files.setPosixFilePermissions(incoming, PosixFilePermissions.fromString("rwxr-xr-x"));
+            }
+
+            assertThat(failure).isExactlyInstanceOf(VideoContentReadException.class).hasCause(broken);
+            assertThat(failure.getSuppressed()).singleElement().isInstanceOf(IOException.class);
+            assertThat(incomingFiles()).hasSize(1);
+        }
+
         @Test
         void doesNotCloseTheCallersStream() throws IOException {
             CloseTrackingStream content = new CloseTrackingStream("abc".getBytes(UTF_8));
@@ -431,6 +458,24 @@ class LocalVideoFileStorageTest {
         }
 
         @Test
+        void deleteReportsAFileThatCannotBeDeleted() throws IOException {
+            assumeFalse("root".equals(System.getProperty("user.name")), "root ignores file permissions");
+            Path videos = root.resolve(VIDEOS_DIRECTORY);
+            StorageKey key = newKey(VideoFormat.MP4);
+            storage.store(key, new PatternStream(3), NO_LIMIT);
+            Files.setPosixFilePermissions(videos, PosixFilePermissions.fromString("r-xr-xr-x"));
+            try {
+                assertThatThrownBy(() -> storage.delete(key))
+                        .isExactlyInstanceOf(VideoStorageException.class)
+                        .hasMessage("could not delete the stored file for storage key " + key)
+                        .hasCauseInstanceOf(IOException.class);
+            } finally {
+                Files.setPosixFilePermissions(videos, PosixFilePermissions.fromString("rwxr-xr-x"));
+            }
+            assertThat(pathOf(key)).exists();
+        }
+
+        @Test
         void deleteLeavesOtherFilesAlone() throws IOException {
             StorageKey kept = newKey(VideoFormat.MP4);
             StorageKey removed = newKey(VideoFormat.MP4);
@@ -525,6 +570,20 @@ class LocalVideoFileStorageTest {
         void rejectsARootWithoutWritePermission() throws IOException {
             assumeFalse("root".equals(System.getProperty("user.name")), "root ignores file permissions");
             Path readOnly = Files.createDirectory(root.resolve("read-only"));
+            Files.setPosixFilePermissions(readOnly, PosixFilePermissions.fromString("r-xr-xr-x"));
+            try {
+                assertThatThrownBy(() -> new LocalVideoFileStorage(readOnly))
+                        .isInstanceOf(IllegalStateException.class)
+                        .hasMessage("VIDEO_STORAGE_DIR (app.video-storage.dir) must be a writable directory.");
+            } finally {
+                Files.setPosixFilePermissions(readOnly, PosixFilePermissions.fromString("rwxr-xr-x"));
+            }
+        }
+
+        @Test
+        void rejectsAnIncomingDirectoryWithoutWritePermission() throws IOException {
+            assumeFalse("root".equals(System.getProperty("user.name")), "root ignores file permissions");
+            Path readOnly = Files.createDirectory(root.resolve("read-only"));
             Files.createDirectory(readOnly.resolve(VIDEOS_DIRECTORY));
             Files.createDirectory(readOnly.resolve(INCOMING_DIRECTORY));
             Files.setPosixFilePermissions(readOnly.resolve(INCOMING_DIRECTORY), PosixFilePermissions.fromString("r-xr-xr-x"));
@@ -536,6 +595,25 @@ class LocalVideoFileStorageTest {
             } finally {
                 Files.setPosixFilePermissions(readOnly.resolve(INCOMING_DIRECTORY), PosixFilePermissions.fromString("rwxr-xr-x"));
             }
+        }
+
+        /** The probe file can be created in .incoming/ but not linked into videos/. */
+        @Test
+        void rejectsAVideosDirectoryWithoutWritePermissionAndLeavesNoProbeFile() throws IOException {
+            assumeFalse("root".equals(System.getProperty("user.name")), "root ignores file permissions");
+            Path newRoot = Files.createDirectory(root.resolve("read-only-videos"));
+            Path videos = Files.createDirectory(newRoot.resolve(VIDEOS_DIRECTORY));
+            Path incoming = Files.createDirectory(newRoot.resolve(INCOMING_DIRECTORY));
+            Files.setPosixFilePermissions(videos, PosixFilePermissions.fromString("r-xr-xr-x"));
+            try {
+                assertThatThrownBy(() -> new LocalVideoFileStorage(newRoot))
+                        .isInstanceOf(IllegalStateException.class)
+                        .hasMessage("VIDEO_STORAGE_DIR (app.video-storage.dir) must be writable and support hard"
+                                + " links between its subdirectories.");
+            } finally {
+                Files.setPosixFilePermissions(videos, PosixFilePermissions.fromString("rwxr-xr-x"));
+            }
+            assertThat(incoming).isEmptyDirectory();
         }
 
         @Test

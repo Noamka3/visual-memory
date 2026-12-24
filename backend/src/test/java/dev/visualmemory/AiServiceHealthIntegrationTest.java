@@ -60,7 +60,8 @@ class AiServiceHealthIntegrationTest {
 
     @Test
     void isDownWhenTheAiServiceAnswersInconsistently() throws Exception {
-        READINESS.set(AiServiceStub.json(200, "{\"status\":\"DOWN\",\"checks\":{\"database\":\"UP\"}}"));
+        // Read at face value this answer is ready: only the consistency check makes it DOWN.
+        READINESS.set(AiServiceStub.json(200, "{\"status\":\"UP\",\"checks\":{\"database\":\"DOWN\"}}"));
 
         assertAiServiceDownWhileBackendIsLive();
     }

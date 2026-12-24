@@ -277,6 +277,8 @@ class VideoContentHttpTest {
 
             expectProblem(response, 416, "RANGE_NOT_SATISFIABLE");
             assertThat(response.header("Content-Range")).isEqualTo("bytes */" + SIZE);
+            assertThat(response.header("Accept-Ranges")).isNull();
+            assertThat(response.header("X-Content-Type-Options")).isNull();
         }
 
         @ParameterizedTest
@@ -294,6 +296,8 @@ class VideoContentHttpTest {
 
             expectProblem(response, 400, "INVALID_RANGE");
             assertThat(response.header("Content-Range")).isNull();
+            assertThat(response.header("Accept-Ranges")).isNull();
+            assertThat(response.header("X-Content-Type-Options")).isNull();
             assertThat(LogEvents.of(output, logStart).text()).doesNotContain(MARKER).doesNotContain("API request failed");
         }
 
@@ -584,6 +588,40 @@ class VideoContentHttpTest {
             assertThat(get(contentOf(video)).body()).isEqualTo(content);
         }
 
+        /**
+         * Spring's {@code DisconnectedClientHelper} takes a failure whose message says "Broken pipe"
+         * for a client that went away. A storage error with those words must stay a storage
+         * failure: the handler decides by the exception's type.
+         */
+        @Test
+        void aStorageErrorThatReadsLikeABrokenPipeOnOpenIsStillA500Problem(CapturedOutput output) throws Exception {
+            observed.storageErrorSays("Broken pipe");
+            observed.failOnOpen();
+
+            Response response = get(contentOf(video));
+
+            expectProblem(response, 500, "VIDEO_CONTENT_UNAVAILABLE");
+            assertThat(LogEvents.of(output, logStart).atLevel("ERROR")).hasSize(1);
+            assertLoggedUnderTheResponsesId(response, output);
+            assertLoggedWithoutPaths(output, "StoredFileReadException <- java.io.IOException");
+        }
+
+        @Test
+        void aStorageErrorThatReadsLikeABrokenPipeAfterTheResponseStartedIsStillAServerError(CapturedOutput output)
+                throws Exception {
+            observed.storageErrorSays("Broken pipe");
+            observed.failAfter(100_000);
+            int finishedBefore = finishedRequests.count();
+
+            Response response = get(contentOf(video), FinishedRequests.HEADER + ": 1");
+
+            awaitFinishedRequests(finishedBefore + 1);
+            assertThat(response.body().length).as("the body ends early").isLessThan(SIZE);
+            assertThat(LogEvents.of(output, logStart).atLevel("ERROR")).hasSize(1);
+            assertLoggedUnderTheResponsesId(response, output);
+            assertLoggedWithoutPaths(output, "StoredFileReadException <- java.io.IOException");
+        }
+
         @ParameterizedTest
         @ValueSource(strings = {"", "Range: bytes=1000-"})
         void aClientThatGoesAwayIsNotAServerErrorAndTheServerCarriesOn(String header, CapturedOutput output) throws Exception {
@@ -651,6 +689,7 @@ class VideoContentHttpTest {
         JsonNode problem = json.readTree(response.text());
         assertThat(problem.get("code").asString()).isEqualTo(code);
         assertThat(problem.get("status").asInt()).isEqualTo(status);
+        assertThat(problem.get("detail").asString()).isEqualTo(ProblemTexts.ofCatalogAndContent(code));
         assertThat(problem.get("instance").asString()).isEqualTo("about:blank");
         assertThat(response.text()).doesNotContain(MARKER).doesNotContain("Exception").doesNotContain("storage")
                 .doesNotContain(video.toString()).doesNotContain(storage.root().toString());
@@ -785,6 +824,7 @@ class VideoContentHttpTest {
         private volatile boolean goneOnOpen;
         private volatile long truncateOnOpen = -1;
         private volatile long failAfter = -1;
+        private volatile String storageError = "disk error";
 
         void reset() {
             located.set(0);
@@ -794,6 +834,7 @@ class VideoContentHttpTest {
             goneOnOpen = false;
             truncateOnOpen = -1;
             failAfter = -1;
+            storageError = "disk error";
         }
 
         void failOnOpen() {
@@ -811,6 +852,11 @@ class VideoContentHttpTest {
 
         void failAfter(long bytes) {
             failAfter = bytes;
+        }
+
+        /** The words of the storage's own error when it is made to fail on open or while reading. */
+        void storageErrorSays(String text) {
+            storageError = text;
         }
 
         /** How often storage was asked for a file at all, before anything is read. */
@@ -864,7 +910,7 @@ class VideoContentHttpTest {
             public InputStream getInputStream() throws IOException {
                 opened.incrementAndGet();
                 if (failOnOpen) {
-                    throw new IOException(MARKER + " cannot open " + getPath());
+                    throw new IOException(MARKER + " cannot open " + getPath() + ": " + storageError);
                 }
                 if (goneOnOpen) {
                     throw new java.io.FileNotFoundException(MARKER + " " + getPath());
@@ -887,7 +933,7 @@ class VideoContentHttpTest {
                     @Override
                     public int read(byte[] buffer, int offset, int length) throws IOException {
                         if (limit >= 0 && served >= limit) {
-                            throw new IOException(MARKER + " disk error in " + getPath());
+                            throw new IOException(MARKER + " " + storageError + " in " + getPath());
                         }
                         int allowed = limit >= 0 ? (int) Math.min(length, limit - served) : length;
                         int read = super.read(buffer, offset, allowed);

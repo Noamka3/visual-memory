@@ -239,7 +239,7 @@ class UploadVideoServiceIntegrationTest {
                 assertThat(stored.readAllBytes()).isEqualTo(content);
                 Video saved = videos.findById(result.videoId()).orElseThrow();
                 assertThat(saved.createdAt()).isBetween(before.minusSeconds(1), Instant.now());
-                assertThat(saved.createdAt().getNano() % 1000).as("the clock ticks in microseconds").isZero();
+                assertThat(saved.createdAt().getNano() % 1000).as("read back in whole microseconds").isZero();
                 assertThat(jobs.findLatestForVideo(result.videoId())).map(IngestionJob::status)
                         .contains(JobStatus.PENDING);
             } finally {

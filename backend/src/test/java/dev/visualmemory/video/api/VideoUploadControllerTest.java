@@ -1,6 +1,7 @@
 package dev.visualmemory.video.api;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.oneOf;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -127,7 +128,14 @@ class VideoUploadControllerTest {
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.videoId").value(UPLOADED.videoId().value().toString()));
 
-        assertThat(LogEvents.of(output).messages()).contains("closing its temporary file failed");
+        LogEvents logs = LogEvents.of(output);
+        assertThat(logs.messages()).contains("closing its temporary file failed");
+        assertThat(logs.from(VideoUploadController.class)).singleElement().satisfies(event -> {
+            assertThat(event.level()).isEqualTo("WARN");
+            assertThat(event.message()).isEqualTo("Upload of video " + UPLOADED.videoId().value()
+                    + " succeeded, but closing its temporary file failed: java.io.IOException");
+        });
+        assertThat(logs.text()).doesNotContain("MARKER-7f3a");
     }
 
     @Test
@@ -136,6 +144,19 @@ class VideoUploadControllerTest {
         FaultyPart file = new FaultyPart(Fault.CLOSE_UNCHECKED);
 
         mvc.perform(armed(upload(titlePart(TITLE), file), file)).andExpect(status().isCreated());
+    }
+
+    /** The upload's own failure decides the answer; the close failure is kept with it, not in its place. */
+    @Test
+    void aCloseFailureAfterARejectedUploadKeepsTheRejection() throws Exception {
+        when(uploadVideoService.upload(anyString(), anyString(), any())).thenThrow(rejected(Reason.EMPTY_FILE));
+        FaultyPart file = new FaultyPart(Fault.CLOSE);
+
+        Exception failure = expectProblem(mvc.perform(armed(upload(titlePart(TITLE), file), file)), 400, "EMPTY_FILE")
+                .andReturn().getResolvedException();
+
+        assertThat(file.closed).isTrue();
+        assertThat(failure.getSuppressed()).singleElement().isInstanceOf(IOException.class);
     }
 
     @Test
@@ -178,6 +199,19 @@ class VideoUploadControllerTest {
         expectProblem(mvc.perform(request), 400, "UNEXPECTED_FIELD");
         verify(uploadVideoService, never()).upload(any(), any(), any());
         assertThat(LogEvents.of(output).text()).doesNotContain("MARKER-7f3a");
+    }
+
+    /**
+     * Refused before the controller runs: a mapping that did not declare JSON would store the
+     * video first and only fail when writing the answer. The service would succeed if asked.
+     */
+    @Test
+    void aClientThatAcceptsOnlyHtmlGets406AndTheServiceIsNotCalled() throws Exception {
+        when(uploadVideoService.upload(anyString(), anyString(), any())).thenReturn(UPLOADED);
+
+        expectProblem(mvc.perform(upload(titlePart(TITLE), filePart(CONTENT)).accept(MediaType.TEXT_HTML)), 406,
+                "NOT_ACCEPTABLE");
+        verify(uploadVideoService, never()).upload(any(), any(), any());
     }
 
     @Test
@@ -284,7 +318,12 @@ class VideoUploadControllerTest {
         expectProblem(mvc.perform(upload(titlePart(TITLE), filePart(CONTENT))), status, code)
                 .andExpect(jsonPath("$.instance").value(ROUTE));
 
-        assertThat(LogEvents.of(output).text()).doesNotContain("MARKER-7f3a").doesNotContain(TITLE);
+        LogEvents logs = LogEvents.of(output);
+        if (status >= 500) {
+            assertThat(logs.messages())
+                    .contains("code=" + code + ", route=/api/v1/videos, exceptions=" + failure.getClass().getName());
+        }
+        assertThat(logs.text()).doesNotContain("MARKER-7f3a").doesNotContain(TITLE);
     }
 
     @Test
@@ -325,12 +364,17 @@ class VideoUploadControllerTest {
         return new VideoUploadRejectedException(reason, MARKER);
     }
 
-    /** Status, problem content type, stable code, a fixed instance and nothing internal in the body. */
+    /**
+     * Status, problem content type, stable code, the code's fixed text, an instance that is the
+     * upload route or {@code about:blank}, and nothing internal in the body.
+     */
     private static ResultActions expectProblem(ResultActions result, int status, String code) throws Exception {
         result.andExpect(status().is(status))
                 .andExpect(header().string("Content-Type", MediaType.APPLICATION_PROBLEM_JSON_VALUE))
                 .andExpect(jsonPath("$.status").value(status))
-                .andExpect(jsonPath("$.code").value(code));
+                .andExpect(jsonPath("$.code").value(code))
+                .andExpect(jsonPath("$.detail").value(ProblemTexts.ofUpload(code)))
+                .andExpect(jsonPath("$.instance").value(oneOf("about:blank", ROUTE)));
         String body = result.andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);
         assertThat(body).doesNotContain("MARKER-7f3a").doesNotContain("Exception").doesNotContain("/srv/");
         return result;

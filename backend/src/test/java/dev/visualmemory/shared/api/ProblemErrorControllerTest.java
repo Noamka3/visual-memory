@@ -4,17 +4,25 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import dev.visualmemory.support.LogEvents;
 import jakarta.servlet.RequestDispatcher;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
 import java.io.FileNotFoundException;
+import java.lang.reflect.Method;
 import java.net.URI;
 import org.apache.coyote.BadRequestException;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
+import org.springframework.util.ReflectionUtils;
+import org.springframework.web.method.HandlerMethod;
+import org.springframework.web.servlet.HandlerMapping;
 
 /**
  * The container error page with every attribute Tomcat records for a failed request. Each one
@@ -62,6 +70,15 @@ class ProblemErrorControllerTest {
 
         MockHttpServletRequest invalid = failedRequest(200);
         assertSafe(body(controller.error(invalid, new MockHttpServletResponse()), 404), "NOT_FOUND", "No resource exists at this address.");
+
+        MockHttpServletRequest beyondTheRange = failedRequest(600);
+        assertSafe(body(controller.error(beyondTheRange, new MockHttpServletResponse()), 404), "NOT_FOUND", "No resource exists at this address.");
+    }
+
+    @ParameterizedTest
+    @CsvSource({"503, SERVICE_UNAVAILABLE, Service Unavailable.", "599, HTTP_599, The request failed."})
+    void everyRecordedServerErrorStatusUpTo599IsKept(int status, String code, String detail) {
+        assertSafe(body(controller.error(failedRequest(status), new MockHttpServletResponse()), status), code, detail);
     }
 
     /** Tomcat includes the error page even after a response that had started; nothing may be added to it. */
@@ -76,9 +93,18 @@ class ProblemErrorControllerTest {
         assertThat(LogEvents.of(output).text()).doesNotContain("API request failed").doesNotContain(MARKER);
     }
 
-    /** A request as Tomcat forwards it to the error page, every attribute carrying the marker. */
+    /**
+     * A request as Tomcat forwards it to the error page, every attribute carrying the marker. Spring
+     * MVC has matched it to this controller, as in a real dispatch: {@code /error} would be a valid
+     * {@code instance}, so {@code about:blank} must come from the controller itself.
+     */
     private static MockHttpServletRequest failedRequest(int status) {
         MockHttpServletRequest request = new MockHttpServletRequest("POST", ProblemErrorController.PATH);
+        Method errorMethod = ReflectionUtils.findMethod(
+                ProblemErrorController.class, "error", HttpServletRequest.class, HttpServletResponse.class);
+        request.setAttribute(HandlerMapping.BEST_MATCHING_PATTERN_ATTRIBUTE, ProblemErrorController.PATH);
+        request.setAttribute(HandlerMapping.BEST_MATCHING_HANDLER_ATTRIBUTE,
+                new HandlerMethod(new ProblemErrorController(), errorMethod));
         request.setAttribute(RequestDispatcher.ERROR_STATUS_CODE, status);
         request.setAttribute(RequestDispatcher.ERROR_REQUEST_URI, "/api/v1/videos/" + MARKER);
         request.setAttribute(RequestDispatcher.ERROR_MESSAGE, MARKER + " " + INTERNAL_PATH);

@@ -33,6 +33,7 @@ class IsolatedDatabase:
     admin_password: str = field(repr=False)
     ai_password: str = field(repr=False)
     backend_password: str = field(repr=False)
+    container: PostgresContainer = field(repr=False, compare=False)
 
     def ai_settings(self, **overrides: object) -> Settings:
         values: dict[str, object] = {
@@ -101,6 +102,7 @@ def started_database() -> Iterator[IsolatedDatabase]:
             admin_password=admin_password,
             ai_password=ai_password,
             backend_password=backend_password,
+            container=container,
         )
 
 

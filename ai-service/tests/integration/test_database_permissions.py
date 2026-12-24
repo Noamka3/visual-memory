@@ -8,11 +8,18 @@ from sqlalchemy import Connection, Engine, cast, literal, select, text
 from sqlalchemy.exc import DBAPIError
 
 from app.db.engine import APPLICATION_SEARCH_PATH, create_db_engine
-from tests.integration.conftest import DEVELOPMENT_PORT, IsolatedDatabase
+from tests.integration.conftest import (
+    DATABASE_NAME,
+    DEVELOPMENT_PORT,
+    IsolatedDatabase,
+    run_bootstrap,
+    started_database,
+)
 
 pytestmark = pytest.mark.integration
 
 INSUFFICIENT_PRIVILEGE = "42501"
+VERIFY_SCRIPT = "/bootstrap/verify-roles-and-schemas.sql"
 
 
 @pytest.fixture(scope="module")
@@ -111,3 +118,41 @@ def test_vector_type_round_trips_through_sqlalchemy(ai_connection: Connection) -
 
     assert list(value) == [1.0, 2.0, 3.0]
     assert distance == pytest.approx(1.0)
+
+
+def psql(database: IsolatedDatabase, *arguments: str) -> str:
+    """Runs psql inside the database's container as the administrator and returns what it printed."""
+    exit_code, output = database.container.exec(
+        ["psql", "-X", "-q", "-t", "-A", "-v", "ON_ERROR_STOP=1",
+         "-U", database.admin_user, "-d", DATABASE_NAME, *arguments]
+    )
+    assert exit_code == 0
+    return output.decode()
+
+
+def failed_verification_checks(database: IsolatedDatabase) -> set[str]:
+    """The checks of infra's read-only verification script that do not pass."""
+    # Unaligned, rows only: one "check name|t" line per check, with f when the check fails.
+    checks = [line.rsplit("|", 1) for line in psql(database, "-f", VERIFY_SCRIPT).splitlines() if "|" in line]
+    assert checks, "the verification script printed no checks"
+    return {name for name, passed in checks if passed != "t"}
+
+
+def test_running_the_bootstrap_again_restores_what_it_enforces() -> None:
+    """Loosened roles and privileges are noticed by the verification script and undone by a second run."""
+    with started_database() as database:
+        psql(database, "-c", "ALTER ROLE ai_app CREATEDB")
+        psql(database, "-c", f"GRANT CONNECT ON DATABASE {DATABASE_NAME} TO PUBLIC")
+        psql(database, "-c", "GRANT CREATE ON SCHEMA public TO PUBLIC")
+        failed_when_loosened = failed_verification_checks(database)
+
+        run_bootstrap(database.container, database.admin_user)
+        failed_after_the_second_run = failed_verification_checks(database)
+
+    assert failed_when_loosened == {
+        "roles have no elevated attributes",
+        "PUBLIC cannot connect",
+        "backend_app cannot create in public",
+        "ai_app cannot create in public",
+    }
+    assert failed_after_the_second_run == set()

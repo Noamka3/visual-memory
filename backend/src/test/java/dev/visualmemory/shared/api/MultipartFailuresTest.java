@@ -68,12 +68,21 @@ class MultipartFailuresTest {
 
     @Test
     void theCauseChainIsSearchedOnlyToABoundedDepth() {
+        int lastLevelSearched = MultipartFailures.MAX_CAUSE_DEPTH;
+
+        assertThat(MultipartFailures.isClientFault(clientFaultAtLevel(lastLevelSearched), request(WITH_BOUNDARY)))
+                .as("the client's fault at the last level that is searched").isTrue();
+        assertThat(MultipartFailures.isClientFault(clientFaultAtLevel(lastLevelSearched + 1), request(WITH_BOUNDARY)))
+                .as("the client's fault one level deeper").isFalse();
+    }
+
+    /** A failure (level 1) whose cause chain holds the client's fault at the given level, 2 or deeper. */
+    private static MultipartException clientFaultAtLevel(int level) {
         Throwable cause = new MultipartStream.MalformedStreamException("x");
-        for (int i = 0; i < MultipartFailures.MAX_CAUSE_DEPTH; i++) {
+        for (int wrapperLevel = level - 1; wrapperLevel >= 2; wrapperLevel--) {
             cause = new IOException("wrapper", cause);
         }
-
-        assertThat(MultipartFailures.isClientFault(new MultipartException("x", cause), request(WITH_BOUNDARY))).isFalse();
+        return new MultipartException("x", cause);
     }
 
     private static MockHttpServletRequest request(String contentType) {

@@ -5,9 +5,11 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import dev.visualmemory.ingestion.domain.IngestionJobRepository;
+import dev.visualmemory.video.domain.Video;
 import dev.visualmemory.video.domain.VideoRepository;
 import dev.visualmemory.video.infrastructure.LocalVideoFileStorage;
 import dev.visualmemory.video.infrastructure.UploadVideoServiceConfiguration;
@@ -15,45 +17,67 @@ import dev.visualmemory.video.infrastructure.VideoUploadConfiguration;
 import java.io.ByteArrayInputStream;
 import java.nio.file.Path;
 import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.mockito.ArgumentCaptor;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.SimpleTransactionStatus;
 
 /**
  * {@link UploadVideoServiceConfiguration} passes the configured upload limit (VIDEO_MAX_UPLOAD_SIZE)
- * to the storage. The full wiring against a real database is in {@link UploadVideoServiceIntegrationTest}.
+ * to the storage, and the context's clock to the service. The full wiring against a real database is
+ * in {@link UploadVideoServiceIntegrationTest}.
  */
 class UploadVideoServiceWiringTest {
 
     private static final int ONE_MIB = 1024 * 1024;
+    private static final Instant NOW = Instant.parse("2026-03-04T05:06:07Z");
 
     @TempDir
     private Path root;
 
+    private final VideoRepository videos = mock(VideoRepository.class);
+    private final PlatformTransactionManager transactionManager = mock(PlatformTransactionManager.class);
+    private final ApplicationContextRunner contextRunner = new ApplicationContextRunner()
+            .withUserConfiguration(VideoUploadConfiguration.class, UploadVideoServiceConfiguration.class)
+            .withBean(VideoFileStorage.class, () -> new LocalVideoFileStorage(root))
+            .withBean(VideoRepository.class, () -> videos)
+            .withBean(IngestionJobRepository.class, () -> mock(IngestionJobRepository.class))
+            .withBean(PlatformTransactionManager.class, () -> transactionManager)
+            .withBean(Clock.class, () -> Clock.fixed(NOW, ZoneOffset.UTC))
+            .withPropertyValues("app.video-upload.max-size=1MB");
+
+    @BeforeEach
+    void beginSucceeds() {
+        when(transactionManager.getTransaction(any())).thenReturn(new SimpleTransactionStatus(true));
+    }
+
     @Test
     void theStorageLimitIsTheConfiguredUploadSize() {
-        PlatformTransactionManager transactionManager = mock(PlatformTransactionManager.class);
-        when(transactionManager.getTransaction(any())).thenReturn(new SimpleTransactionStatus(true));
+        contextRunner.run(context -> {
+            UploadVideoService service = context.getBean(UploadVideoService.class);
 
-        new ApplicationContextRunner()
-                .withUserConfiguration(VideoUploadConfiguration.class, UploadVideoServiceConfiguration.class)
-                .withBean(VideoFileStorage.class, () -> new LocalVideoFileStorage(root))
-                .withBean(VideoRepository.class, () -> mock(VideoRepository.class))
-                .withBean(IngestionJobRepository.class, () -> mock(IngestionJobRepository.class))
-                .withBean(PlatformTransactionManager.class, () -> transactionManager)
-                .withBean(Clock.class, Clock::systemUTC)
-                .withPropertyValues("app.video-upload.max-size=1MB")
-                .run(context -> {
-                    UploadVideoService service = context.getBean(UploadVideoService.class);
+            assertThat(service.upload("At the limit", "video/mp4", new ByteArrayInputStream(mp4(ONE_MIB))))
+                    .isNotNull();
+            assertThatThrownBy(() -> service.upload(
+                    "Over the limit", "video/mp4", new ByteArrayInputStream(mp4(ONE_MIB + 1))))
+                    .isExactlyInstanceOf(VideoFileTooLargeException.class)
+                    .satisfies(ex -> assertThat(((VideoFileTooLargeException) ex).maxBytes()).isEqualTo(ONE_MIB));
+        });
+    }
 
-                    assertThat(service.upload("At the limit", "video/mp4", new ByteArrayInputStream(mp4(ONE_MIB))))
-                            .isNotNull();
-                    assertThatThrownBy(() -> service.upload(
-                            "Over the limit", "video/mp4", new ByteArrayInputStream(mp4(ONE_MIB + 1))))
-                            .isExactlyInstanceOf(VideoFileTooLargeException.class)
-                            .satisfies(ex -> assertThat(((VideoFileTooLargeException) ex).maxBytes()).isEqualTo(ONE_MIB));
-                });
+    @Test
+    void theVideoIsCreatedAtTheTimeOfTheContextsClock() {
+        contextRunner.run(context -> {
+            context.getBean(UploadVideoService.class).upload("Lecture", "video/mp4", new ByteArrayInputStream(mp4(1000)));
+
+            ArgumentCaptor<Video> video = ArgumentCaptor.forClass(Video.class);
+            verify(videos).add(video.capture());
+            assertThat(video.getValue().createdAt()).isEqualTo(NOW);
+        });
     }
 }

@@ -65,7 +65,7 @@ import tools.jackson.databind.ObjectMapper;
  * Tomcat form POST 64 KB. Each limit test is built so that only one limit can be the cause, with a
  * control just under it that gets past parsing.
  *
- * <p>After every rejected request: no new rows, no files in {@code videos/} or {@code .incoming/},
+ * <p>After every rejected upload: no new rows, no files in {@code videos/} or {@code .incoming/},
  * and no multipart temporary file left in Tomcat's temporary directory.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
@@ -312,6 +312,7 @@ class VideoUploadHttpTest {
                     .POST(HttpRequest.BodyPublishers.ofByteArray(new MultipartBody().field("title", "a").build())));
 
             expectProblem(response, 400, "MISSING_FIELD");
+            assertNothingStored();
         }
 
         @Test
@@ -321,6 +322,7 @@ class VideoUploadHttpTest {
                     .POST(HttpRequest.BodyPublishers.ofString("{\"title\":\"" + MARKER + "\"}")));
 
             expectProblem(response, 415, "UNSUPPORTED_MEDIA_TYPE");
+            assertNothingStored();
         }
     }
 
@@ -519,6 +521,7 @@ class VideoUploadHttpTest {
                 .file("file", "a.mp4", "video/mp4", video(MP4_HEADER, 1024)).build());
 
         expectProblem(response, 400, "UNEXPECTED_FIELD");
+        assertNothingStored();
         assertThat(LogEvents.of(output).text()).doesNotContain(MARKER);
     }
 
@@ -538,6 +541,8 @@ class VideoUploadHttpTest {
         JsonNode body = json.readTree(response.body());
         assertThat(body.get("code").asString()).isEqualTo(code);
         assertThat(body.get("status").asInt()).isEqualTo(status);
+        assertThat(body.get("detail").asString()).isEqualTo(ProblemTexts.ofUpload(code));
+        assertThat(body.get("instance").asString()).isIn("about:blank", "/api/v1/videos");
         assertThat(response.body()).doesNotContain(MARKER).doesNotContain("Exception").doesNotContain("upload_");
     }
 

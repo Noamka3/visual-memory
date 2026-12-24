@@ -67,7 +67,7 @@ class VideoFormatDetectorTest {
         }
 
         @ParameterizedTest
-        @ValueSource(longs = {0, 1, 8, 15, 17, 18, 19, 21})
+        @ValueSource(longs = {0, 1, 8, 12, 15, 17, 18, 19, 21})
         void rejectsAnInvalidBoxSize(long sizeField) {
             assertThat(detect(concat(ftyp(sizeField, "isom", "isom", "mp41"), new byte[64]))).isEmpty();
         }
@@ -92,7 +92,8 @@ class VideoFormatDetectorTest {
 
         @Test
         void requiresFtypAsTheFirstBox() {
-            byte[] freeBoxFirst = concat(hex("0000000866726565"), REAL_MP4);
+            // A 16-byte free box whose data starts with a video brand: only its type is wrong.
+            byte[] freeBoxFirst = concat(hex("00000010" + "66726565" + "69736f6d" + "00000000"), REAL_MP4);
 
             assertThat(detect(freeBoxFirst)).isEmpty();
         }
@@ -157,16 +158,23 @@ class VideoFormatDetectorTest {
 
         @Test
         void rejectsAnUnknownHeaderSize() {
-            byte[] header = elementWithSize(EBML_HEADER_ID, hex("ff"), docType("webm"));
+            // Exactly 127 bytes, the value ff would have if it were not the marker for "unknown size".
+            byte[] children = concat(element(VOID_ID, new byte[118]), docType("webm"));
 
-            assertThat(detect(header)).isEmpty();
+            assertThat(children).hasSize(127);
+            assertThat(detect(elementWithSize(EBML_HEADER_ID, hex("407f"), children))).contains(VideoFormat.WEBM);
+            assertThat(detect(elementWithSize(EBML_HEADER_ID, hex("ff"), children))).isEmpty();
         }
 
         @Test
         void rejectsAnUnknownChildSize() {
-            byte[] child = elementWithSize(DOC_TYPE_ID, hex("ff"), "webm".getBytes(US_ASCII));
+            byte[] voidData = new byte[127]; // the value ff would have if it were not "unknown size"
+            byte[] knownSize = concat(elementWithSize(VOID_ID, hex("407f"), voidData), docType("webm"));
+            byte[] unknownSize = concat(elementWithSize(VOID_ID, hex("ff"), voidData), docType("webm"));
 
-            assertThat(detect(element(EBML_HEADER_ID, child))).isEmpty();
+            // The header sizes, 137 and 136, differ by one: the size field 407f is one byte longer than ff.
+            assertThat(detect(elementWithSize(EBML_HEADER_ID, hex("4089"), knownSize))).contains(VideoFormat.WEBM);
+            assertThat(detect(elementWithSize(EBML_HEADER_ID, hex("4088"), unknownSize))).isEmpty();
         }
 
         @Test
@@ -196,20 +204,24 @@ class VideoFormatDetectorTest {
 
         @ParameterizedTest
         @ValueSource(strings = {"00", "0800000000"})
-        void rejectsAnIdLongerThanFourBytes(String idStart) {
-            assertThat(detect(concat(hex(idStart), REAL_WEBM))).isEmpty();
+        void requiresTheEbmlHeaderAtTheStart(String leadingBytes) {
+            assertThat(detect(concat(hex(leadingBytes), REAL_WEBM))).isEmpty();
         }
 
         @Test
         void rejectsASizeLongerThanEightBytes() {
-            byte[] header = concat(hex("1a45dfa3" + "00" + "0000000000000024"), Arrays.copyOfRange(REAL_WEBM, 5, 36));
+            // A 9-byte size field holding the true data size, 31: only its length is invalid.
+            byte[] header = concat(hex("1a45dfa3" + "00" + "000000000000001f"), Arrays.copyOfRange(REAL_WEBM, 5, 36));
 
             assertThat(detect(header)).isEmpty();
         }
 
         @Test
         void rejectsADifferentFirstElement() {
-            assertThat(detect(concat(hex("18538067"), REAL_WEBM))).isEmpty();
+            byte[] segmentInsteadOfHeader = REAL_WEBM.clone();
+            System.arraycopy(hex("18538067"), 0, segmentInsteadOfHeader, 0, 4); // the Segment ID
+
+            assertThat(detect(segmentInsteadOfHeader)).isEmpty();
         }
 
         @Test

@@ -3,7 +3,7 @@
 import socket
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 
 import pytest
 
@@ -61,8 +61,39 @@ def test_leaves_the_socket_intact_when_the_operation_finishes_in_time(
     assert client.recv(1) == b"y"
 
 
-def test_never_aborts_after_the_block_has_exited(socket_pair: tuple[socket.socket, socket.socket]) -> None:
-    """Racing a tiny deadline against exit: either it fired inside the block, or never."""
+class LateTimer:
+    """Stands in for threading.Timer: its callback runs only when the test calls fire().
+
+    Like a real timer whose callback has already started when the block exits: cancel() cannot stop it.
+    """
+
+    def __init__(self) -> None:
+        self.daemon = False
+        self._callback: Callable[[], None] | None = None
+
+    def __call__(self, interval: float, function: Callable[[], None]) -> "LateTimer":
+        """Called in place of threading.Timer(interval, function)."""
+        self._callback = function
+        return self
+
+    def start(self) -> None:
+        pass
+
+    def cancel(self) -> None:
+        pass
+
+    def join(self) -> None:
+        pass
+
+    def fire(self) -> None:
+        assert self._callback is not None
+        self._callback()
+
+
+def test_expired_matches_the_socket_state_when_a_tiny_deadline_races_the_exit(
+    socket_pair: tuple[socket.socket, socket.socket],
+) -> None:
+    """Racing a tiny deadline against exit: expired is reported exactly when the socket was shut down."""
     client, _server = socket_pair
 
     for _ in range(200):
@@ -72,6 +103,21 @@ def test_never_aborts_after_the_block_has_exited(socket_pair: tuple[socket.socke
         if deadline.expired:
             return  # the socket is now shut down; the remaining iterations would prove nothing
     # Every exit won the race: the socket must still be usable.
+    assert not is_shut_down(client)
+
+
+def test_never_aborts_after_the_block_has_exited(
+    socket_pair: tuple[socket.socket, socket.socket], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, _server = socket_pair
+    timer = LateTimer()
+    monkeypatch.setattr(threading, "Timer", timer)
+
+    with ConnectionDeadline(client.fileno(), DEADLINE_SECONDS) as deadline:
+        pass
+    timer.fire()
+
+    assert not deadline.expired
     assert not is_shut_down(client)
 
 

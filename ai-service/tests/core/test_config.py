@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import pydantic
 import pytest
 
@@ -42,6 +44,18 @@ def test_settings_require_the_database_password() -> None:
         Settings()
 
 
+def test_settings_never_read_a_dotenv_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Made-up files in a temporary folder and its parent, like ai-service/ below the repository's root .env.
+    service_folder = tmp_path / "ai-service"
+    service_folder.mkdir()
+    for folder in (tmp_path, service_folder):
+        (folder / ".env").write_text("AI_DB_PASSWORD=dotenv-placeholder-not-a-real-secret\n")
+    monkeypatch.chdir(service_folder)
+
+    with pytest.raises(pydantic.ValidationError, match="ai_db_password"):
+        Settings()
+
+
 @pytest.mark.parametrize("blank", ["", "   "])
 def test_settings_reject_a_blank_database_password(monkeypatch: pytest.MonkeyPatch, blank: str) -> None:
     monkeypatch.setenv("AI_DB_PASSWORD", blank)
@@ -55,19 +69,26 @@ def test_settings_reject_a_blank_database_password(monkeypatch: pytest.MonkeyPat
     [
         ("DB_CONNECT_TIMEOUT_SECONDS", "0"),
         ("DB_CONNECT_TIMEOUT_SECONDS", "1"),
+        ("DB_CONNECT_TIMEOUT_SECONDS", "31"),
         ("DB_READINESS_TIMEOUT_SECONDS", "0"),
+        ("DB_READINESS_TIMEOUT_SECONDS", "31"),
+        ("DB_READINESS_STATEMENT_TIMEOUT_MS", "0"),
+        ("DB_READINESS_STATEMENT_TIMEOUT_MS", "30001"),
         ("DB_READINESS_MAX_CONCURRENCY", "0"),
         ("DB_POOL_TIMEOUT_SECONDS", "0"),
-        ("DB_READINESS_STATEMENT_TIMEOUT_MS", "0"),
-        ("DB_CONNECT_TIMEOUT_SECONDS", "999"),
+        ("DB_POOL_TIMEOUT_SECONDS", "31"),
     ],
 )
 def test_settings_reject_unbounded_timeouts(monkeypatch: pytest.MonkeyPatch, variable: str, value: str) -> None:
     monkeypatch.setenv("AI_DB_PASSWORD", SECRET)
     monkeypatch.setenv(variable, value)
 
-    with pytest.raises(pydantic.ValidationError):
+    with pytest.raises(pydantic.ValidationError) as error:
         Settings()
+
+    # The setting's own bound rejected the value. The readiness-budget rule would also reject some of
+    # these values, but it reports no field, so it cannot stand in for a missing bound.
+    assert [failure["loc"] for failure in error.value.errors()] == [(variable.lower(),)]
 
 
 def test_password_is_masked_in_repr_and_serialization(monkeypatch: pytest.MonkeyPatch) -> None:

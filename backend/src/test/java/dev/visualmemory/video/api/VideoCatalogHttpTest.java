@@ -536,6 +536,7 @@ class VideoCatalogHttpTest {
         JsonNode problem = json.readTree(response.body());
         assertThat(problem.get("status").asInt()).isEqualTo(status);
         assertThat(problem.get("code").asString()).isEqualTo(code);
+        assertThat(problem.get("detail").asString()).isEqualTo(ProblemTexts.ofCatalogAndContent(code));
         assertThat(fieldNames(problem)).containsExactlyInAnyOrder("title", "status", "detail", "instance", "code");
         assertThat(problem.get("instance").asString()).isIn("about:blank", LIST);
         assertThat(response.body()).doesNotContain("a4dd640f").doesNotContain("A4DD640F");

@@ -55,12 +55,14 @@ class AbortedResponseFilterTest {
     @Test
     void theLastResortHandlerWritesNothingIntoAStartedResponseAndMarksIt(CapturedOutput output) throws Exception {
         GlobalExceptionHandler handler = new GlobalExceptionHandler();
+        request.setRequestURI("/api/v1/videos/" + MARKER + "/content");
         response.setCommitted(true);
 
         assertThat(handler.handleUnexpected(new IllegalStateException(MARKER), request, response)).isNull();
 
         LogEvents logs = LogEvents.of(output);
-        assertThat(logs.messages()).contains("code=INTERNAL_ERROR").contains("java.lang.IllegalStateException");
+        assertThat(logs.messages()).contains("code=INTERNAL_ERROR").contains("java.lang.IllegalStateException")
+                .contains("route=(no route),");
         assertThat(logs.text()).doesNotContain(MARKER);
         assertThatThrownBy(() -> filter.doFilter(request, response, (chainRequest, chainResponse) -> { }))
                 .isInstanceOf(CloseNowException.class);

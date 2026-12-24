@@ -15,6 +15,7 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import dev.visualmemory.ingestion.domain.IngestionJobRepository;
+import dev.visualmemory.support.LogEvents;
 import dev.visualmemory.video.application.TestVideoContent.TrackingStream;
 import dev.visualmemory.video.domain.StorageKey;
 import dev.visualmemory.video.domain.Video;
@@ -25,8 +26,12 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.TransactionStatus;
@@ -37,8 +42,11 @@ import org.springframework.transaction.support.SimpleTransactionStatus;
  * The branches of {@link UploadVideoService} that a real database cannot easily produce: a joined
  * transaction, a failing rollback, an {@link Error}. The integration test covers the rest.
  */
+@ExtendWith(OutputCaptureExtension.class)
 class UploadVideoServiceTest {
 
+    /** Stands for a database value or a path in an exception message, which must never be logged. */
+    private static final String MARKER = "MARKER-3e9b";
     private static final Clock CLOCK = Clock.fixed(Instant.parse("2026-03-04T05:06:07Z"), ZoneOffset.UTC);
     private static final long LIMIT = 1024L * 1024;
 
@@ -85,9 +93,9 @@ class UploadVideoServiceTest {
     }
 
     @Test
-    void aFailedRollbackIsAddedToTheOriginalFailureAndTheFileIsKept() {
-        IllegalStateException insertFailure = new IllegalStateException("simulated insert failure");
-        TransactionSystemException rollbackFailure = new TransactionSystemException("simulated rollback failure");
+    void aFailedRollbackIsAddedToTheOriginalFailureAndTheFileIsKept(CapturedOutput output) {
+        IllegalStateException insertFailure = new IllegalStateException(MARKER);
+        TransactionSystemException rollbackFailure = new TransactionSystemException(MARKER);
         doThrow(insertFailure).when(videos).add(any(Video.class));
         doThrow(rollbackFailure).when(transactionManager).rollback(newTransaction);
 
@@ -97,6 +105,9 @@ class UploadVideoServiceTest {
 
         verify(transactionManager, never()).commit(any());
         verify(storage, never()).delete(any());
+        assertLoggedOnce(output, "WARN", "Upload failed and its rollback failed with "
+                + "org.springframework.transaction.TransactionSystemException; stored file "
+                + addedVideo().storageKey() + " kept");
     }
 
     @Test
@@ -111,20 +122,22 @@ class UploadVideoServiceTest {
     }
 
     @Test
-    void aFailedCommitIsNeverFollowedByARollbackOrADelete() {
-        doThrow(new TransactionSystemException("simulated")).when(transactionManager).commit(newTransaction);
+    void aFailedCommitIsNeverFollowedByARollbackOrADelete(CapturedOutput output) {
+        doThrow(new TransactionSystemException(MARKER)).when(transactionManager).commit(newTransaction);
 
         assertThatThrownBy(this::upload)
                 .isExactlyInstanceOf(VideoUploadOutcomeUnknownException.class);
 
         verify(transactionManager, never()).rollback(any());
         verify(storage, never()).delete(any());
+        assertLoggedOnce(output, "WARN", "Upload of video " + addedVideo().id().value() + ": commit failed with "
+                + "org.springframework.transaction.TransactionSystemException; outcome unknown, stored file kept");
     }
 
     @Test
-    void anErrorFromTheRollbackIsAddedToTheOriginalFailureAndTheFileIsKept() {
-        IllegalStateException insertFailure = new IllegalStateException("simulated insert failure");
-        StackOverflowError rollbackError = new StackOverflowError("simulated");
+    void anErrorFromTheRollbackIsAddedToTheOriginalFailureAndTheFileIsKept(CapturedOutput output) {
+        IllegalStateException insertFailure = new IllegalStateException(MARKER);
+        StackOverflowError rollbackError = new StackOverflowError(MARKER);
         doThrow(insertFailure).when(videos).add(any(Video.class));
         doThrow(rollbackError).when(transactionManager).rollback(newTransaction);
 
@@ -133,29 +146,36 @@ class UploadVideoServiceTest {
                 .satisfies(failure -> assertThat(failure.getSuppressed()).containsExactly(rollbackError));
 
         verify(storage, never()).delete(any());
+        assertLoggedOnce(output, "WARN", "Upload failed and its rollback failed with java.lang.StackOverflowError; "
+                + "stored file " + addedVideo().storageKey() + " kept");
     }
 
     @Test
-    void anErrorFromTheDeleteIsAddedToTheOriginalFailure() {
-        IllegalStateException insertFailure = new IllegalStateException("simulated insert failure");
-        StackOverflowError deleteError = new StackOverflowError("simulated");
+    void anErrorFromTheDeleteIsAddedToTheOriginalFailure(CapturedOutput output) {
+        IllegalStateException insertFailure = new IllegalStateException(MARKER);
+        StackOverflowError deleteError = new StackOverflowError(MARKER);
         doThrow(insertFailure).when(videos).add(any(Video.class));
         doThrow(deleteError).when(storage).delete(any(StorageKey.class));
 
         assertThatThrownBy(this::upload)
                 .isSameAs(insertFailure)
                 .satisfies(failure -> assertThat(failure.getSuppressed()).containsExactly(deleteError));
+
+        assertLoggedOnce(output, "ERROR", "Upload failed and its stored file " + addedVideo().storageKey()
+                + " could not be deleted: java.lang.StackOverflowError");
     }
 
     @Test
-    void anErrorFromTheCommitPropagatesAndKeepsTheFile() {
-        OutOfMemoryError error = new OutOfMemoryError("simulated");
+    void anErrorFromTheCommitPropagatesAndKeepsTheFile(CapturedOutput output) {
+        OutOfMemoryError error = new OutOfMemoryError(MARKER);
         doThrow(error).when(transactionManager).commit(newTransaction);
 
         assertThatThrownBy(this::upload).isSameAs(error);
 
         verify(transactionManager, never()).rollback(any());
         verify(storage, never()).delete(any());
+        assertLoggedOnce(output, "WARN", "Upload of video " + addedVideo().id().value()
+                + ": commit failed with java.lang.OutOfMemoryError; outcome unknown, stored file kept");
     }
 
     @ParameterizedTest
@@ -169,5 +189,21 @@ class UploadVideoServiceTest {
 
     private UploadedVideo upload() {
         return service.upload("Lecture", "video/mp4", new TrackingStream(content));
+    }
+
+    private Video addedVideo() {
+        ArgumentCaptor<Video> video = ArgumentCaptor.forClass(Video.class);
+        verify(videos).add(video.capture());
+        return video.getValue();
+    }
+
+    /** Exactly one event of the service, with no exception message in any of the output. */
+    private static void assertLoggedOnce(CapturedOutput output, String level, String message) {
+        LogEvents logs = LogEvents.of(output);
+        assertThat(logs.from(UploadVideoService.class)).singleElement().satisfies(event -> {
+            assertThat(event.level()).isEqualTo(level);
+            assertThat(event.message()).isEqualTo(message);
+        });
+        assertThat(logs.text()).doesNotContain(MARKER);
     }
 }

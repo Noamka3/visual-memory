@@ -46,23 +46,41 @@ class AiServicePropertiesTest {
                 .hasMessageStartingWith("AI_SERVICE_BASE_URL");
     }
 
+    /**
+     * {@code http:/health} has no authority at all. An underscore is not allowed in a host name, so
+     * {@code java.net.URI} reads {@code ai_service:8000} as a registry-based authority, with no host
+     * and no user info: the host rule is the only one that stops it, credentials included.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"http:/health", "http://ai_service:8000", "http://admin:s3cret-value@ai_service:8000"})
+    void rejectsUrlsWithoutAHostWithoutEchoingThem(String baseUrl) {
+        assertThatThrownBy(() -> withUrl(baseUrl).baseUri())
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("AI_SERVICE_BASE_URL (app.ai-service.base-url) must contain a host.")
+                .hasNoCause();
+    }
+
     @Test
     void rejectsCredentialsWithoutEchoingThem() {
         assertThatThrownBy(() -> withUrl("http://admin:s3cret-value@ai-service:8000").baseUri())
                 .hasMessageContaining("must not contain credentials")
                 .hasMessageNotContaining("s3cret-value")
-                .hasMessageNotContaining("admin");
+                .hasMessageNotContaining("admin")
+                .hasNoCause();
     }
 
     @Test
     void invalidUriErrorsDoNotEchoTheValue() {
         assertThatThrownBy(() -> withUrl("http://s3cret value@host").baseUri())
-                .hasMessageNotContaining("s3cret");
+                .hasMessageNotContaining("s3cret")
+                .hasNoCause();
     }
 
     @Test
     void acceptsBoundedTimeouts() {
         assertThat(VALIDATOR.validate(withUrl("http://127.0.0.1:8000"))).isEmpty();
+        assertThat(VALIDATOR.validate(new AiServiceProperties("http://x", Duration.ofMillis(100), Duration.ofMillis(100)))).isEmpty();
+        assertThat(VALIDATOR.validate(new AiServiceProperties("http://x", Duration.ofSeconds(30), Duration.ofSeconds(60)))).isEmpty();
     }
 
     @Test
@@ -71,6 +89,11 @@ class AiServicePropertiesTest {
         assertThat(violations(new AiServiceProperties("http://x", Duration.ofMillis(10), VALID_TIMEOUT))).containsExactly("connectTimeout");
         assertThat(violations(new AiServiceProperties("http://x", Duration.ofMinutes(1), VALID_TIMEOUT))).containsExactly("connectTimeout");
         assertThat(violations(new AiServiceProperties("http://x", VALID_TIMEOUT, Duration.ofMinutes(2)))).containsExactly("readTimeout");
+        assertThat(violations(new AiServiceProperties("http://x", Duration.ofMillis(99), VALID_TIMEOUT))).containsExactly("connectTimeout");
+        assertThat(violations(new AiServiceProperties("http://x", Duration.ofMillis(30_001), VALID_TIMEOUT))).containsExactly("connectTimeout");
+        assertThat(violations(new AiServiceProperties("http://x", VALID_TIMEOUT, null))).containsExactly("readTimeout");
+        assertThat(violations(new AiServiceProperties("http://x", VALID_TIMEOUT, Duration.ofMillis(99)))).containsExactly("readTimeout");
+        assertThat(violations(new AiServiceProperties("http://x", VALID_TIMEOUT, Duration.ofMillis(60_001)))).containsExactly("readTimeout");
         assertThat(violations(new AiServiceProperties(" ", VALID_TIMEOUT, VALID_TIMEOUT))).containsExactly("baseUrl");
     }
 

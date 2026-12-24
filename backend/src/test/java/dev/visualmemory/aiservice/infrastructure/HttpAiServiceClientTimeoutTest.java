@@ -7,6 +7,7 @@ import dev.visualmemory.aiservice.AiServiceClient;
 import dev.visualmemory.aiservice.AiServiceInvalidResponseException;
 import dev.visualmemory.aiservice.AiServiceUnavailableException;
 import dev.visualmemory.support.AiServiceStub;
+import dev.visualmemory.support.LogEvents;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.Socket;
@@ -19,6 +20,9 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.web.client.RestClient;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -26,6 +30,7 @@ import tools.jackson.databind.json.JsonMapper;
  * Real HTTP over loopback through the production request factory (JDK HttpClient), proving
  * that the configured connect and read timeouts are enforced by the actual client.
  */
+@ExtendWith(OutputCaptureExtension.class)
 class HttpAiServiceClientTimeoutTest {
 
     private static final Duration SHORT_TIMEOUT = Duration.ofMillis(300);
@@ -151,12 +156,26 @@ class HttpAiServiceClientTimeoutTest {
         assertThat(elapsed).isBetween(SHORT_TIMEOUT.minusMillis(50), UPPER_BOUND);
     }
 
+    /** The failure's text and its one log line are fixed: neither holds the service's address. */
     @Test
-    void failsFastWhenTheConnectionIsRefused() {
-        Duration elapsed = timeToFailure(clientFor("http://127.0.0.1:" + AiServiceStub.closedPort(), GENEROUS_TIMEOUT, GENEROUS_TIMEOUT),
-                AiServiceUnavailableException.class, "AI service unreachable");
+    void failsFastWhenTheConnectionIsRefused(CapturedOutput output) {
+        int closedPort = AiServiceStub.closedPort();
+        AiServiceClient client = clientFor("http://127.0.0.1:" + closedPort, GENEROUS_TIMEOUT, GENEROUS_TIMEOUT);
 
-        assertThat(elapsed).isLessThan(UPPER_BOUND);
+        long started = System.nanoTime();
+        assertThatThrownBy(client::checkReadiness)
+                .isInstanceOf(AiServiceUnavailableException.class)
+                .hasMessage("AI service unreachable (ConnectException).")
+                .hasNoCause();
+        assertThat(Duration.ofNanos(System.nanoTime() - started)).isLessThan(UPPER_BOUND);
+
+        LogEvents logs = LogEvents.of(output);
+        assertThat(logs.from(HttpAiServiceClient.class)).singleElement().satisfies(event -> {
+            assertThat(event.level()).isEqualTo("WARN");
+            assertThat(event.message())
+                    .isEqualTo("AI service call /health/ready failed: AI service unreachable (ConnectException).");
+        });
+        assertThat(logs.text()).as("the service's address").doesNotContain("127.0.0.1").doesNotContain(":" + closedPort);
     }
 
     @Test

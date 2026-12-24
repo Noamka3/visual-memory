@@ -52,6 +52,7 @@ class StoredBytesTest {
             assertThat(bytes.skip(100)).isEqualTo(4);
             assertThat(bytes.available()).isZero();
             assertThat(bytes.read()).isEqualTo(-1);
+            assertThat(bytes.read(new byte[0], 0, 0)).as("a zero-length read after the last byte").isEqualTo(-1);
         }
     }
 

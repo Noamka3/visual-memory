@@ -23,7 +23,7 @@ class HttpAiServiceClientBodyLimitTest {
     private static final byte[] UP_BODY =
             "{\"status\":\"UP\",\"checks\":{\"database\":\"UP\"}}".getBytes(StandardCharsets.UTF_8);
     private static final Duration TIMEOUT = Duration.ofSeconds(5);
-    private static final Duration UPPER_BOUND = Duration.ofSeconds(2);
+    private static final String TOO_LARGE = "Invalid AI service response: body exceeds 64 KiB.";
 
     private final AiServiceStub stub = AiServiceStub.start();
     private HttpClient httpClient;
@@ -65,6 +65,25 @@ class HttpAiServiceClientBodyLimitTest {
         };
     }
 
+    /** Declares a body of this length and closes the connection without sending any of it. */
+    private static HttpHandler declaredButNeverSent(int declaredLength) {
+        return exchange -> {
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, declaredLength);
+            exchange.close();
+        };
+    }
+
+    /** Sends the start of a chunked body and never ends it, as an endless body would. */
+    private static HttpHandler chunkedAndNeverEnded(byte[] start) {
+        return exchange -> {
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, 0);
+            exchange.getResponseBody().write(start);
+            exchange.getResponseBody().flush();
+        };
+    }
+
     @Test
     void acceptsABodyOfExactlyTheLimit() {
         stub.on("/health/ready", AiServiceStub.json(200, new String(paddedBody(LIMIT), StandardCharsets.UTF_8)));
@@ -72,13 +91,14 @@ class HttpAiServiceClientBodyLimitTest {
         assertThat(client().checkReadiness().isReady()).isTrue();
     }
 
+    /** No byte of the body arrives: a client that needed the body would report a broken connection. */
     @Test
-    void rejectsADeclaredLengthAboveTheLimitWithoutReadingIt() {
-        stub.on("/health/ready", AiServiceStub.json(200, new String(paddedBody(LIMIT + 1), StandardCharsets.UTF_8)));
+    void rejectsADeclaredLengthAboveTheLimitFromTheHeaderAlone() {
+        stub.on("/health/ready", declaredButNeverSent(LIMIT + 1));
 
         assertThatThrownBy(client()::checkReadiness)
                 .isInstanceOf(AiServiceInvalidResponseException.class)
-                .hasMessage("Invalid AI service response: body exceeds 64 KiB.");
+                .hasMessage(TOO_LARGE);
     }
 
     @Test
@@ -87,16 +107,16 @@ class HttpAiServiceClientBodyLimitTest {
 
         assertThatThrownBy(client()::checkReadiness)
                 .isInstanceOf(AiServiceInvalidResponseException.class)
-                .hasMessage("Invalid AI service response: body exceeds 64 KiB.");
+                .hasMessage(TOO_LARGE);
     }
 
+    /** The body never ends: a client that read to its end would end in the read timeout. */
     @Test
-    void stopsReadingAHugeBodyAtTheLimit() {
-        stub.on("/health/ready", chunked(paddedBody(40 * 1024 * 1024)));
+    void stopsReadingAtTheLimitWithoutWaitingForTheEndOfTheBody() {
+        stub.on("/health/ready", chunkedAndNeverEnded(paddedBody(LIMIT + 1)));
 
-        long started = System.nanoTime();
-        assertThatThrownBy(client()::checkReadiness).isInstanceOf(AiServiceInvalidResponseException.class);
-
-        assertThat(Duration.ofNanos(System.nanoTime() - started)).isLessThan(UPPER_BOUND);
+        assertThatThrownBy(client()::checkReadiness)
+                .isInstanceOf(AiServiceInvalidResponseException.class)
+                .hasMessage(TOO_LARGE);
     }
 }

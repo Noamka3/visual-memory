@@ -9,6 +9,9 @@ import java.net.http.HttpClient;
 import java.time.Duration;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.springframework.boot.context.properties.bind.validation.BindValidationException;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.web.client.RestClient;
 
@@ -68,6 +71,23 @@ class AiServiceClientConfigurationTest {
         });
 
         assertThat(httpClient.get().isTerminated()).isTrue();
+    }
+
+    @Test
+    void theHttpClientBeanUsesTheConfiguredConnectTimeout() {
+        contextRunner.run(context ->
+                assertThat(context.getBean(HttpClient.class).connectTimeout()).contains(Duration.ofSeconds(1)));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"app.ai-service.read-timeout=10m, readTimeout", "app.ai-service.connect-timeout=10ms, connectTimeout"})
+    void aTimeoutOutsideItsRangeStopsTheStartup(String setting, String field) {
+        contextRunner.withPropertyValues(setting).run(context -> {
+            assertThat(context).hasFailed();
+            assertThat(context.getStartupFailure()).rootCause()
+                    .isInstanceOf(BindValidationException.class)
+                    .hasMessageContaining("on field '" + field + "'");
+        });
     }
 
     @Test

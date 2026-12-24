@@ -205,6 +205,7 @@ class HttpAiServiceClientTest {
         "503 | {\"status\":\"UP\",\"checks\":{\"database\":\"UP\"}}        | 503 but UP",
         "200 | {\"status\":\"UP\",\"checks\":{\"database\":\"DOWN\"}}      | UP with a DOWN check",
         "503 | {\"status\":\"DOWN\",\"checks\":{\"database\":\"UP\"}}      | DOWN with all checks UP",
+        "503 | {\"status\":\"DOWN\",\"checks\":{\"database\":null}}        | 503 with a check without status",
     })
     void rejectsIncompleteOrContradictoryReadiness(int status, String body, String description) {
         respondToReadiness(HttpStatus.valueOf(status), MediaType.APPLICATION_JSON, body);
@@ -220,6 +221,7 @@ class HttpAiServiceClientTest {
         "{\"status\":\"UP\"}                              | service missing",
         "{\"status\":\"UP\",\"service\":\" \"}            | service blank",
         "{\"service\":\"ai-service\"}                     | status missing",
+        "null                                             | JSON null body",
     })
     void rejectsIncompleteOrContradictoryLiveness(String body, String description) {
         respondToLiveness(HttpStatus.OK, body);

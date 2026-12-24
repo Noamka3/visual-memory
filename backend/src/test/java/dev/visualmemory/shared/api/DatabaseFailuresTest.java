@@ -41,6 +41,10 @@ class DatabaseFailuresTest {
         assertThat(DatabaseFailures.sqlState(wrapped(new SQLException("no state")))).isEmpty();
         assertThat(DatabaseFailures.sqlState(wrapped(new SQLException("x", "secret value")))).isEmpty();
         assertThat(DatabaseFailures.sqlState(wrapped(new SQLException("x", "2350")))).isEmpty();
+        // A code must be the whole state, not merely appear in it.
+        assertThat(DatabaseFailures.sqlState(wrapped(new SQLException("x", "235140")))).isEmpty();
+        assertThat(DatabaseFailures.sqlState(wrapped(new SQLException("x", "x23514")))).isEmpty();
+        assertThat(DatabaseFailures.sqlState(wrapped(new SQLException("x", "Failing row 23514")))).isEmpty();
         assertThat(DatabaseFailures.sqlState(new IllegalStateException("x"))).isEmpty();
         assertThat(DatabaseFailures.sqlState(null)).isEmpty();
         assertThat(DatabaseFailures.sqlState(nested(DatabaseFailures.MAX_CAUSE_DEPTH, new SQLException("x", "08006"))))

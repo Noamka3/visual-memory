@@ -89,7 +89,8 @@ class DatabaseIntegrationTest {
     @Test
     void backendAppHasNoElevatedRoleAttributes() {
         Boolean elevated = jdbc.queryForObject(
-                "select rolsuper or rolcreatedb or rolcreaterole or rolbypassrls from pg_roles where rolname = current_user",
+                "select rolsuper or rolcreatedb or rolcreaterole or rolreplication or rolbypassrls"
+                        + " from pg_roles where rolname = current_user",
                 Boolean.class);
         assertThat(elevated).isFalse();
     }

@@ -52,6 +52,15 @@ def test_readiness_endpoint_is_up_with_a_reachable_database(settings: Settings) 
     assert response.json() == {"status": "UP", "checks": {"database": "UP"}}
 
 
+def test_readiness_endpoint_stays_up_for_more_requests_than_the_concurrency_limit(settings: Settings) -> None:
+    requests = settings.db_readiness_max_concurrency + 1
+
+    with TestClient(create_app(settings)) as client:
+        status_codes = [client.get("/health/ready").status_code for _ in range(requests)]
+
+    assert status_codes == [200] * requests
+
+
 def test_readiness_is_up_through_a_healthy_proxy(isolated_database: IsolatedDatabase, settings: Settings) -> None:
     with stalling_proxy(isolated_database.host, isolated_database.port, stall_queries=False) as proxy:
         assert create_database_health_check(through(proxy, settings)).is_ready() is True
@@ -129,6 +138,10 @@ def test_authentication_failure_is_reported_without_credentials(
     assert response.status_code == 503
     assert response.json() == {"status": "DOWN", "checks": {"database": "DOWN"}}
     assert "OperationalError" in caplog.text
+    # Other libraries log at DEBUG too; only the application's own warning is compared. psycopg gives
+    # no SQLSTATE for a failed connection attempt, a rejected password included.
+    readiness_warnings = [record.getMessage() for record in caplog.records if record.name == "app.db.health"]
+    assert readiness_warnings == ["Database readiness check failed: OperationalError (sqlstate=None)"]
     secrets = (wrong_password, isolated_database.ai_password, isolated_database.admin_password)
     assert leaked_secrets(caplog.text, secrets) == []
     assert leaked_secrets(response.text, secrets) == []
