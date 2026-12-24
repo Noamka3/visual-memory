@@ -44,6 +44,15 @@ def leaked_secrets(text: str, secrets: tuple[str, ...]) -> list[int]:
     return [position for position, secret in enumerate(secrets) if secret in text]
 
 
+def leaked_pieces(text: str, secret: str, length: int = 4) -> list[int]:
+    """Start positions of the parts of the secret, `length` characters long, that occur in text.
+
+    Finds a secret that was printed only in part, which leaked_secrets cannot. Assert on it the
+    same way (``== []``).
+    """
+    return [start for start in range(len(secret) - length + 1) if secret[start : start + length] in text]
+
+
 def unused_local_port() -> int:
     """A local port with nothing listening on it (connections are refused immediately)."""
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:

@@ -12,10 +12,16 @@ class Settings(BaseSettings):
 
     No env_file is configured on purpose: the repository's root .env holds credentials
     for other components and must not be loaded into this service.
-    The database password is a SecretStr, so it is masked in repr, logs and errors.
+
+    The database password is a SecretStr, so a printed Settings object masks it. A rejected
+    configuration is another matter: pydantic's error would quote the rejected input, which can be
+    a secret typed into the wrong variable, or every setting when a rule across settings fails.
+    hide_input_in_errors keeps the input out of the error's text, and so out of tracebacks and
+    logs. The error object still carries it: errors() and json() return the input unless they are
+    called with include_input=False.
     """
 
-    model_config = SettingsConfigDict(frozen=True, extra="ignore")
+    model_config = SettingsConfigDict(frozen=True, extra="ignore", hide_input_in_errors=True)
 
     service_name: str = "ai-service"
     app_env: Literal["dev", "test"] = "dev"

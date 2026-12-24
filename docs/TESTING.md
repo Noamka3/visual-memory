@@ -269,6 +269,7 @@ Test passwords are random per run, so no pattern scan can recognize them. The te
 - E2E service logs are redacted (`[REDACTED]`) when each process stops. The leak assertions run on the original log before redaction.
 - pytest JUnit reports are written with `junit_logging=no`, so captured logs are not included.
 - These checks and the redaction look for a secret's complete value. Output that held only a part of a password would pass the checks, and the redaction would leave that part in the log.
+- The configuration tests are the exception. `tests/core/test_rejected_configuration.py` rejects made-up ai-service configurations, in the process and by running the two commands that build the settings (the service start and `alembic current`) as child processes whose database address is one where nothing listens. `leaked_pieces` (`tests/conftest.py`) then looks in everything they print for any four characters of a made-up secret, so a value printed only in part is found too.
 
 In CI, `.github/scripts/check-no-credentials.sh` is the second line of defence. It scans reports and logs for structured credentials (key=value secrets, credentials in URLs, private keys, tokens) before upload. You can run it locally on any path, e.g. `.github/scripts/check-no-credentials.sh backend/target/surefire-reports`.
 
