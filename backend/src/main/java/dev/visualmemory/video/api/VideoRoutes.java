@@ -5,9 +5,10 @@ import jakarta.servlet.http.HttpServletRequest;
 import java.net.URI;
 
 /**
- * The video API's routes, and the URLs built from them. Every URL is relative to the backend's
- * base URL and is built only from these constants and a video id: never from the request's
- * {@code Host} or forwarding headers, which a client controls.
+ * The video API's routes, the URLs built from them, and the check for the path parameters that
+ * route matching ignores. Every URL is relative to the backend's base URL and is built only from
+ * these constants and a video id: never from the request's {@code Host} or forwarding headers,
+ * which a client controls.
  */
 final class VideoRoutes {
 

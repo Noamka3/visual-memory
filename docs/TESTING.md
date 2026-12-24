@@ -24,8 +24,8 @@ Run from the repository root:
 (cd ai-service && uv sync --locked)
 # ai-service: unit + integration (default selection; E2E is excluded)
 (cd ai-service && uv run pytest)
-# ai-service: unit tests only (no Docker)
-(cd ai-service && uv run pytest -m "not integration")
+# ai-service: unit tests only (no Docker). A -m given here replaces the default -m 'not e2e', so it repeats it.
+(cd ai-service && uv run pytest -m "not integration and not e2e")
 
 # End-to-end: build the backend jar, then run the E2E tests
 (cd backend && ./mvnw -q -DskipTests package)
