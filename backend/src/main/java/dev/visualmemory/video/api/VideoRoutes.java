@@ -1,6 +1,7 @@
 package dev.visualmemory.video.api;
 
 import dev.visualmemory.video.domain.VideoId;
+import jakarta.servlet.http.HttpServletRequest;
 import java.net.URI;
 
 /**
@@ -25,5 +26,10 @@ final class VideoRoutes {
     /** Where the video's content is served ({@link #VIDEO_CONTENT}). */
     static String playbackUrl(VideoId id) {
         return VIDEOS + "/" + id.value() + "/content";
+    }
+
+    /** {@code /api/v1/videos;name=value}: Spring ignores the part after ';' when matching the route. */
+    static boolean hasPathParameters(HttpServletRequest request) {
+        return request.getRequestURI().indexOf(';') >= 0;
     }
 }

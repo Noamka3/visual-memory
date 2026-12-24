@@ -3,10 +3,10 @@ package dev.visualmemory.video.infrastructure;
 import static java.nio.file.StandardOpenOption.CREATE_NEW;
 import static java.nio.file.StandardOpenOption.WRITE;
 
-import dev.visualmemory.video.application.VideoContentReadException;
 import dev.visualmemory.video.application.VideoFileStorage;
 import dev.visualmemory.video.application.VideoFileTooLargeException;
 import dev.visualmemory.video.application.VideoStorageException;
+import dev.visualmemory.video.application.VideoUploadReadException;
 import dev.visualmemory.video.domain.StorageKey;
 import java.io.IOException;
 import java.io.InputStream;
@@ -202,7 +202,7 @@ public final class LocalVideoFileStorage implements VideoFileStorage {
         try {
             return content.read(bytes, 0, request);
         } catch (IOException ex) {
-            throw new VideoContentReadException("could not read the video content for storage key " + key, ex);
+            throw new VideoUploadReadException("could not read the video content for storage key " + key, ex);
         }
     }
 

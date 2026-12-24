@@ -67,17 +67,30 @@ final class RequestedRange {
         }
     }
 
-    /** {@code first-last}, {@code first-} (no last) or, with {@code suffix}, the last {@code first} bytes. */
-    private record Spec(long first, long last, boolean suffix) {
+    /** One element of the range list, in the two forms RFC 9110 defines. */
+    private sealed interface Spec permits IntRange, SuffixRange {
 
-        Optional<Part> within(long size) {
-            if (suffix) {
-                return first == 0 ? Optional.empty() : Optional.of(new Part(Math.max(0, size - first), size - 1));
-            }
+        Optional<Part> within(long size);
+    }
+
+    /** {@code first-last}, or {@code first-} to the end of the file when {@code last} is {@link #NO_END}. */
+    private record IntRange(long first, long last) implements Spec {
+
+        @Override
+        public Optional<Part> within(long size) {
             if (first >= size) {
                 return Optional.empty();
             }
             return Optional.of(new Part(first, last == NO_END ? size - 1 : Math.min(last, size - 1)));
+        }
+    }
+
+    /** {@code -length}: the last {@code length} bytes of the file. */
+    private record SuffixRange(long length) implements Spec {
+
+        @Override
+        public Optional<Part> within(long size) {
+            return length == 0 ? Optional.empty() : Optional.of(new Part(Math.max(0, size - length), size - 1));
         }
     }
 
@@ -142,17 +155,17 @@ final class RequestedRange {
         if (intRange.matches()) {
             BigInteger first = new BigInteger(intRange.group(1));
             if (intRange.group(2).isEmpty()) {
-                return new Spec(position(first), NO_END, false);
+                return new IntRange(position(first), NO_END);
             }
             BigInteger last = new BigInteger(intRange.group(2));
             if (last.compareTo(first) < 0) {
                 throw new InvalidCatalogRequestException(INVALID_RANGE);
             }
-            return new Spec(position(first), position(last), false);
+            return new IntRange(position(first), position(last));
         }
         Matcher suffixRange = SUFFIX_RANGE.matcher(text);
         if (suffixRange.matches()) {
-            return new Spec(position(new BigInteger(suffixRange.group(1))), NO_END, true);
+            return new SuffixRange(position(new BigInteger(suffixRange.group(1))));
         }
         throw new InvalidCatalogRequestException(INVALID_RANGE);
     }

@@ -42,10 +42,11 @@ final class VideoCatalogParameters {
         for (String parameter : parameters(request.getQueryString())) {
             int separator = parameter.indexOf('=');
             String name = separator < 0 ? parameter : parameter.substring(0, separator);
+            String value = separator < 0 ? "" : parameter.substring(separator + 1);
             if (name.equals(PAGE)) {
-                page = onlyOnce(page, number(parameter, separator));
+                page = onlyOnce(page, number(value));
             } else if (name.equals(SIZE)) {
-                size = onlyOnce(size, number(parameter, separator));
+                size = onlyOnce(size, number(value));
             } else {
                 throw new InvalidCatalogRequestException(UNEXPECTED_PARAMETER);
             }
@@ -60,7 +61,7 @@ final class VideoCatalogParameters {
 
     /** The id from the path, in canonical UUID form (either letter case); no parameters at all. */
     static VideoId videoId(HttpServletRequest request, String id) {
-        if (request.getQueryString() != null || hasPathParameters(request)) {
+        if (request.getQueryString() != null || VideoRoutes.hasPathParameters(request)) {
             throw new InvalidCatalogRequestException(UNEXPECTED_PARAMETER);
         }
         if (id == null || !CANONICAL_UUID.matcher(id).matches()) {
@@ -74,11 +75,11 @@ final class VideoCatalogParameters {
         if (queryString == null || queryString.isEmpty()) {
             return new String[0];
         }
+        // -1 keeps empty elements ("?page=1&", "?&"): their name is empty, so they are rejected.
         return queryString.split("&", -1);
     }
 
-    private static int number(String parameter, int separator) {
-        String value = separator < 0 ? "" : parameter.substring(separator + 1);
+    private static int number(String value) {
         if (!NUMBER.matcher(value).matches()) {
             throw new InvalidCatalogRequestException(INVALID_PAGINATION);
         }
@@ -93,13 +94,8 @@ final class VideoCatalogParameters {
     }
 
     private static void requireNoPathParameters(HttpServletRequest request) {
-        if (hasPathParameters(request)) {
+        if (VideoRoutes.hasPathParameters(request)) {
             throw new InvalidCatalogRequestException(UNEXPECTED_PARAMETER);
         }
-    }
-
-    /** {@code /api/v1/videos;name=value}: Spring ignores the part after ';' when matching the route. */
-    private static boolean hasPathParameters(HttpServletRequest request) {
-        return request.getRequestURI().indexOf(';') >= 0;
     }
 }

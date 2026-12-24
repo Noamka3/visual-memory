@@ -11,12 +11,12 @@ import java.util.regex.Pattern;
  */
 public record StorageKey(String value) {
 
-    private static final Pattern FORMAT = Pattern.compile(
+    private static final Pattern VALID_KEY = Pattern.compile(
             "videos/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\.(mp4|webm)");
 
     public StorageKey {
         Objects.requireNonNull(value, "storage key is required");
-        if (!FORMAT.matcher(value).matches()) {
+        if (!VALID_KEY.matcher(value).matches()) {
             throw new IllegalArgumentException("storage key has an invalid format");
         }
     }

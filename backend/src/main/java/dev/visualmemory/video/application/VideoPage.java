@@ -23,6 +23,6 @@ public record VideoPage(List<Video> items, VideoPageRequest request, long totalI
 
     /** Pages needed to hold {@code totalItems} at this page size; 0 for an empty catalog. */
     public long totalPages() {
-        return (totalItems + request.size() - 1) / request.size();
+        return Math.ceilDiv(totalItems, request.size());
     }
 }

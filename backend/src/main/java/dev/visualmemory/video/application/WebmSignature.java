@@ -144,6 +144,8 @@ final class WebmSignature {
     private static final class MalformedHeader extends Exception {
 
         MalformedHeader() {
+            // No message, cause, suppression or stack trace: it only steers control flow, and it
+            // stays cheap on a path that parses untrusted uploads.
             super(null, null, false, false);
         }
     }

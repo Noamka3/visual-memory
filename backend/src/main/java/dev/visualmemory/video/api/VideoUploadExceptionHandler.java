@@ -3,10 +3,10 @@ package dev.visualmemory.video.api;
 import dev.visualmemory.shared.api.ApiProblem;
 import dev.visualmemory.shared.api.DatabaseFailures;
 import dev.visualmemory.shared.api.ServerErrorLog;
-import dev.visualmemory.video.application.VideoContentReadException;
 import dev.visualmemory.video.application.VideoFileTooLargeException;
 import dev.visualmemory.video.application.VideoStorageException;
 import dev.visualmemory.video.application.VideoUploadOutcomeUnknownException;
+import dev.visualmemory.video.application.VideoUploadReadException;
 import dev.visualmemory.video.application.VideoUploadRejectedException;
 import dev.visualmemory.video.domain.VideoTitle;
 import jakarta.servlet.http.HttpServletRequest;
@@ -22,8 +22,9 @@ import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 
 /**
- * Maps the video API's failures to problem details (ARCHITECTURE §11.5). Runs before the global
- * handler and only for the video controllers. It never sees errors raised before a controller is
+ * Maps the upload endpoint's failures to problem details (ARCHITECTURE §11.5). Runs before the
+ * global handler and only for {@link VideoUploadController}; the catalog and content endpoints
+ * have {@link VideoCatalogExceptionHandler}. It never sees errors raised before a controller is
  * chosen (multipart parsing, unknown route, wrong method or media type): Spring applies an advice
  * restricted to some controllers only when there is a handler. Those are the global handler's.
  *
@@ -36,9 +37,9 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
  */
 @RestControllerAdvice(assignableTypes = VideoUploadController.class)
 @Order(Ordered.HIGHEST_PRECEDENCE)
-class VideoApiExceptionHandler {
+class VideoUploadExceptionHandler {
 
-    private static final Logger log = LoggerFactory.getLogger(VideoApiExceptionHandler.class);
+    private static final Logger log = LoggerFactory.getLogger(VideoUploadExceptionHandler.class);
 
     @ExceptionHandler(InvalidUploadRequestException.class)
     ProblemDetail invalidRequest(InvalidUploadRequestException ex, HttpServletRequest request) {
@@ -63,12 +64,12 @@ class VideoApiExceptionHandler {
 
     @ExceptionHandler(VideoFileTooLargeException.class)
     ProblemDetail tooLarge(VideoFileTooLargeException ex, HttpServletRequest request) {
-        return clientError(HttpStatus.CONTENT_TOO_LARGE, "UPLOAD_TOO_LARGE",
+        return clientError(HttpStatus.CONTENT_TOO_LARGE, ApiProblem.UPLOAD_TOO_LARGE,
                 ApiProblem.TOO_LARGE_DETAIL, request);
     }
 
-    @ExceptionHandler(VideoContentReadException.class)
-    ProblemDetail contentUnreadable(VideoContentReadException ex, HttpServletRequest request) {
+    @ExceptionHandler(VideoUploadReadException.class)
+    ProblemDetail contentUnreadable(VideoUploadReadException ex, HttpServletRequest request) {
         return serverError(HttpStatus.INTERNAL_SERVER_ERROR, ApiProblem.UPLOAD_FAILED, ApiProblem.UPLOAD_FAILED_DETAIL,
                 ex, request);
     }

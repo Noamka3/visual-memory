@@ -1,6 +1,6 @@
 package dev.visualmemory.shared.api;
 
-import java.util.StringJoiner;
+import java.util.stream.Collectors;
 import org.slf4j.Logger;
 
 /**
@@ -24,12 +24,8 @@ public final class ServerErrorLog {
     }
 
     static String causeClasses(Throwable failure) {
-        StringJoiner classes = new StringJoiner(" <- ");
-        Throwable current = failure;
-        for (int depth = 0; current != null && depth < MAX_CAUSE_DEPTH; depth++) {
-            classes.add(current.getClass().getName());
-            current = current.getCause();
-        }
-        return classes.toString();
+        return CauseChain.of(failure, MAX_CAUSE_DEPTH).stream()
+                .map(cause -> cause.getClass().getName())
+                .collect(Collectors.joining(" <- "));
     }
 }

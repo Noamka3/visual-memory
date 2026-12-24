@@ -8,9 +8,9 @@ package dev.visualmemory.video.application;
  * that disconnects mid-upload therefore fails the multipart parsing, which is classified as the
  * client's fault (ARCHITECTURE §11.5); it does not cause this exception.
  */
-public class VideoContentReadException extends VideoStorageException {
+public class VideoUploadReadException extends VideoStorageException {
 
-    public VideoContentReadException(String message, Throwable cause) {
+    public VideoUploadReadException(String message, Throwable cause) {
         super(message, cause);
     }
 }

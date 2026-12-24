@@ -82,7 +82,7 @@ public final class VideoUploadValidator {
     }
 
     private static VideoFormat parseDeclaredFormat(String contentType) {
-        String mediaType = contentType == null ? "" : withoutParameters(contentType);
+        String mediaType = contentType == null ? "" : normalizedMediaType(contentType);
         return Arrays.stream(VideoFormat.values())
                 .filter(format -> format.mimeType().equals(mediaType))
                 .findFirst()
@@ -90,8 +90,11 @@ public final class VideoUploadValidator {
                         UNSUPPORTED_CONTENT_TYPE, "content type must be video/mp4 or video/webm"));
     }
 
-    /** Drops parameters and the optional whitespace HTTP allows (space and tab only). */
-    private static String withoutParameters(String contentType) {
+    /**
+     * The media type in lower case, without parameters and without the optional whitespace HTTP
+     * allows around it (space and tab only).
+     */
+    private static String normalizedMediaType(String contentType) {
         int parameters = contentType.indexOf(';');
         String mediaType = parameters < 0 ? contentType : contentType.substring(0, parameters);
         return trimSpacesAndTabs(mediaType).toLowerCase(Locale.ROOT);
@@ -118,7 +121,7 @@ public final class VideoUploadValidator {
         try {
             return content.readNBytes(PREFIX_BYTES);
         } catch (IOException ex) {
-            throw new VideoContentReadException("could not read the video content", ex);
+            throw new VideoUploadReadException("could not read the video content", ex);
         }
     }
 

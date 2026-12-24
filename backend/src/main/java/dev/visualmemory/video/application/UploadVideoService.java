@@ -83,7 +83,7 @@ public class UploadVideoService {
      * @throws IllegalStateException               if called inside an active transaction
      * @throws VideoUploadRejectedException        if the title, content type or content is invalid
      * @throws VideoFileTooLargeException          if the content is larger than the upload limit
-     * @throws VideoContentReadException           if reading {@code content} failed
+     * @throws VideoUploadReadException            if reading {@code content} failed
      * @throws VideoStorageException               if the file could not be stored
      * @throws VideoUploadOutcomeUnknownException  if the commit failed and its outcome is unknown
      */

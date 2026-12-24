@@ -31,7 +31,7 @@ public interface VideoFileStorage {
      *   <li>An existing file is never overwritten: storing to a used key fails.</li>
      *   <li>At most {@code maxBytes + 1} bytes are read. More than {@code maxBytes} fails with
      *       {@link VideoFileTooLargeException}; empty content fails too.</li>
-     *   <li>A failure while reading {@code content} throws {@link VideoContentReadException}, so it
+     *   <li>A failure while reading {@code content} throws {@link VideoUploadReadException}, so it
      *       can be told apart from a storage failure.</li>
      *   <li>The caller owns {@code content} and closes it.</li>
      * </ul>

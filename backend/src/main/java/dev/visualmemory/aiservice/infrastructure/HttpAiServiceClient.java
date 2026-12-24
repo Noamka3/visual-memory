@@ -32,6 +32,9 @@ public class HttpAiServiceClient implements AiServiceClient {
     static final String READINESS_PATH = "/health/ready";
     static final int MAX_CAUSE_DEPTH = 16;
 
+    /** {@code exchange} closes the response after the function, also when it throws. */
+    private static final boolean CLOSE_RESPONSE = true;
+
     private static final Logger log = LoggerFactory.getLogger(HttpAiServiceClient.class);
     private static final Set<HttpStatusCode> LIVENESS_STATUSES = Set.of(HttpStatus.OK);
     private static final Set<HttpStatusCode> READINESS_STATUSES = Set.of(HttpStatus.OK, HttpStatus.SERVICE_UNAVAILABLE);
@@ -67,7 +70,7 @@ public class HttpAiServiceClient implements AiServiceClient {
                         requireExpectedStatus(status, expectedStatuses);
                         requireJson(status, response);
                         return validator.apply(status, bodyReader.read(response, bodyType));
-                    }, true);
+                    }, CLOSE_RESPONSE);
         } catch (AiServiceException ex) {
             throw logged(path, ex);
         } catch (RestClientException ex) {

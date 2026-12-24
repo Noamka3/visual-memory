@@ -67,8 +67,11 @@ final class StoredBytes extends FilterInputStream {
 
     @Override
     public int read(byte[] buffer, int offset, int length) throws IOException {
-        if (remaining == 0 || length == 0) {
-            return remaining == 0 ? -1 : 0;
+        if (remaining == 0) {
+            return -1; // every promised byte has been read
+        }
+        if (length == 0) {
+            return 0; // InputStream contract for a zero-length read
         }
         int read;
         try {

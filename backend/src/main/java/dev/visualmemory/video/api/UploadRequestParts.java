@@ -31,30 +31,26 @@ record UploadRequestParts(String title, Part file) {
     static final String FILE = "file";
 
     static UploadRequestParts from(HttpServletRequest request) throws IOException, ServletException {
-        if (request.getQueryString() != null || hasPathParameters(request)) {
+        if (request.getQueryString() != null || VideoRoutes.hasPathParameters(request)) {
             throw new InvalidUploadRequestException(UNEXPECTED_FIELD);
         }
-        Part title = null;
-        Part file = null;
+        Part titlePart = null;
+        Part filePart = null;
         for (Part part : request.getParts()) {
             boolean isFile = part.getSubmittedFileName() != null;
             if (TITLE.equals(part.getName()) && !isFile) {
-                title = onlyOne(title, part);
+                titlePart = onlyOne(titlePart, part);
             } else if (FILE.equals(part.getName()) && isFile) {
-                file = onlyOne(file, part);
+                filePart = onlyOne(filePart, part);
             } else {
                 throw new InvalidUploadRequestException(UNEXPECTED_FIELD);
             }
         }
-        if (title == null || file == null) {
+        if (titlePart == null || filePart == null) {
             throw new InvalidUploadRequestException(MISSING_FIELD);
         }
-        return new UploadRequestParts(request.getParameter(TITLE), file);
-    }
-
-    /** {@code /api/v1/videos;name=value}: Spring ignores the part after ';' when matching the route. */
-    private static boolean hasPathParameters(HttpServletRequest request) {
-        return request.getRequestURI().indexOf(';') >= 0;
+        // The container decodes text parts into parameters; the checks above leave exactly one 'title'.
+        return new UploadRequestParts(request.getParameter(TITLE), filePart);
     }
 
     private static Part onlyOne(Part found, Part part) {

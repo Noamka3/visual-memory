@@ -20,10 +20,10 @@ import dev.visualmemory.ingestion.domain.JobId;
 import dev.visualmemory.support.LogEvents;
 import dev.visualmemory.video.application.UploadVideoService;
 import dev.visualmemory.video.application.UploadedVideo;
-import dev.visualmemory.video.application.VideoContentReadException;
 import dev.visualmemory.video.application.VideoFileTooLargeException;
 import dev.visualmemory.video.application.VideoStorageException;
 import dev.visualmemory.video.application.VideoUploadOutcomeUnknownException;
+import dev.visualmemory.video.application.VideoUploadReadException;
 import dev.visualmemory.video.application.VideoUploadRejectedException;
 import dev.visualmemory.video.application.VideoUploadRejectedException.Reason;
 import dev.visualmemory.video.domain.VideoId;
@@ -297,7 +297,7 @@ class VideoUploadControllerTest {
                 Arguments.of(rejected(Reason.UNRECOGNIZED_CONTENT), 415, "UNRECOGNIZED_CONTENT"),
                 Arguments.of(rejected(Reason.CONTENT_TYPE_MISMATCH), 400, "CONTENT_TYPE_MISMATCH"),
                 Arguments.of(new VideoFileTooLargeException(10), 413, "UPLOAD_TOO_LARGE"),
-                Arguments.of(new VideoContentReadException(MARKER, new IOException(MARKER)), 500, "UPLOAD_FAILED"),
+                Arguments.of(new VideoUploadReadException(MARKER, new IOException(MARKER)), 500, "UPLOAD_FAILED"),
                 Arguments.of(new VideoStorageException(MARKER, new IOException(MARKER)), 500, "STORAGE_FAILED"),
                 Arguments.of(new CannotCreateTransactionException(MARKER, new SQLTransientConnectionException(MARKER)), 503,
                         "DATABASE_UNAVAILABLE"),

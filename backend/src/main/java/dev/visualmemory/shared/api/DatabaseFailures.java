@@ -37,17 +37,7 @@ public final class DatabaseFailures {
     }
 
     public static boolean isUnavailable(Throwable failure) {
-        Throwable current = failure;
-        for (int depth = 0; current != null && depth < MAX_CAUSE_DEPTH; depth++) {
-            if (current instanceof DataAccessResourceFailureException
-                    || current instanceof SQLTransientConnectionException
-                    || current instanceof SQLNonTransientConnectionException
-                    || current instanceof SQLException sql && isConnectionState(sql.getSQLState())) {
-                return true;
-            }
-            current = current.getCause();
-        }
-        return false;
+        return CauseChain.of(failure, MAX_CAUSE_DEPTH).stream().anyMatch(DatabaseFailures::meansUnavailable);
     }
 
     /**
@@ -55,15 +45,20 @@ public final class DatabaseFailures {
      * of five upper-case letters or digits: a code, safe to log, unlike the exception's message.
      */
     public static Optional<String> sqlState(Throwable failure) {
-        Throwable current = failure;
-        for (int depth = 0; current != null && depth < MAX_CAUSE_DEPTH; depth++) {
-            if (current instanceof SQLException sql) {
+        for (Throwable cause : CauseChain.of(failure, MAX_CAUSE_DEPTH)) {
+            if (cause instanceof SQLException sql) {
                 String state = sql.getSQLState();
                 return state != null && SQL_STATE.matcher(state).matches() ? Optional.of(state) : Optional.empty();
             }
-            current = current.getCause();
         }
         return Optional.empty();
+    }
+
+    private static boolean meansUnavailable(Throwable cause) {
+        return cause instanceof DataAccessResourceFailureException
+                || cause instanceof SQLTransientConnectionException
+                || cause instanceof SQLNonTransientConnectionException
+                || (cause instanceof SQLException sql && isConnectionState(sql.getSQLState()));
     }
 
     private static boolean isConnectionState(String sqlState) {

@@ -42,7 +42,7 @@ public class VideoContentService {
      */
     public VideoContent locate(VideoId id) {
         Objects.requireNonNull(id, "video id is required");
-        Video video = snapshot.of(() -> videos.findById(id)).orElseThrow(VideoNotFoundException::new);
+        Video video = snapshot.read(() -> videos.findById(id)).orElseThrow(VideoNotFoundException::new);
         Resource file;
         long storedBytes;
         try {

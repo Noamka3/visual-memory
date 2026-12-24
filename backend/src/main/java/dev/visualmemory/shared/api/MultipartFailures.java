@@ -55,13 +55,8 @@ public final class MultipartFailures {
     }
 
     private static boolean hasClientFaultCause(Throwable failure) {
-        Throwable current = failure;
-        for (int depth = 0; current != null && depth < MAX_CAUSE_DEPTH; depth++) {
-            if (current instanceof MultipartStream.MalformedStreamException || current instanceof BadRequestException) {
-                return true;
-            }
-            current = current.getCause();
-        }
-        return false;
+        return CauseChain.of(failure, MAX_CAUSE_DEPTH).stream()
+                .anyMatch(cause -> cause instanceof MultipartStream.MalformedStreamException
+                        || cause instanceof BadRequestException);
     }
 }

@@ -264,11 +264,11 @@ class VideoUploadValidatorTest {
         }
 
         @Test
-        void aReadFailureInThePrefixIsAContentReadFailure() {
+        void aReadFailureInThePrefixIsAnUploadReadFailure() {
             IOException broken = new IOException("connection reset");
 
             assertThatThrownBy(() -> validator.validate(TITLE, "video/mp4", new FailingStream(mp4(10), broken)))
-                    .isExactlyInstanceOf(VideoContentReadException.class)
+                    .isExactlyInstanceOf(VideoUploadReadException.class)
                     .hasMessage("could not read the video content")
                     .hasCause(broken);
         }

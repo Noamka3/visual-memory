@@ -44,7 +44,7 @@ public class VideoCatalogService {
     /** One page, newest first, and the number of videos in the catalog at the same moment. */
     public VideoPage list(VideoPageRequest request) {
         Objects.requireNonNull(request, "page request is required");
-        return snapshot.of(() -> {
+        return snapshot.read(() -> {
             List<Video> items = videos.findNewestFirst(request.offset(), request.size());
             return new VideoPage(items, request, videos.count());
         });
@@ -57,7 +57,7 @@ public class VideoCatalogService {
      */
     public VideoDetails details(VideoId id) {
         Objects.requireNonNull(id, "video id is required");
-        Optional<VideoDetails> details = snapshot.of(() -> videos.findById(id).map(this::withLatestJob));
+        Optional<VideoDetails> details = snapshot.read(() -> videos.findById(id).map(this::withLatestJob));
         return details.orElseThrow(VideoNotFoundException::new);
     }
 

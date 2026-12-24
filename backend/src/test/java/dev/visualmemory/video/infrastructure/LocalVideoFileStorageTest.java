@@ -10,9 +10,9 @@ import static org.assertj.core.api.Assertions.catchThrowable;
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
 
 import dev.visualmemory.support.LogEvents;
-import dev.visualmemory.video.application.VideoContentReadException;
 import dev.visualmemory.video.application.VideoFileTooLargeException;
 import dev.visualmemory.video.application.VideoStorageException;
+import dev.visualmemory.video.application.VideoUploadReadException;
 import dev.visualmemory.video.domain.StorageKey;
 import dev.visualmemory.video.domain.VideoFormat;
 import dev.visualmemory.video.domain.VideoId;
@@ -161,7 +161,7 @@ class LocalVideoFileStorageTest {
             InputStream content = new FailingStream(200_000, broken);
 
             assertThatThrownBy(() -> storage.store(key, content, NO_LIMIT))
-                    .isExactlyInstanceOf(VideoContentReadException.class)
+                    .isExactlyInstanceOf(VideoUploadReadException.class)
                     .hasMessage("could not read the video content for storage key " + key)
                     .hasCause(broken);
 
@@ -178,7 +178,7 @@ class LocalVideoFileStorageTest {
             assertThatThrownBy(() -> storage.store(newKey(VideoFormat.MP4), new PatternStream(50), 10))
                     .isInstanceOf(VideoFileTooLargeException.class);
             assertThatThrownBy(() -> storage.store(newKey(VideoFormat.MP4), new FailingStream(5, new IOException()), NO_LIMIT))
-                    .isInstanceOf(VideoContentReadException.class);
+                    .isInstanceOf(VideoUploadReadException.class);
             assertThatThrownBy(() -> storage.store(used, new PatternStream(3), NO_LIMIT))
                     .hasMessageStartingWith("a file already exists");
 
@@ -267,7 +267,7 @@ class LocalVideoFileStorageTest {
                 Files.setPosixFilePermissions(incoming, PosixFilePermissions.fromString("rwxr-xr-x"));
             }
 
-            assertThat(failure).isExactlyInstanceOf(VideoContentReadException.class).hasCause(broken);
+            assertThat(failure).isExactlyInstanceOf(VideoUploadReadException.class).hasCause(broken);
             assertThat(failure.getSuppressed()).singleElement().isInstanceOf(IOException.class);
             assertThat(incomingFiles()).hasSize(1);
         }

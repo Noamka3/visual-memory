@@ -2,7 +2,7 @@ package dev.visualmemory.video.api;
 
 import dev.visualmemory.video.application.UploadVideoService;
 import dev.visualmemory.video.application.UploadedVideo;
-import dev.visualmemory.video.application.VideoContentReadException;
+import dev.visualmemory.video.application.VideoUploadReadException;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.Part;
@@ -25,7 +25,7 @@ import org.springframework.web.multipart.MultipartException;
  * <p>HTTP only: it checks the request's shape ({@link UploadRequestParts}), passes the title, the
  * file part's declared content type and its content to {@link UploadVideoService}, and builds the
  * response. Validation, storage and transactions are the service's. Errors become problem details
- * in {@link VideoApiExceptionHandler}.
+ * in {@link VideoUploadExceptionHandler}.
  *
  * <p>Tomcat has already received the whole file into a temporary file (size threshold 0) and
  * enforced the size limits before this runs; Spring deletes the temporary file after the request.
@@ -42,8 +42,6 @@ import org.springframework.web.multipart.MultipartException;
 @RestController
 class VideoUploadController {
 
-    static final String ROUTE = VideoRoutes.VIDEOS;
-
     private static final Logger log = LoggerFactory.getLogger(VideoUploadController.class);
 
     private final UploadVideoService uploadVideoService;
@@ -52,7 +50,8 @@ class VideoUploadController {
         this.uploadVideoService = Objects.requireNonNull(uploadVideoService, "upload service is required");
     }
 
-    @PostMapping(path = ROUTE, consumes = MediaType.MULTIPART_FORM_DATA_VALUE, produces = MediaType.APPLICATION_JSON_VALUE)
+    @PostMapping(path = VideoRoutes.VIDEOS, consumes = MediaType.MULTIPART_FORM_DATA_VALUE,
+            produces = MediaType.APPLICATION_JSON_VALUE)
     ResponseEntity<UploadVideoResponse> upload(HttpServletRequest request) {
         UploadRequestParts parts = readParts(request);
         UploadedVideo uploaded = upload(parts.title(), parts.file());
@@ -84,7 +83,7 @@ class VideoUploadController {
         try {
             return file.getInputStream();
         } catch (IOException ex) {
-            throw new VideoContentReadException("could not open the uploaded file", ex);
+            throw new VideoUploadReadException("could not open the uploaded file", ex);
         }
     }
 

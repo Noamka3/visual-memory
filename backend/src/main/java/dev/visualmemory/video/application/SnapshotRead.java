@@ -32,7 +32,8 @@ final class SnapshotRead {
         this.transactionManager = Objects.requireNonNull(transactionManager, "transaction manager is required");
     }
 
-    <T> T of(Supplier<T> queries) {
+    /** Runs {@code queries} in a new read-only {@code REPEATABLE READ} transaction and returns their result. */
+    <T> T read(Supplier<T> queries) {
         if (TransactionSynchronizationManager.isActualTransactionActive()) {
             throw new IllegalStateException("a snapshot read must not run inside an existing transaction");
         }

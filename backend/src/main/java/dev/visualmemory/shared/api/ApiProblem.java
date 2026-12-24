@@ -25,9 +25,10 @@ public final class ApiProblem {
     static final URI NO_ROUTE = URI.create("about:blank");
     static final String UNMATCHED_ROUTE = "(no route)";
     static final String CODE = "code";
-    /** Shared by the handlers that report the same failure from different places. */
+    // Code and text of failures that several handlers report from different places.
     public static final String UPLOAD_FAILED = "UPLOAD_FAILED";
     public static final String UPLOAD_FAILED_DETAIL = "The upload could not be received.";
+    public static final String UPLOAD_TOO_LARGE = "UPLOAD_TOO_LARGE";
     public static final String TOO_LARGE_DETAIL = "The request exceeds a size or part limit.";
 
     /** Codes and texts for errors known only by their status (framework and container errors). */
@@ -36,7 +37,7 @@ public final class ApiProblem {
             HttpStatus.NOT_FOUND, "NOT_FOUND",
             HttpStatus.METHOD_NOT_ALLOWED, "METHOD_NOT_ALLOWED",
             HttpStatus.NOT_ACCEPTABLE, "NOT_ACCEPTABLE",
-            HttpStatus.CONTENT_TOO_LARGE, "UPLOAD_TOO_LARGE",
+            HttpStatus.CONTENT_TOO_LARGE, UPLOAD_TOO_LARGE,
             HttpStatus.UNSUPPORTED_MEDIA_TYPE, "UNSUPPORTED_MEDIA_TYPE",
             HttpStatus.INTERNAL_SERVER_ERROR, "INTERNAL_ERROR",
             HttpStatus.SERVICE_UNAVAILABLE, "SERVICE_UNAVAILABLE");
