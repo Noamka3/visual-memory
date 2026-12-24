@@ -11,6 +11,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.HttpStatusCode;
 import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.context.request.NativeWebRequest;
@@ -48,6 +49,17 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
             ServerErrorLog.log(log, ApiProblem.code(problem), ApiProblem.route(servletRequest), ex);
         }
         return super.handleExceptionInternal(ex, problem, headers, statusCode, request);
+    }
+
+    /**
+     * A 405 like any other framework error. The inherited method would first log Spring's warning
+     * ({@code PageNotFound}), which quotes the request's method: a line for a client error, with a value
+     * the client chose (ARCHITECTURE §11.5).
+     */
+    @Override
+    protected ResponseEntity<Object> handleHttpRequestMethodNotSupported(
+            HttpRequestMethodNotSupportedException ex, HttpHeaders headers, HttpStatusCode status, WebRequest request) {
+        return handleExceptionInternal(ex, null, headers, status, request);
     }
 
     /**

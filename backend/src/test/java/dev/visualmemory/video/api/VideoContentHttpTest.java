@@ -342,13 +342,18 @@ class VideoContentHttpTest {
             assertThat(observed.opened()).as("no stored file was opened").isZero();
         }
 
+        /** A client error leaves no line in the log (ARCHITECTURE 11.5); Spring would warn, quoting the method. */
         @Test
-        void otherMethodsAre405WithGetAndHeadAllowed() throws Exception {
+        void otherMethodsAre405WithGetAndHeadAllowedAndLogNothing(CapturedOutput output) throws Exception {
             for (String method : List.of("POST", "PUT", "DELETE", "PATCH")) {
+                int logFrom = output.getAll().length();
                 Response response = request(method, contentOf(video));
 
                 expectProblem(response, 405, "METHOD_NOT_ALLOWED");
                 assertThat(response.header("Allow")).contains("GET").contains("HEAD").doesNotContain("POST");
+                String id = response.header("X-Request-ID");
+                assertThat(LogEvents.of(output, logFrom).events()).as(method)
+                        .noneMatch(event -> id.equals(event.requestId()));
             }
         }
     }

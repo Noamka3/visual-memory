@@ -141,6 +141,7 @@ docker run --rm -v "${REPO}:${REPO}:ro" -v /var/run/docker.sock:/var/run/docker.
   - *Whole file, single ranges, reassembly:* a 300,000-byte random file; consecutive ranges put together have the file's SHA-256.
   - *Spring does not apply `Range` again:* for several ranges, unknown units and `If-Range`, the answer must be `200`, complete, without `Content-Range`. With Spring's own handling it would be `206`, multipart or `416`.
   - *`416` and `400`:* small problem details with the right `code`, `Content-Range: bytes */<size>` on `416` only, and none of the media headers.
+  - *`405`:* other methods are answered with `Allow: GET, HEAD`, and no log line carries the request's identifier (Spring's own `PageNotFound` warning would).
   - *`HEAD`:* the storage bean is wrapped by a test `BeanPostProcessor` whose files count how often they are opened and how many bytes are read. `HEAD` must leave both at zero, also for a 256 MB file and with any `Range` header.
   - *`Range` is looked at last:* an unknown id, an invalid id or a query string with any `Range` header, malformed or not, gets its own error.
   - *Stored file problems:* the file deleted, of another size, replaced by a directory or by a symbolic link to a file outside the storage directory, or without read permission (skipped when the tests run as root) → `500 VIDEO_CONTENT_UNAVAILABLE`, and no path or storage key in the response or the log.
