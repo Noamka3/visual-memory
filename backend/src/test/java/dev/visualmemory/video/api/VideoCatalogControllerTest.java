@@ -16,6 +16,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import dev.visualmemory.ingestion.domain.IngestionJob;
 import dev.visualmemory.ingestion.domain.JobId;
 import dev.visualmemory.ingestion.domain.JobStatus;
+import dev.visualmemory.support.LogEvents;
 import dev.visualmemory.video.application.VideoCatalogService;
 import dev.visualmemory.video.application.VideoDetails;
 import dev.visualmemory.video.application.VideoNotFoundException;
@@ -208,7 +209,7 @@ class VideoCatalogControllerTest {
                 .andExpect(jsonPath("$.instance").value(LIST));
 
         verifyNoInteractions(catalog);
-        assertThat(output.getAll()).doesNotContain("MARKER-3c9e");
+        assertThat(LogEvents.of(output).text()).doesNotContain("MARKER-3c9e");
     }
 
     @ParameterizedTest
@@ -223,7 +224,7 @@ class VideoCatalogControllerTest {
                 .andExpect(jsonPath("$.instance").value("about:blank"));
 
         verifyNoInteractions(catalog);
-        assertThat(output.getAll()).doesNotContain("MARKER-3c9e");
+        assertThat(LogEvents.of(output).text()).doesNotContain("MARKER-3c9e");
     }
 
     @Test
@@ -265,9 +266,10 @@ class VideoCatalogControllerTest {
 
         expectProblem(mvc.perform(get(LIST)), status, code).andExpect(jsonPath("$.instance").value(LIST));
 
-        assertThat(output.getAll())
-                .contains("code=" + code + ", route=/api/v1/videos, exceptions=" + failure.getClass().getName())
-                .doesNotContain("MARKER-3c9e").doesNotContain("hunter2");
+        LogEvents logs = LogEvents.of(output);
+        assertThat(logs.messages())
+                .contains("code=" + code + ", route=/api/v1/videos, exceptions=" + failure.getClass().getName());
+        assertThat(logs.text()).doesNotContain("MARKER-3c9e").doesNotContain("hunter2");
     }
 
     @ParameterizedTest
@@ -278,9 +280,10 @@ class VideoCatalogControllerTest {
 
         expectProblem(mvc.perform(get(DETAILS)), status, code);
 
-        assertThat(output.getAll())
-                .contains("code=" + code + ", route=/api/v1/videos/{id}, exceptions=" + failure.getClass().getName())
-                .doesNotContain("MARKER-3c9e").doesNotContain("hunter2")
+        LogEvents logs = LogEvents.of(output);
+        assertThat(logs.messages())
+                .contains("code=" + code + ", route=/api/v1/videos/{id}, exceptions=" + failure.getClass().getName());
+        assertThat(logs.text()).doesNotContain("MARKER-3c9e").doesNotContain("hunter2")
                 .doesNotContain(VIDEO.id().value().toString());
     }
 
@@ -300,7 +303,10 @@ class VideoCatalogControllerTest {
         mvc.perform(get(DETAILS));
         mvc.perform(get(URI.create(LIST + "?size=0")));
 
-        assertThat(output.getAll()).doesNotContain("API request failed").doesNotContain("ERROR");
+        LogEvents logs = LogEvents.of(output);
+        assertThat(logs.text()).doesNotContain("API request failed");
+        assertThat(logs.atLevel("ERROR")).isEmpty();
+        assertThat(logs.otherLines()).noneMatch(line -> line.contains("ERROR"));
     }
 
     @Test

@@ -3,6 +3,7 @@ package dev.visualmemory.video.api;
 import dev.visualmemory.shared.api.AbortedResponseFilter;
 import dev.visualmemory.shared.api.ApiProblem;
 import dev.visualmemory.shared.api.DatabaseFailures;
+import dev.visualmemory.shared.api.RequestIdFilter;
 import dev.visualmemory.shared.api.ServerErrorLog;
 import dev.visualmemory.video.application.VideoContentUnavailableException;
 import dev.visualmemory.video.application.VideoNotFoundException;
@@ -123,6 +124,7 @@ class VideoCatalogExceptionHandler {
             return null;
         }
         response.reset();
+        RequestIdFilter.restoreHeader(request, response);
         return ResponseEntity.status(problem.getStatus()).contentType(MediaType.APPLICATION_PROBLEM_JSON).body(problem);
     }
 

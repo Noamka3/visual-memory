@@ -2,6 +2,7 @@ package dev.visualmemory.video.api;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import dev.visualmemory.support.LogEvents;
 import dev.visualmemory.support.TestcontainersConfiguration;
 import dev.visualmemory.support.UnreachableAiServiceConfiguration;
 import java.net.URI;
@@ -79,16 +80,18 @@ class VideoCatalogDatabaseDownHttpTest {
                     .doesNotContain("backend_app").doesNotContain(jdbcUrl);
             assertThat(response.body().contains(password)).as("database password in a response").isFalse();
         }
-        assertThat(output.getAll())
+        LogEvents logs = LogEvents.of(output);
+        assertThat(logs.messages())
                 .contains("API request failed: code=DATABASE_UNAVAILABLE, route=/api/v1/videos,")
                 .contains("API request failed: code=DATABASE_UNAVAILABLE, route=/api/v1/videos/{id},")
                 .contains("API request failed: code=DATABASE_UNAVAILABLE, route=/api/v1/videos/{id}/content,");
-        assertThat(output.getAll())
+        assertThat(logs.messages())
                 .as("the outage is identified by exception classes and SQLSTATE, not by the driver's or the pool's message")
-                .containsPattern("code=DATABASE_UNAVAILABLE, route=/api/v1/videos, exceptions=\\S.*, sqlState=(08\\w{3}|57P\\d\\d)")
+                .containsPattern("code=DATABASE_UNAVAILABLE, route=/api/v1/videos, exceptions=\\S.*, sqlState=(08\\w{3}|57P\\d\\d)");
+        assertThat(logs.text())
                 .doesNotContain("Connection is not available").doesNotContain("Connection refused")
                 .doesNotContain("org.hibernate.orm.jdbc.error").doesNotContain("HHH000247");
-        assertThat(output.getAll().contains(password)).as("database password in the log").isFalse();
+        assertThat(logs.text().contains(password)).as("database password in the log").isFalse();
 
         assertThat(get("/actuator/health/liveness").statusCode()).as("liveness does not depend on the database")
                 .isEqualTo(200);

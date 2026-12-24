@@ -162,6 +162,16 @@ Playback and seeking were checked once in a real browser, by automation and not 
 
 Also not tested: slow clients exhausting the request threads; a storage device that fails in the middle of a real read (simulated by the wrapper); a file replaced by another of the same size, which the server cannot detect (ARCHITECTURE 11.7).
 
+## Logs and request identifiers
+
+- **One format everywhere:** the backend logs ECS JSON, one object per line (`logging.structured.format.console=ecs`). A test that starts no Spring context would log through Logback's plain default whenever it ran before the first context, so what it saw would depend on the order of the tests. `dev.visualmemory.support.ApplicationLogging`, a JUnit extension registered for every test class (`META-INF/services` plus `junit-platform.properties`, which admits only this extension), sets logging up from `application.properties` before the first test class. A `logback-test.xml` cannot do it: Spring Boot's JSON encoder needs a Spring `Environment`.
+- **Reading the log in tests:** `LogEvents.of(output)` parses the captured output. What must be logged is checked on parsed fields (`messages()`, `countMessages(...)`, `events()` with `level()`, `logger()`, `requestId()`), severity on `log.level` (`atLevel("ERROR")`), and what must never be logged on `text()`: the output as written followed by every string value decoded from it, so that a value JSON escapes (a quote, a tab, a line break, a stack trace in `error.stack_trace`) is still found. The E2E tests have the same helpers in Python (`log_events`, `searchable_log` in `tests/e2e/conftest.py`).
+- **`RequestIdFilterTest`** (unit): a new UUID for every request (1,000 requests, all different); the identifier in the logging context during the chain and removed after it, also when the chain throws (an unchecked exception, `IOException`, `ServletException`, Tomcat's `CloseNowException`); incoming identifiers ignored (empty, blank, a valid UUID, JSON-breaking characters, 4,000 characters); the error dispatch reusing the identifier; the header set again after a reset.
+- **`RequestIdHttpTest`** (real Tomcat, raw sockets): exactly one identifier on every kind of response (200, `HEAD`, 206, 400, 404 from the API and for an unknown route, 405, 406, 415, 416, 500, the actuator, a 201 upload, a 400 that Tomcat sends through the error page), never repeated in the body; a server error logged under its response's identifier; a failure that escapes the application (a test-only filter throws) logged by the error page under the request's identifier; hostile incoming identifiers neither answered nor logged; 40 concurrent failing requests on 4 Tomcat threads, each response's identifier on exactly one logged error; and, through a test-only request listener, no identifier in the logging context of Tomcat's thread before the filters run or after they finish, also when a client disconnects during a transfer.
+- **`VideoContentHttpTest`:** a file that cannot be opened (the handler resets the response before answering) and a transfer cut short after it started both answer with an identifier and log the failure under it.
+- **End-to-end:** every line the jar writes is a JSON log event (lifecycle scenario), and the ai-service client's warning is logged under the identifier its response carries, with a client's `X-Request-ID` ignored (health scenario).
+- **Not tested:** requests that Tomcat rejects before the filter (they get no identifier; observed once with a scratch probe for a malformed request line and an invalid `%zz` escape); Tomcat's own reset when an error page fails (known from reading its code); the logging context on other threads (the backend uses none for requests).
+
 ## End-to-end tests
 
 `ai-service/tests/e2e/` checks the backend jar, the ai-service and an isolated database together. It lives in the ai-service test tree because it reuses that tree's Testcontainers setup, the database bootstrap and the stalling TCP proxy, along with the pinned Python dependencies. It needs no extra tooling.
@@ -174,11 +184,11 @@ What a run does:
 4. Checks these scenarios:
    - **healthy stack:** the backend's `ai-service`, readiness and root health groups are `UP`;
    - **database hangs mid-query:** a TCP proxy stops forwarding after the first query. Python readiness returns `503` and the backend's `ai-service` group returns `DOWN`, both within the 3 s budget (+0.5 s margin). Backend liveness is unaffected, the stalled connections are released, and the backend logs no transport failure;
-   - **ai-service stopped:** the `ai-service` group is `DOWN`, while liveness and readiness stay `UP`;
+   - **ai-service stopped:** the `ai-service` group is `DOWN`, while liveness and readiness stay `UP`; the client logs one warning, under the `X-Request-ID` the server gave that request, and the `X-Request-ID` the test sent is neither answered nor logged;
    - **video upload:** `POST /api/v1/videos` stores the file and both rows; a rejected upload stores nothing;
    - **catalog and playback:** the upload's `Location` leads to its details, and its `playbackUrl` returns the same bytes, whole and in ranges; a second backend with a 96 MB heap uploads and plays back a 384 MB video (see "Content API tests");
    - **the whole life of two videos** (`test_backend_video_lifecycle_e2e.py`): one continuous scenario on a database and a storage directory of its own (see below).
-5. Scans all logs for the run's random passwords.
+5. Scans all logs for the run's random passwords, in the text as written and in every value decoded from the backend's JSON lines.
 
 Details:
 
@@ -192,7 +202,7 @@ Details:
   4. the catalog lists the newer video first, and paging one item at a time gives each video its own page;
   5. each video's details lead to a `playbackUrl` that returns that video's own bytes, whole, as `HEAD` and in ranges;
   6. refused requests (four kinds of rejected upload, unknown and invalid ids, bad paging, an unsatisfiable and a malformed range) leave the rows, the stored files and `.incoming/` exactly as they were;
-  7. at the end the backend's database sessions exist and are all idle (its connection pool, with no transaction left open), and its log has none of the run's passwords and no `ERROR` line. The password check comes first, so a failure of the next one cannot print a password; and the test first finds an ` INFO ` line, which shows that levels are written in the form it searches for.
+  7. at the end the backend's database sessions exist and are all idle (its connection pool, with no transaction left open), and its log has none of the run's passwords, consists only of JSON log events, and has no event at level `ERROR`. The password check comes first, so a failure of the next ones cannot print a password; and the test first finds an `INFO` event, which shows that levels are read the way the last check expects.
 
 - **Comparing contents:** whole files and large ranges are compared by length and SHA-256 (`digest` in `tests/e2e/conftest.py`), never as raw bytes. With `CI` set, pytest explains a failed comparison with a full diff of both operands, and its cost grows with the square of the size: 13 seconds for 20 KB against 10 KB, 53 seconds at twice that. A real failure of a 1 MB comparison would end as a job timeout without a message. Byte slices of up to 1,000 bytes are still compared directly; their diff takes milliseconds. Each digest comparison was checked once with faults added on the test side (one byte flipped, the last byte dropped, the bytes replaced): with `CI` set, each fault failed the test at that comparison within two seconds.
 - **Backend jar:** found as the single `backend/target/backend-*.jar`. Set `E2E_BACKEND_JAR` to use another one; a missing jar fails the run with a clear message.

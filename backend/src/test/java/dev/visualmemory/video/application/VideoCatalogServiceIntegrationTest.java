@@ -8,6 +8,7 @@ import dev.visualmemory.ingestion.domain.IngestionJob;
 import dev.visualmemory.ingestion.domain.IngestionJobRepository;
 import dev.visualmemory.ingestion.domain.JobId;
 import dev.visualmemory.shared.api.DatabaseFailures;
+import dev.visualmemory.support.LogEvents;
 import dev.visualmemory.support.TestcontainersConfiguration;
 import dev.visualmemory.support.UnreachableAiServiceConfiguration;
 import dev.visualmemory.video.domain.Video;
@@ -320,7 +321,7 @@ class VideoCatalogServiceIntegrationTest {
                     .matches("57P\\d\\d|08\\w{3}");
             assertThat(DatabaseFailures.isUnavailable(failure)).isTrue();
             assertThat(DatabaseFailures.sqlState(failure)).isPresent();
-            assertThat(output.getAll()).as("Hibernate does not log the database's message; the pool still reports"
+            assertThat(LogEvents.of(output).text()).as("Hibernate does not log the database's message; the pool still reports"
                     + " the broken connection itself, which only happens for connection-level errors")
                     .doesNotContain("org.hibernate.orm.jdbc.error").doesNotContain("HHH000247");
             assertThat(pool().getHikariPoolMXBean().getActiveConnections()).isZero();
@@ -351,7 +352,7 @@ class VideoCatalogServiceIntegrationTest {
             assertThat(failure).isInstanceOf(DataAccessException.class);
             assertThat(sqlStateOf(failure)).matches("57P\\d\\d|08\\w{3}");
             assertThat(DatabaseFailures.isUnavailable(failure)).isTrue();
-            assertThat(output.getAll()).as("Hibernate's own error line would quote the driver's message and the SQL")
+            assertThat(LogEvents.of(output).text()).as("Hibernate's own error line would quote the driver's message and the SQL")
                     .doesNotContain("HHH90010102").doesNotContain("org.hibernate.orm.session");
             assertThat(pool().getHikariPoolMXBean().getActiveConnections()).isZero();
             assertConnectionReturnedClean();

@@ -3,6 +3,7 @@ package dev.visualmemory.video.api;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
 
+import dev.visualmemory.support.LogEvents;
 import dev.visualmemory.support.TestcontainersConfiguration;
 import dev.visualmemory.support.UnreachableAiServiceConfiguration;
 import dev.visualmemory.video.infrastructure.VideoStorageProperties;
@@ -290,7 +291,7 @@ class VideoUploadHttpTest {
 
             expectProblem(response, 400, "UNEXPECTED_FIELD");
             assertNothingStored();
-            assertThat(output.getAll()).doesNotContain(MARKER);
+            assertThat(LogEvents.of(output).text()).doesNotContain(MARKER);
         }
 
         @Test
@@ -373,7 +374,7 @@ class VideoUploadHttpTest {
             awaitFinishedRequests(finishedBefore + 1);
             assertNothingStored();
             // Classified as the client's fault: not logged as a server error.
-            assertThat(output.getAll()).doesNotContain("API request failed").doesNotContain(MARKER);
+            assertThat(LogEvents.of(output).text()).doesNotContain("API request failed").doesNotContain(MARKER);
             HttpResponse<String> next = post(new MultipartBody().field("title", "after")
                     .file("file", "a.mp4", "video/mp4", video(MP4_HEADER, 1024)).build());
             assertThat(next.statusCode()).isEqualTo(201);
@@ -395,7 +396,7 @@ class VideoUploadHttpTest {
             assertThat(response).contains("application/problem+json").contains("\"code\":\"BAD_REQUEST\"").contains("about:blank")
                     .doesNotContain(MARKER).doesNotContain("/api/v1/videos\"").doesNotContain("Exception");
             assertNothingStored();
-            assertThat(output.getAll()).doesNotContain("API request failed");
+            assertThat(LogEvents.of(output).text()).doesNotContain("API request failed");
         }
 
         @Test
@@ -464,9 +465,11 @@ class VideoUploadHttpTest {
 
             expectProblem(response, 500, "DATABASE_FAILED");
             assertNothingStored();
-            assertThat(output.getAll())
+            LogEvents logs = LogEvents.of(output);
+            assertThat(logs.messages())
                     .contains("API request failed: code=DATABASE_FAILED, route=/api/v1/videos,")
-                    .contains("sqlState=23514")
+                    .contains("sqlState=23514");
+            assertThat(logs.text())
                     .doesNotContain(MARKER).doesNotContain("Failing row").doesNotContain("violates check constraint")
                     .doesNotContain("org.hibernate.orm.jdbc.error").doesNotContain("HHH000247");
             assertThat(post(new MultipartBody().field("title", TITLE)
@@ -482,9 +485,11 @@ class VideoUploadHttpTest {
         private void expectInternalReadFailure(HttpResponse<String> response, CapturedOutput output) throws IOException {
             expectProblem(response, 500, "UPLOAD_FAILED");
             assertThat(response.body()).doesNotContain(tomcatTempDir().toString());
-            assertThat(output.getAll())
+            LogEvents logs = LogEvents.of(output);
+            assertThat(logs.messages())
                     .contains("code=UPLOAD_FAILED")
-                    .contains("java.io.FileNotFoundException")
+                    .contains("java.io.FileNotFoundException");
+            assertThat(logs.text())
                     .doesNotContain(MARKER)
                     .doesNotContain(tomcatTempDir().toString());
         }
@@ -514,7 +519,7 @@ class VideoUploadHttpTest {
                 .file("file", "a.mp4", "video/mp4", video(MP4_HEADER, 1024)).build());
 
         expectProblem(response, 400, "UNEXPECTED_FIELD");
-        assertThat(output.getAll()).doesNotContain(MARKER);
+        assertThat(LogEvents.of(output).text()).doesNotContain(MARKER);
     }
 
     @Test

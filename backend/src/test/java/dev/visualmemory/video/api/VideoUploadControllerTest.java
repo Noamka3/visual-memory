@@ -16,6 +16,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import dev.visualmemory.ingestion.domain.JobId;
+import dev.visualmemory.support.LogEvents;
 import dev.visualmemory.video.application.UploadVideoService;
 import dev.visualmemory.video.application.UploadedVideo;
 import dev.visualmemory.video.application.VideoContentReadException;
@@ -126,7 +127,7 @@ class VideoUploadControllerTest {
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.videoId").value(UPLOADED.videoId().value().toString()));
 
-        assertThat(output).contains("closing its temporary file failed");
+        assertThat(LogEvents.of(output).messages()).contains("closing its temporary file failed");
     }
 
     @Test
@@ -176,7 +177,7 @@ class VideoUploadControllerTest {
 
         expectProblem(mvc.perform(request), 400, "UNEXPECTED_FIELD");
         verify(uploadVideoService, never()).upload(any(), any(), any());
-        assertThat(output.getAll()).doesNotContain("MARKER-7f3a");
+        assertThat(LogEvents.of(output).text()).doesNotContain("MARKER-7f3a");
     }
 
     @Test
@@ -200,7 +201,7 @@ class VideoUploadControllerTest {
                 "MALFORMED_MULTIPART");
 
         verify(uploadVideoService, never()).upload(any(), any(), any());
-        assertThat(output.getAll()).doesNotContain("API request failed");
+        assertThat(LogEvents.of(output).text()).doesNotContain("API request failed");
     }
 
     @Test
@@ -209,7 +210,9 @@ class VideoUploadControllerTest {
                 "UPLOAD_FAILED");
 
         verify(uploadVideoService, never()).upload(any(), any(), any());
-        assertThat(output.getAll()).contains("code=UPLOAD_FAILED").doesNotContain("MARKER-7f3a");
+        LogEvents logs = LogEvents.of(output);
+        assertThat(logs.messages()).contains("code=UPLOAD_FAILED");
+        assertThat(logs.text()).doesNotContain("MARKER-7f3a");
     }
 
     /**
@@ -281,7 +284,7 @@ class VideoUploadControllerTest {
         expectProblem(mvc.perform(upload(titlePart(TITLE), filePart(CONTENT))), status, code)
                 .andExpect(jsonPath("$.instance").value(ROUTE));
 
-        assertThat(output.getAll()).doesNotContain("MARKER-7f3a").doesNotContain(TITLE);
+        assertThat(LogEvents.of(output).text()).doesNotContain("MARKER-7f3a").doesNotContain(TITLE);
     }
 
     @Test
@@ -313,8 +316,9 @@ class VideoUploadControllerTest {
         expectProblem(mvc.perform(upload(titlePart(TITLE), filePart(CONTENT))), 500, "UPLOAD_OUTCOME_UNKNOWN")
                 .andExpect(jsonPath("$.videoId").value(videoId.value().toString()));
 
-        assertThat(output.getAll()).contains("code=UPLOAD_OUTCOME_UNKNOWN").contains("sqlState=08006")
-                .doesNotContain("DATABASE_UNAVAILABLE");
+        LogEvents logs = LogEvents.of(output);
+        assertThat(logs.messages()).contains("code=UPLOAD_OUTCOME_UNKNOWN").contains("sqlState=08006");
+        assertThat(logs.text()).doesNotContain("DATABASE_UNAVAILABLE");
     }
 
     private static VideoUploadRejectedException rejected(Reason reason) {

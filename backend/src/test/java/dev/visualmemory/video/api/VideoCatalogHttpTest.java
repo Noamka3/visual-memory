@@ -2,6 +2,7 @@ package dev.visualmemory.video.api;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import dev.visualmemory.support.LogEvents;
 import dev.visualmemory.support.TestcontainersConfiguration;
 import dev.visualmemory.support.UnreachableAiServiceConfiguration;
 import dev.visualmemory.video.infrastructure.VideoStorageProperties;
@@ -379,7 +380,7 @@ class VideoCatalogHttpTest {
             RawResponse response = raw("GET", LIST + suffix);
 
             expectProblem(response, status, code);
-            assertThat(output.getAll()).doesNotContain(MARKER).doesNotContain("API request failed");
+            assertThat(LogEvents.of(output).text()).doesNotContain(MARKER).doesNotContain("API request failed");
         }
 
         @ParameterizedTest
@@ -414,7 +415,7 @@ class VideoCatalogHttpTest {
             RawResponse response = raw("GET", LIST + suffix);
 
             expectProblem(response, status, code);
-            assertThat(output.getAll()).doesNotContain(MARKER).doesNotContain("API request failed");
+            assertThat(LogEvents.of(output).text()).doesNotContain(MARKER).doesNotContain("API request failed");
         }
 
         @Test
@@ -495,9 +496,10 @@ class VideoCatalogHttpTest {
             expectProblem(list, 500, "DATABASE_FAILED");
             expectProblem(details, 500, "DATABASE_FAILED");
             assertThat(list.body() + details.body()).doesNotContain(foreignKey).doesNotContain("storage");
-            assertThat(output.getAll()).contains("code=DATABASE_FAILED, route=/api/v1/videos,")
-                    .contains("code=DATABASE_FAILED, route=/api/v1/videos/{id},")
-                    .doesNotContain(MARKER).doesNotContain(foreignKey).doesNotContain(id.toString());
+            LogEvents logs = LogEvents.of(output);
+            assertThat(logs.messages()).contains("code=DATABASE_FAILED, route=/api/v1/videos,")
+                    .contains("code=DATABASE_FAILED, route=/api/v1/videos/{id},");
+            assertThat(logs.text()).doesNotContain(MARKER).doesNotContain(foreignKey).doesNotContain(id.toString());
 
             jdbc.update("delete from videos where id = ?", id);
             expectOk(get(LIST));

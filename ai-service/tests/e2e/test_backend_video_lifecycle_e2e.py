@@ -17,7 +17,16 @@ import pytest
 from sqlalchemy import Engine, create_engine, text
 
 from tests.conftest import leaked_secrets, unused_local_port
-from tests.e2e.conftest import AI_SERVICE_DIR, RunningService, backend_jar, digest, secrets_of
+from tests.e2e.conftest import (
+    AI_SERVICE_DIR,
+    RunningService,
+    backend_jar,
+    digest,
+    log_events,
+    non_event_lines,
+    searchable_log,
+    secrets_of,
+)
 from tests.e2e.test_backend_video_catalog_e2e import get
 from tests.e2e.test_backend_video_content_e2e import fetch
 from tests.e2e.test_backend_video_upload_e2e import MP4_HEADER, multipart, upload
@@ -266,9 +275,12 @@ def test_two_videos_from_an_empty_catalog_to_playback(
 
     # The log holds no credential. Checked first, so that a failure below never prints one.
     log = clean_backend.log()
-    leaked = leaked_secrets(log, secrets_of(clean_database))
+    leaked = leaked_secrets(searchable_log(log), secrets_of(clean_database))
     assert leaked == []
 
-    # Nothing was logged as a failure. The first line shows that levels are written the way the second expects.
-    assert " INFO " in log
-    assert [line for line in log.splitlines() if " ERROR " in line] == []
+    # Every line the jar wrote is one JSON log event, and none was logged as a failure. The INFO
+    # events show that levels are read the way the last check expects.
+    assert non_event_lines(log) == []
+    events = log_events(log)
+    assert any(event.level == "INFO" for event in events)
+    assert [event.message for event in events if event.level == "ERROR"] == []

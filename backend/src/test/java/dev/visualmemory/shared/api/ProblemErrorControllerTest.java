@@ -2,6 +2,7 @@ package dev.visualmemory.shared.api;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import dev.visualmemory.support.LogEvents;
 import jakarta.servlet.RequestDispatcher;
 import java.io.FileNotFoundException;
 import java.net.URI;
@@ -36,10 +37,11 @@ class ProblemErrorControllerTest {
         ProblemDetail problem = body(controller.error(request, new MockHttpServletResponse()), 500);
 
         assertSafe(problem, "INTERNAL_ERROR", "An unexpected error occurred.");
-        assertThat(output.getAll())
+        LogEvents logs = LogEvents.of(output);
+        assertThat(logs.messages())
                 .contains("code=INTERNAL_ERROR")
-                .contains("java.lang.IllegalStateException <- java.io.FileNotFoundException")
-                .doesNotContain(MARKER);
+                .contains("java.lang.IllegalStateException <- java.io.FileNotFoundException");
+        assertThat(logs.text()).doesNotContain(MARKER);
     }
 
     @Test
@@ -50,7 +52,7 @@ class ProblemErrorControllerTest {
         ProblemDetail problem = body(controller.error(request, new MockHttpServletResponse()), 400);
 
         assertSafe(problem, "BAD_REQUEST", "Bad Request.");
-        assertThat(output.getAll()).doesNotContain("API request failed").doesNotContain(MARKER);
+        assertThat(LogEvents.of(output).text()).doesNotContain("API request failed").doesNotContain(MARKER);
     }
 
     @Test
@@ -71,7 +73,7 @@ class ProblemErrorControllerTest {
         started.setCommitted(true);
 
         assertThat(controller.error(request, started)).isNull();
-        assertThat(output.getAll()).doesNotContain("API request failed").doesNotContain(MARKER);
+        assertThat(LogEvents.of(output).text()).doesNotContain("API request failed").doesNotContain(MARKER);
     }
 
     /** A request as Tomcat forwards it to the error page, every attribute carrying the marker. */

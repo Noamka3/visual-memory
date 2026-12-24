@@ -8,6 +8,7 @@ no .env and no machine-specific paths. Logs go to pytest's temporary directory.
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -44,6 +45,96 @@ class RunningService:
         return self.log_path.read_text(encoding="utf-8", errors="replace")
 
 
+REQUEST_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
+"""The shape of the backend's request identifier (X-Request-ID): a random (version 4) UUID."""
+
+
+@dataclass(frozen=True)
+class LogEvent:
+    """One line of the backend's log: an ECS JSON object (logging.structured.format.console=ecs)."""
+
+    fields: dict
+
+    def field(self, name: str) -> str | None:
+        """A string field by its dotted ECS name, such as "http.request.id"; None if absent."""
+        value: object = self.fields
+        for key in name.split("."):
+            value = value.get(key) if isinstance(value, dict) else None
+        return value if isinstance(value, str) else None
+
+    @property
+    def level(self) -> str | None:
+        return self.field("log.level")
+
+    @property
+    def logger(self) -> str | None:
+        return self.field("log.logger")
+
+    @property
+    def message(self) -> str:
+        return self.field("message") or ""
+
+    @property
+    def request_id(self) -> str | None:
+        return self.field("http.request.id")
+
+
+def json_object(line: str) -> dict | None:
+    """The line parsed as a JSON object, or None if it is not one."""
+    try:
+        value = json.loads(line)
+    except ValueError:
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def log_lines(log: str) -> list[str]:
+    """The lines of a log.
+
+    Only line feeds end a line: the JSON writer leaves U+2028 and U+2029 unescaped, and
+    str.splitlines() would cut an event in two at them.
+    """
+    return [line.removesuffix("\r") for line in log.split("\n")]
+
+
+def log_events(log: str) -> list[LogEvent]:
+    """The backend's log events, in the order they were written."""
+    objects = (json_object(line) for line in log_lines(log))
+    events = [LogEvent(fields) for fields in objects if fields is not None]
+    return [event for event in events if event.level is not None]
+
+
+def searchable_log(log: str) -> str:
+    """The log as written, then every string value decoded from its JSON lines.
+
+    What must never be logged is looked for here: a value escaped inside a JSON string is found as
+    well as text written outside the log.
+    """
+    values: list[str] = []
+    for line in log_lines(log):
+        fields = json_object(line)
+        if fields is not None:
+            values.extend(strings_in(fields))
+    return "\n".join([log, *values])
+
+
+def non_event_lines(log: str) -> list[int]:
+    """The numbers of the non-blank lines that are not backend log events."""
+    numbers = []
+    for number, line in enumerate(log_lines(log), 1):
+        fields = json_object(line)
+        if line.strip() and (fields is None or LogEvent(fields).level is None):
+            numbers.append(number)
+    return numbers
+
+
+def strings_in(value: object) -> list[str]:
+    if isinstance(value, str):
+        return [value]
+    children = value.values() if isinstance(value, dict) else value if isinstance(value, list) else []
+    return [text for child in children for text in strings_in(child)]
+
+
 def digest(content: bytes) -> tuple[int, str]:
     """Length and SHA-256 of a content, compared instead of the bytes themselves.
 
@@ -66,23 +157,25 @@ class HttpResult:
     status: int  # 0 when no HTTP response was received
     body: object
     elapsed: float
+    request_ids: tuple[str, ...] = ()  # every X-Request-ID header of the response
 
 
-def http_get(url: str, timeout: float = 15) -> HttpResult:
+def http_get(url: str, timeout: float = 15, headers: dict[str, str] | None = None) -> HttpResult:
     """GET returning status, parsed JSON body (or None) and elapsed time; never raises for HTTP errors."""
     started = time.monotonic()
+    request = urllib.request.Request(url, headers=headers or {})
     try:
-        with urllib.request.urlopen(url, timeout=timeout) as response:  # noqa: S310 (fixed local URLs)
-            status, raw = response.status, response.read()
+        with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310 (fixed local URLs)
+            status, received, raw = response.status, response.headers, response.read()
     except urllib.error.HTTPError as error:
-        status, raw = error.code, error.read()
+        status, received, raw = error.code, error.headers, error.read()
     except OSError:
         return HttpResult(0, None, time.monotonic() - started)
     try:
         body = json.loads(raw)
     except ValueError:
         body = None
-    return HttpResult(status, body, time.monotonic() - started)
+    return HttpResult(status, body, time.monotonic() - started, tuple(received.get_all("X-Request-ID") or ()))
 
 
 def wait_until_up(url: str, seconds: float, process: subprocess.Popen) -> None:

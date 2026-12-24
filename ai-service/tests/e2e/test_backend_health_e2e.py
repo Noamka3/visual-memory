@@ -8,7 +8,16 @@ from pathlib import Path
 import pytest
 
 from tests.conftest import leaked_secrets
-from tests.e2e.conftest import RunningService, ai_service, http_get, secrets_of
+from tests.e2e.conftest import (
+    REQUEST_ID,
+    LogEvent,
+    RunningService,
+    ai_service,
+    http_get,
+    log_events,
+    searchable_log,
+    secrets_of,
+)
 from tests.integration.conftest import IsolatedDatabase
 from tests.integration.stalling_proxy import stalling_proxy
 
@@ -16,16 +25,17 @@ pytestmark = pytest.mark.e2e
 
 AI_READINESS_BUDGET_SECONDS = 3.0  # ai-service default DB_READINESS_TIMEOUT_SECONDS
 MARGIN_SECONDS = 0.5
-CLIENT_LOGGER = "HttpAiServiceClient"
+CLIENT_LOGGER = "dev.visualmemory.aiservice.infrastructure.HttpAiServiceClient"
+CLIENT_ID = "client-chosen-7d2e"
 
 
-def client_warnings(backend: RunningService, after_offset: int) -> list[str]:
-    return [line for line in backend.log()[after_offset:].splitlines() if CLIENT_LOGGER in line]
+def client_events(backend: RunningService, after_offset: int) -> list[LogEvent]:
+    return [event for event in log_events(backend.log()[after_offset:]) if event.logger == CLIENT_LOGGER]
 
 
 def assert_no_secrets(database: IsolatedDatabase, *services: RunningService) -> None:
     for service in services:
-        assert leaked_secrets(service.log(), secrets_of(database)) == [], service.log_path.name
+        assert leaked_secrets(searchable_log(service.log()), secrets_of(database)) == [], service.log_path.name
 
 
 def test_healthy_stack_is_up(
@@ -66,7 +76,7 @@ def test_hanging_database_is_reported_as_not_ready_within_budget(
     assert ai_group.elapsed < budget
     assert liveness.status == 200 and liveness.elapsed < MARGIN_SECONDS
     assert clients_released
-    assert client_warnings(backend, log_offset) == []  # a valid "not ready" answer, not a transport failure
+    assert client_events(backend, log_offset) == []  # a valid "not ready" answer, not a transport failure
     assert_no_secrets(isolated_database, backend, ai)
 
 
@@ -75,13 +85,18 @@ def test_stopped_ai_service_is_down_without_affecting_backend_probes(
 ) -> None:
     log_offset = len(backend.log())
 
-    ai_group = http_get(f"{backend.base_url}/actuator/health/ai-service")
+    ai_group = http_get(f"{backend.base_url}/actuator/health/ai-service", headers={"X-Request-ID": CLIENT_ID})
     liveness = http_get(f"{backend.base_url}/actuator/health/liveness")
     readiness = http_get(f"{backend.base_url}/actuator/health/readiness")
 
     assert ai_group.status == 503
     assert liveness.status == 200
     assert readiness.status == 200
-    warnings = client_warnings(backend, log_offset)
-    assert len(warnings) == 1 and "ConnectException" in warnings[0]
+    # One warning, logged under the identifier the server gave the request; the client's is ignored.
+    [request_id] = ai_group.request_ids
+    assert REQUEST_ID.fullmatch(request_id)
+    warnings = client_events(backend, log_offset)
+    assert [(event.level, event.request_id) for event in warnings] == [("WARN", request_id)]
+    assert "ConnectException" in warnings[0].message
+    assert CLIENT_ID not in searchable_log(backend.log())
     assert_no_secrets(isolated_database, backend)

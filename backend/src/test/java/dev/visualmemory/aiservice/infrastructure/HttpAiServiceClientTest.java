@@ -12,9 +12,8 @@ import dev.visualmemory.aiservice.AiServiceLivenessResponse;
 import dev.visualmemory.aiservice.AiServiceReadinessResponse;
 import dev.visualmemory.aiservice.AiServiceUnavailableException;
 import dev.visualmemory.aiservice.ComponentStatus;
+import dev.visualmemory.support.LogEvents;
 import java.util.Map;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -234,7 +233,7 @@ class HttpAiServiceClientTest {
 
         assertThatThrownBy(client::checkReadiness).isInstanceOf(AiServiceInvalidResponseException.class);
 
-        assertThat(occurrences(output.getOut(), "AI service call /health/ready failed")).isEqualTo(1);
+        assertThat(LogEvents.of(output).countMessages("AI service call /health/ready failed")).isEqualTo(1);
     }
 
     @Test
@@ -243,16 +242,7 @@ class HttpAiServiceClientTest {
 
         assertThatThrownBy(client::checkReadiness).isInstanceOf(AiServiceUnavailableException.class);
 
-        assertThat(occurrences(output.getOut(), "AI service call /health/ready failed")).isEqualTo(1);
-    }
-
-    private static int occurrences(String text, String fragment) {
-        Matcher matcher = Pattern.compile(Pattern.quote(fragment)).matcher(text);
-        int count = 0;
-        while (matcher.find()) {
-            count++;
-        }
-        return count;
+        assertThat(LogEvents.of(output).countMessages("AI service call /health/ready failed")).isEqualTo(1);
     }
 
     @Test
@@ -263,6 +253,12 @@ class HttpAiServiceClientTest {
                 .isInstanceOf(AiServiceInvalidResponseException.class)
                 .hasMessageNotContaining(BODY_MARKER)
                 .hasNoCause();
-        assertThat(output).contains("AI service call /health/ready failed").doesNotContain(BODY_MARKER);
+        LogEvents logs = LogEvents.of(output);
+        assertThat(logs.from(HttpAiServiceClient.class)).singleElement().satisfies(event -> {
+            assertThat(event.level()).isEqualTo("WARN");
+            assertThat(event.message()).startsWith("AI service call /health/ready failed: ");
+        });
+        assertThat(logs.text()).as("the body, and the service's address").doesNotContain(BODY_MARKER)
+                .doesNotContain("ai-service.test");
     }
 }

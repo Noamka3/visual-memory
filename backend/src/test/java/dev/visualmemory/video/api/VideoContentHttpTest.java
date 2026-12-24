@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
 
 import com.zaxxer.hikari.HikariDataSource;
+import dev.visualmemory.support.LogEvents;
 import dev.visualmemory.support.TestcontainersConfiguration;
 import dev.visualmemory.support.UnreachableAiServiceConfiguration;
 import dev.visualmemory.video.api.VideoUploadHttpTest.FinishedRequests;
@@ -107,9 +108,16 @@ class VideoContentHttpTest {
     private final List<Path> files = new ArrayList<>();
     private byte[] content;
     private UUID video;
+    /**
+     * Where this test's own output begins. The Spring context starts during the first test of
+     * whichever nested class runs first, and its startup lines, among them the storage directory,
+     * are captured with that class; the checks read only what the test itself caused.
+     */
+    private int logStart;
 
     @BeforeEach
-    void storeOneVideo() throws IOException {
+    void storeOneVideo(CapturedOutput output) throws IOException {
+        logStart = output.getAll().length();
         jdbc.update("delete from ingestion_jobs");
         jdbc.update("delete from videos");
         observed.reset();
@@ -285,7 +293,7 @@ class VideoContentHttpTest {
 
             expectProblem(response, 400, "INVALID_RANGE");
             assertThat(response.header("Content-Range")).isNull();
-            assertThat(output.getAll()).doesNotContain(MARKER).doesNotContain("API request failed");
+            assertThat(LogEvents.of(output, logStart).text()).doesNotContain(MARKER).doesNotContain("API request failed");
         }
 
         @Test
@@ -467,7 +475,7 @@ class VideoContentHttpTest {
             assertThat(response.header("Content-Range")).isNull();
             assertThat(response.header("Accept-Ranges")).isNull();
             assertThat(response.header("X-Content-Type-Options")).isNull();
-            assertThat(count(output.getAll(), "API request failed: code=VIDEO_CONTENT_UNAVAILABLE")).isEqualTo(1);
+            assertLoggedUnderTheResponsesId(response, output);
             assertLoggedWithoutPaths(output, "java.io.IOException");
         }
 
@@ -485,6 +493,7 @@ class VideoContentHttpTest {
 
             expectProblem(response, 500, "VIDEO_CONTENT_UNAVAILABLE");
             assertThat(response.header("Content-Range")).isNull();
+            assertLoggedUnderTheResponsesId(response, output);
             assertLoggedWithoutPaths(output, "StoredFileReadException <- java.io.FileNotFoundException");
         }
 
@@ -502,7 +511,7 @@ class VideoContentHttpTest {
             awaitFinishedRequests(finishedBefore + 1);
             assertThat(response.status()).isEqualTo(200);
             assertThat(response.body().length).isLessThanOrEqualTo(100_000);
-            assertThat(count(output.getAll(), "API request failed: code=VIDEO_CONTENT_UNAVAILABLE")).isEqualTo(1);
+            assertLoggedUnderTheResponsesId(response, output);
             assertLoggedWithoutPaths(output, "exceptions=dev.visualmemory.video.api.StoredFileReadException");
         }
 
@@ -538,7 +547,7 @@ class VideoContentHttpTest {
             } catch (java.net.SocketException reset) {
                 // The connection was reset instead of closed in order: just as clear to a client.
             }
-            assertThat(output.getAll()).doesNotContain(MARKER).doesNotContain(storage.root().toString());
+            assertThat(LogEvents.of(output, logStart).text()).doesNotContain(MARKER).doesNotContain(storage.root().toString());
             assertThat(get(contentOf(video)).body()).as("the server serves the next connection").isEqualTo(content);
         }
 
@@ -565,7 +574,7 @@ class VideoContentHttpTest {
             assertThat(response.body()).isEqualTo(Arrays.copyOf(content, response.body().length));
             assertThat(new String(response.body(), StandardCharsets.ISO_8859_1)).doesNotContain("VIDEO_CONTENT")
                     .doesNotContain("\"status\"");
-            assertThat(count(output.getAll(), "API request failed: code=VIDEO_CONTENT_UNAVAILABLE")).isEqualTo(1);
+            assertThat(LogEvents.of(output, logStart).countMessages("API request failed: code=VIDEO_CONTENT_UNAVAILABLE")).isEqualTo(1);
             assertLoggedWithoutPaths(output, "java.io.IOException");
             observed.reset();
             assertThat(get(contentOf(video)).body()).isEqualTo(content);
@@ -588,7 +597,10 @@ class VideoContentHttpTest {
 
             awaitFinishedRequests(finishedBefore + 1);
             assertThat(observed.bytesRead()).as("the server stopped reading the file").isLessThan(LARGE);
-            assertThat(output.getAll()).doesNotContain("API request failed").doesNotContain(" ERROR ");
+            LogEvents logs = LogEvents.of(output, logStart);
+            assertThat(logs.text()).doesNotContain("API request failed");
+            assertThat(logs.atLevel("ERROR")).isEmpty();
+            assertThat(logs.otherLines()).noneMatch(line -> line.contains("ERROR"));
             assertThat(get(contentOf(video)).body()).isEqualTo(content);
         }
     }
@@ -640,10 +652,26 @@ class VideoContentHttpTest {
                 .doesNotContain(video.toString()).doesNotContain(storage.root().toString());
     }
 
+    /**
+     * The response carries the server's identifier, also when the handler reset a response that had
+     * not started, and the one failure logged for it was logged under the same identifier.
+     */
+    private void assertLoggedUnderTheResponsesId(Response response, CapturedOutput output) {
+        String id = response.header("X-Request-ID");
+        assertThat(id).matches(LogEvents.REQUEST_ID);
+        assertThat(LogEvents.of(output, logStart).events()).filteredOn(event -> event.message().startsWith("API request failed"))
+                .singleElement().satisfies(event -> {
+                    assertThat(event.message()).startsWith("API request failed: code=VIDEO_CONTENT_UNAVAILABLE");
+                    assertThat(event.requestId()).isEqualTo(id);
+                });
+    }
+
     private void assertLoggedWithoutPaths(CapturedOutput output, String exceptionClass) {
-        assertThat(output.getAll())
-                .contains("API request failed: code=VIDEO_CONTENT_UNAVAILABLE, route=/api/v1/videos/{id}/content,")
-                .contains(exceptionClass)
+        LogEvents logs = LogEvents.of(output, logStart);
+        assertThat(logs.events()).anySatisfy(event -> assertThat(event.message())
+                .startsWith("API request failed: code=VIDEO_CONTENT_UNAVAILABLE, route=/api/v1/videos/{id}/content,")
+                .contains(exceptionClass));
+        assertThat(logs.text())
                 .doesNotContain(MARKER).doesNotContain(storage.root().toString()).doesNotContain("videos/" + video)
                 .doesNotContain("\tat ");
     }
@@ -654,10 +682,6 @@ class VideoContentHttpTest {
             Thread.sleep(20);
         }
         assertThat(finishedRequests.count()).as("tracked requests the server finished").isEqualTo(expected);
-    }
-
-    private static int count(String text, String part) {
-        return text.split(java.util.regex.Pattern.quote(part), -1).length - 1;
     }
 
     private static String contentOf(UUID id) {

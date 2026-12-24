@@ -2,6 +2,7 @@ package dev.visualmemory.shared.api;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import dev.visualmemory.support.LogEvents;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.sql.SQLException;
@@ -32,11 +33,13 @@ class ServerErrorLogTest {
                 new SQLException("Failing row contains (secret-2)", "23514")));
         ServerErrorLog.log(log, "INTERNAL_ERROR", "/other", new IllegalStateException("secret-3"));
 
-        assertThat(output.getAll())
-                .contains("API request failed: code=DATABASE_FAILED, route=/api/v1/videos, "
-                        + "exceptions=java.lang.IllegalStateException <- java.sql.SQLException, sqlState=23514")
-                .containsPattern("code=INTERNAL_ERROR, route=/other, exceptions=java.lang.IllegalStateException\\R")
-                .doesNotContain("secret-").doesNotContain("Failing row");
+        LogEvents logs = LogEvents.of(output);
+        assertThat(logs.from(ServerErrorLogTest.class)).extracting(LogEvents.Event::message).containsExactly(
+                "API request failed: code=DATABASE_FAILED, route=/api/v1/videos, "
+                        + "exceptions=java.lang.IllegalStateException <- java.sql.SQLException, sqlState=23514",
+                "API request failed: code=INTERNAL_ERROR, route=/other, exceptions=java.lang.IllegalStateException");
+        assertThat(logs.from(ServerErrorLogTest.class)).extracting(LogEvents.Event::level).containsOnly("ERROR");
+        assertThat(logs.text()).doesNotContain("secret-").doesNotContain("Failing row");
     }
 
     @Test

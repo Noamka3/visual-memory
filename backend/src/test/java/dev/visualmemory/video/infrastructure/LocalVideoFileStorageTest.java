@@ -9,6 +9,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.catchThrowable;
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
 
+import dev.visualmemory.support.LogEvents;
 import dev.visualmemory.video.application.VideoContentReadException;
 import dev.visualmemory.video.application.VideoFileTooLargeException;
 import dev.visualmemory.video.application.VideoStorageException;
@@ -237,10 +238,11 @@ class LocalVideoFileStorageTest {
             List<Path> leftovers = incomingFiles();
             assertThat(leftovers).hasSize(1);
             // An exception logged with its message, or a stack trace, would name the directory.
-            assertThat(output.getAll())
+            LogEvents logs = LogEvents.of(output);
+            assertThat(logs.messages())
                     .contains("could not remove its temporary file " + leftovers.getFirst().getFileName()
-                            + ": java.nio.file.AccessDeniedException")
-                    .doesNotContain(INCOMING_DIRECTORY);
+                            + ": java.nio.file.AccessDeniedException");
+            assertThat(logs.text()).doesNotContain(INCOMING_DIRECTORY);
         }
 
         @Test

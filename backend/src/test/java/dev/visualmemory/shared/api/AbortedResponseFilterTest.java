@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import dev.visualmemory.support.LogEvents;
 import jakarta.servlet.FilterChain;
 import org.apache.coyote.CloseNowException;
 import org.junit.jupiter.api.Test;
@@ -58,8 +59,9 @@ class AbortedResponseFilterTest {
 
         assertThat(handler.handleUnexpected(new IllegalStateException(MARKER), request, response)).isNull();
 
-        assertThat(output.getAll()).contains("code=INTERNAL_ERROR").contains("java.lang.IllegalStateException")
-                .doesNotContain(MARKER);
+        LogEvents logs = LogEvents.of(output);
+        assertThat(logs.messages()).contains("code=INTERNAL_ERROR").contains("java.lang.IllegalStateException");
+        assertThat(logs.text()).doesNotContain(MARKER);
         assertThatThrownBy(() -> filter.doFilter(request, response, (chainRequest, chainResponse) -> { }))
                 .isInstanceOf(CloseNowException.class);
     }
