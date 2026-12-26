@@ -37,6 +37,10 @@ Documentation map:
 
 ## Code Quality
 
+- **Readable first.** Write all code, tests included, so that the developer can follow it and explain it in a job interview, and an interviewer can understand it on a first read. A correct solution in hard-to-read syntax is not finished.
+  - Prefer plain, common syntax over clever or compact syntax: no nested ternaries, dense one-liners, or long stream or comprehension chains when a loop or a few named steps read more easily.
+  - Give intermediate results and complex conditions a descriptive name.
+  - When a problem really needs an advanced construct, keep it small and isolated, and add a short comment that says why it is needed.
 - Single responsibility: small, focused classes and functions; one reason to change.
 - No duplication: extract shared logic once it repeats (rule of three); no copy-paste variants.
 - No dead code, commented-out code, debug prints or leftover TODOs without an owner.
