@@ -1,0 +1,52 @@
+@import 'tailwindcss';
+
+/*
+ * Every color of the application, named by its role. Components use the names (bg-background,
+ * text-muted) and never a color value, so a color is changed here and nowhere else.
+ */
+:root {
+  color-scheme: light;
+  --background: #faf7f2;
+  --sidebar: #ffffff;
+  --foreground: #1a1a22;
+  --muted: #5f5c6b;
+  --border: #e4ded4;
+  --control: #7d7a88;
+  --accent: #4c1fe0;
+  --primary: #582afc;
+  --on-primary: #ffffff;
+}
+
+.dark {
+  color-scheme: dark;
+  --background: #0d0d12;
+  --sidebar: #12121a;
+  --foreground: #f5f5fa;
+  --muted: #a6a6b8;
+  --border: #2a2a36;
+  --control: #74748a;
+  --accent: #a78bfa;
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-sidebar: var(--sidebar);
+  --color-foreground: var(--foreground);
+  --color-muted: var(--muted);
+  --color-border: var(--border);
+  --color-control: var(--control);
+  --color-accent: var(--accent);
+  --color-primary: var(--primary);
+  --color-on-primary: var(--on-primary);
+}
+
+@layer base {
+  body {
+    @apply bg-background text-foreground;
+  }
+
+  /* Whoever uses the keyboard must always see where they are. */
+  :focus-visible {
+    @apply outline-2 outline-offset-2 outline-foreground;
+  }
+}

@@ -148,7 +148,7 @@ The full summary, decisions and lessons are written when the phase ends. This lo
 | [1.8 Catalog API](#18-catalog-api) | done (`614e256`) |
 | [1.9 Content API](#19-content-api) | done (`52f078e`) |
 | [1.10 Verification and closure](#110-verification-and-closure) | done (`434214a` to `280cdc2`, 23 commits) |
-| [1.11 Web frontend](#111-web-frontend) | in progress: step 1 of 6 implemented |
+| [1.11 Web frontend](#111-web-frontend) | in progress: steps 1 and 2 of 6 implemented |
 
 #### 1.1 Flyway migrations
 

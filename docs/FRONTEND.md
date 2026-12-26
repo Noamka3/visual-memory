@@ -1,6 +1,6 @@
 # Visual Memory — Frontend
 
-> **Status: APPROVED (2026-12-26). Step 1 of Section 6 is built; the rest is not.** This document describes the web frontend of Phase 1, step 1.11: its technology, structure and rules. Each implementation step still needs its own approval.
+> **Status: APPROVED (2026-12-26). Steps 1 and 2 of Section 6 are built; the rest is not.** This document describes the web frontend of Phase 1, step 1.11: its technology, structure and rules. Each implementation step still needs its own approval.
 > It does not repeat other documents. The user experience is in [PRODUCT.md, Section 4](PRODUCT.md#4-user-experience), the API contract in [ARCHITECTURE.md, Section 11](ARCHITECTURE.md#11-rest-api-communication), and the reasons and approval in [PROCESS.md](PROCESS.md). The visual design will get a document of its own when its specification is approved.
 
 ## 1. Scope of step 1.11
@@ -19,7 +19,7 @@
 
 ## 2. Technology
 
-Versions were checked against the npm registry on 2026-12-26. Exact versions are pinned in `package.json` and `package-lock.json`. A library is installed in the step that first uses it: Tailwind CSS, shadcn/ui, React Router, TanStack Query, Axios, Lucide and Playwright are not installed yet.
+Versions were checked against the npm registry on 2026-12-26. Exact versions are pinned in `package.json` and `package-lock.json`. A library is installed in the step that first uses it: shadcn/ui, TanStack Query, Axios and Playwright are not installed yet.
 
 | Tool | Version | Used for |
 |------|---------|----------|
@@ -102,6 +102,25 @@ frontend/src/
 
 The end of the list is the smaller of `totalPages` and the offset limit of 10,000 videos (ARCHITECTURE 11.6). The API cannot search or sort, so the interface offers neither: filtering only the visible page would mislead.
 
+### When something is missing
+
+Every screen is designed together with what it shows when its data is not there. The full design (courses, progress, summaries, answers) stays the goal; a part of it is added when its data exists.
+
+| Screen | Situation | What the user sees | Step |
+|--------|-----------|--------------------|------|
+| All | Unknown address | "Page not found" and a link to the library | 2 |
+| All | The browser blocks storage, or the saved theme is not valid | Dark mode; switching still works until the page is closed | 2 |
+| All | Narrow screen | The sidebar starts collapsed | 2 |
+| Library | No videos yet | An explanation and a way to upload the first one | 3, upload in 5 |
+| Library | Still loading; backend not reachable | Placeholders; an error with "Try again" | 3 |
+| Library | No thumbnail, no duration | A background with an icon; the duration is left out, never `0:00` | 3 |
+| Library | A very long title | Cut to fit, with the full title available | 3 |
+| Watch | No such video | "Video not found" and a link to the library | 4 |
+| Watch | The stored file is unavailable, or the browser cannot play it | An explanation in place of the player | 4 |
+| Watch | Not processed yet | The video plays; its status says that it waits for processing | 4 |
+| Upload | Wrong type, empty file, no title | A message before anything is sent | 5 |
+| Upload | Too large, connection lost, outcome unknown | See *Upload* above | 5 |
+
 ## 5. Tests
 
 | Level | Tool | What it checks |
@@ -120,7 +139,7 @@ Browser tests are written in Python because the end-to-end harness of `ai-servic
    - an upload cancelled after 60 MB leaves no video, no stored file and no temporary file;
    - an upload over the limit is `413`, or a closed connection when it is far over it;
    - with the backend stopped, the proxy answers `502` with an empty body, so the interface must accept an error that is not a problem document.
-2. Design tokens, theme and application shell, after the UI/UX specification is approved.
+2. **Done:** design tokens, dark and light theme, application shell. The sidebar lists only pages that exist: the upload entry comes with step 5.
 3. Library.
 4. Watch page.
 5. Upload.

@@ -52,6 +52,9 @@ out/
 data/*
 !data/.gitkeep
 
+# ============ Design references (local images only) ============
+/design-references/
+
 # ============ Infra ============
 .terraform/
 *.tfstate
