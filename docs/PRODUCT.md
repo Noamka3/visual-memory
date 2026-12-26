@@ -52,23 +52,23 @@ The system should understand the content itself. It should not depend on file na
 
 | Capability | Status | Where it is designed |
 |------------|--------|----------------------|
-| Upload an MP4 or WebM file with a title | **Implemented** as a backend API (Phase 1, step 1.7). Its interface is **Approved** (step 1.11). | ARCHITECTURE 10.3, 10.4, 11.5 |
-| List videos and see their details | **Implemented** as a backend API (Phase 1, step 1.8). Its interface is **Approved** (step 1.11). The details include the video's playback address. | ARCHITECTURE 11.6 |
-| Play a video and seek in it | **Implemented** as a backend API (Phase 1, step 1.9): the stored file, whole or one byte range, which is what a browser's video element needs to play and seek. Its interface is **Approved** (step 1.11). Playback and seeking were checked once in Chrome by an automated browser, not by a person (TESTING.md, "Browser playback check"). | ARCHITECTURE 8.1, 11.7 |
+| Upload an MP4 or WebM file with a title | **Implemented** as a backend API (Phase 1, step 1.7). Its interface is **implemented** (step 1.11). | ARCHITECTURE 10.3, 10.4, 11.5 |
+| List videos and see their details | **Implemented** as a backend API (Phase 1, step 1.8). Its interface is **implemented** (step 1.11). The details include the video's playback address. | ARCHITECTURE 11.6 |
+| Play a video and seek in it | **Implemented** as a backend API (Phase 1, step 1.9): the stored file, whole or one byte range, which is what a browser's video element needs to play and seek. Its interface is **implemented** (step 1.11). Playback and seeking were checked once in Chrome by an automated browser, not by a person (TESTING.md, "Browser playback check"). | ARCHITECTURE 8.1, 11.7 |
 | Background indexing with a visible status | **Approved** (Phase 2) | ARCHITECTURE 5, 6 |
 | Search by what is seen, said or written on screen | **Approved** (Phase 3) | ARCHITECTURE 7.1, 7.2 |
 | Jump from a search result to its timestamp | **Approved** (Phase 3, minimal demo player) | ARCHITECTURE 8.2, 8.3 |
 | Measured retrieval quality | **Approved** (Phase 4) | ARCHITECTURE 9.1, 9.2 |
 | Answers to questions, citing video moments | **Approved** (Phase 5) | ARCHITECTURE 7.3 |
 | Custom neural network, adopted only if it beats the baseline | **Approved** (Phase 6) | ARCHITECTURE 9 |
-| Delete a video | **Built** (Phase 1, step 1.13) | UC-16; ARCHITECTURE 11.10 |
-| Rename a video | **Built** (Phase 1, step 1.13) | UC-16; ARCHITECTURE 11.11 |
-| Find a video by its title | **Built** (Phase 1, step 1.13) | ARCHITECTURE 11.10 |
-| Organize videos in courses and folders | **Built** (Phase 1, step 1.12) | UC-19; ARCHITECTURE 11.8 |
+| Delete a video | **Implemented** (Phase 1, step 1.13) | UC-16; ARCHITECTURE 11.10 |
+| Rename a video | **Implemented** (Phase 1, step 1.13) | UC-16; ARCHITECTURE 11.11 |
+| Find a video by its title | **Implemented** (Phase 1, step 1.13) | ARCHITECTURE 11.10 |
+| Organize videos in courses and folders | **Implemented** (Phase 1, step 1.12) | UC-19; ARCHITECTURE 11.8 |
 | A video's picture and length, prepared once by the server | **Approved** (Phase 2). Until then the browser reads them from the video. | ARCHITECTURE 11.9 |
 | Transcript view | **Future** | ARCHITECTURE 17.3 |
 | Summary, topics and chapters | **Future** | ARCHITECTURE 17.3 |
-| Web application: library, upload and playback | **Approved** (Phase 1, step 1.11) | FRONTEND |
+| Web application: library, upload and playback | **Implemented** (Phase 1, step 1.11) | FRONTEND |
 | Web application: the workspace tools of Section 4.3 | **Future** | Section 4; ARCHITECTURE 17.6 |
 | Accounts, login and per-user access | **Future**. Required before public exposure. | Section 8; ARCHITECTURE 17.7 |
 | Hebrew and cross-language support | **Deferred** until the English pipeline is built and measured | Section 6; ARCHITECTURE 17.2 |
@@ -78,9 +78,9 @@ The system should understand the content itself. It should not depend on file na
 
 ## 4. User experience
 
-**Status: partly Approved, not built.** The library, uploading and the player are approved as Phase 1, step 1.11, within the limits of [FRONTEND.md, Section 1](FRONTEND.md#1-scope-of-step-111). Everything else here is **Future** and describes the intended experience.
+**Status: partly built.** The library, uploading and the player were built in Phase 1, step 1.11, within the limits of [FRONTEND.md, Section 1](FRONTEND.md#1-scope-of-step-111). Everything else here is **Future** and describes the intended experience.
 
-The product would be a web application with two main places: a personal video library, and a workspace for each video. The frontend technology is chosen ([FRONTEND.md](FRONTEND.md)); the screen layouts, navigation and visual design are not.
+The product is meant to be a web application with two main places: a personal video library, and a workspace for each video. The frontend technology is chosen ([FRONTEND.md](FRONTEND.md)), and so are the layout, the navigation and the visual design of the screens that exist; those of the workspace with content will follow its functions.
 
 ### 4.1 Personal video library
 
@@ -146,7 +146,7 @@ A use case labelled Approved is approved as far as its phase goes. Some scenario
 
 ### 5.2 Library and upload
 
-#### UC-02: Upload a supported video file — **Implemented** as an API; the interface is **Approved** (Phase 1, step 1.11)
+#### UC-02: Upload a supported video file — **Implemented**, the API and the interface (Phase 1, step 1.11)
 
 - **Objective:** add a video to the library so that it can be watched and indexed.
 - **Trigger:** the user chooses a file and a title and submits them.
@@ -156,7 +156,7 @@ A use case labelled Approved is approved as far as its phase goes. Some scenario
 - **Outcome:** the video exists with status `UPLOADED`, and a `PENDING` indexing job exists.
 - **Depends on:** nothing. Today there are no accounts, so the API must stay on a trusted network (Section 8).
 
-#### UC-03: View the personal video library — **Implemented** as an API; the interface is **Approved** (Phase 1, step 1.11)
+#### UC-03: View the personal video library — **Implemented**, the API and the interface (Phase 1, step 1.11)
 
 - **Objective:** see which videos exist and open one.
 - **Trigger:** the user opens the library.
@@ -176,7 +176,7 @@ A use case labelled Approved is approved as far as its phase goes. Some scenario
 - **Outcome:** the user knows when the video can be searched.
 - **Depends on:** the job lifecycle (ARCHITECTURE 5 and 6).
 
-#### UC-16: Manage personal video content — **Built** (Phase 1, step 1.13)
+#### UC-16: Manage personal video content — **Implemented** (Phase 1, step 1.13)
 
 - **Objective:** rename or remove one's own videos.
 - **Trigger:** the user chooses a management action on a video.
@@ -186,7 +186,7 @@ A use case labelled Approved is approved as far as its phase goes. Some scenario
 - **Outcome:** the library reflects the change, and removed content can no longer be found by search.
 - **Built today:** renaming a video, from its menu in the library or in the sidebar (ARCHITECTURE 11.11), and deleting a video, its file and its jobs, after a confirmation and for good (ARCHITECTURE 11.10). Derived data does not exist before Phase 2; deleting it is designed there. Retention rules are listed in ARCHITECTURE 17.7.
 
-#### UC-19: Organize videos in courses and folders — **Built** (Phase 1, step 1.12)
+#### UC-19: Organize videos in courses and folders — **Implemented** (Phase 1, step 1.12)
 
 - **Objective:** keep the videos of each course together, and find them quickly.
 - **Trigger:** the user creates a folder in the library, or moves a video into one.
@@ -207,7 +207,7 @@ A use case labelled Approved is approved as far as its phase goes. Some scenario
 
 ### 5.3 Watching and finding
 
-#### UC-05: Watch a video and navigate its timeline — **Implemented** as an API (content endpoint); the player is **Approved** (Phase 1, step 1.11)
+#### UC-05: Watch a video and navigate its timeline — **Implemented**, the API and the player (Phase 1, step 1.11)
 
 - **Objective:** watch a video and move freely to any point in it.
 - **Trigger:** the user opens a video.

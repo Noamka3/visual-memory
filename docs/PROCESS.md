@@ -130,9 +130,48 @@ Each is deferred by decision and documented where it belongs.
 - the ingestion job, committed as `PENDING` together with the video;
 - a content endpoint with HTTP Range support, so a video can be played and seeked in the browser.
 
-## Phase 1 — Video upload, catalog and playback (in progress)
+## Phase 1 — Video upload, catalog, playback and web frontend
 
-The full summary, decisions and lessons are written when the phase ends. This log records each approved step.
+**Status:** complete (2026-12-26). The last step is in `23220d2`, green in [run 51954645730](https://github.com/Noamka3/visual-memory/actions/runs/51954645730).
+
+### Summary
+
+**Scope.** The row in ARCHITECTURE.md §15 asks for upload, a list and playback with seeking, and for the ingestion job to be saved with the video. That was done in steps 1.1 to 1.10. Three steps were added on 2026-12-26, with approval: the web frontend (1.11), courses and folders (1.12), and deleting, renaming and searching by title (1.13).
+
+**What a user can do now:** upload an MP4 or WebM video, watch it and jump to any point, arrange videos in courses and folders, and rename, move, find and delete them, in a dark or a light theme. **Not yet:** nothing looks inside a video. Its job waits as `PENDING` until Phase 2, and the screens for summaries, questions and exams say that they are empty.
+
+**The decisions that shaped the phase** (the details are in the steps below):
+
+| Decision | Why |
+|----------|-----|
+| The file is stored first, then the video and its job in one transaction | A failure can leave an unused file, but never a video without a file or without a job |
+| When a video is deleted, the rows go first and the file last | The same rule, seen from the other side |
+| Our own `Range` handling, not Spring's | A probe showed that Spring's behaviour did not meet the requirement (step 1.9) |
+| Two levels of folders, checked by the application | Enough for "course, then lectures", and simple to use and to explain |
+| The browser reads the picture and the length from the video | The backend stays without a decoder for untrusted files. Phase 2 moves this to the ai-service (ARCHITECTURE 11.9) |
+| Browser tests for two whole scenarios only | They find what tests of one part cannot, such as a wrong address; the details are cheaper to test in the parts |
+
+**State at the end:**
+
+| Suite | Result in CI |
+|-------|--------------|
+| Backend | 1507 tests, 0 failures, 1 skipped (the opt-in network test) |
+| ai-service, without end-to-end | 141 passed |
+| Frontend | 107 passed; types, lint and build clean |
+| End-to-end, two of them in a browser | 15 passed |
+
+**Deferred items and known risks:**
+
+| Item | Handle when |
+|------|-------------|
+| No accounts or access control: whoever reaches the API sees and changes everything | Before the system leaves one computer (ARCHITECTURE 17.7) |
+| Sorting the library is shown, but disabled | When it is asked for |
+| The interface knows the upload limit only from the server's refusal | With an endpoint for the limit, a backend change of its own |
+| The JavaScript is one file of about 580 KB | Before the site is served over the internet |
+| The browser tests play WebM only, in Chromium only | When another browser matters |
+| The deferred items of Phase 0 that are not marked as handled | As written there |
+
+**Next: Phase 2** (ARCHITECTURE §15): the ai-service accepts jobs and works through them, first with stand-ins for the real models, and the backend sends the jobs and follows their progress. The thumbnail and the duration come with it (ARCHITECTURE 11.9). It starts with a plan that needs approval.
 
 ### Steps
 
@@ -259,7 +298,7 @@ Approved on 2026-12-26 (ARCHITECTURE 11.8, PRODUCT UC-19).
 - **Built (part 1 of the backend):** migration `V3` (`folders`, `videos.folder_id`); the `folder` package (domain, `FolderService`, `JdbcFolderRepository`, and the endpoints for listing, creating, renaming and deleting). The rules for a user's text moved from `VideoTitle` to `UserText`, because a folder name follows the same ones; the strict id check and the answer to a database failure are shared in the same way (`StrictRequest`, `DatabaseProblem`).
 - **Built (part 2 of the backend):** moving a video (`VideoFolderService`), the `folder` filter of the list, and an optional `folderId` on upload. If the folder is gone when the upload ends, the video is saved in no folder.
 - **Built (interface):** courses and folders in the library and the sidebar, creating, renaming and deleting them, moving a video by dragging or through its menu, the destination of an upload, and the courses on the dashboard (FRONTEND, "Folders").
-- **Not applied to the development database.** `V3` runs the next time the backend starts against it; back up first, as for V1 and V2.
+- **Development database:** `V3` was applied on 2026-12-26, see [Development database](#development-database).
 - **Checks:** 1456 backend tests pass on macOS and Linux; 13 end-to-end tests pass. Five deliberate defects (no lock, videos of inner folders not counted, two courses with one name, emptiness not checked, confirmation always assumed) were each caught.
 - **Checks of part 2 and the interface:** 1468 backend tests pass on macOS (1 skipped) and Linux (11 skipped, mostly file-permission tests that need a normal user); 13 end-to-end tests pass; 92 frontend tests pass on macOS and Linux. Five deliberate backend defects (a missing folder not checked, an upload lost with its folder, the wrong folder reported after an upload, the filter ignored, the count not filtered) were each caught. In a real Chrome, with a script that is not kept: creating, renaming conflicts, dragging to a card and to the sidebar, moving with the keyboard only, uploading into a folder, deleting with contents, and a 320 px wide screen.
 - **Lesson: a callback of `mutate` is lost when its component is gone.** "Move to folder" closes its dialog at once, so a message given to `mutate` as `onSuccess` would never have appeared. Reading the code found it before a test did. The message is now part of the change itself.
@@ -282,8 +321,21 @@ Approved on 2026-12-26 (ARCHITECTURE 11.10 and 11.11).
   - **Backup:** `pg_dump -Fc` to `data/backups/visual_memory-before-V1-V2-20261222-002236.dump` (git-ignored), checked with `pg_restore --list`.
   - **Run:** the backend jar ran on port 8091 with only `BACKEND_DB_PASSWORD` in its environment. Flyway applied V1 and V2 as `backend_app`; liveness, readiness and db were `UP`.
   - **Verified afterwards:** both tables and their indexes are in `core`, owned by `backend_app`; `ai_app` has no `USAGE` on `core`; `PUBLIC` has no grants; the tables are empty; `retrieval` is unchanged. No clean, repair or data change. The process was stopped by its PID, and its log contained none of the three passwords.
+- **2026-12-26: V3 applied (approved by the user).**
+  - **Checked first (read-only session):** V1 and V2 applied, no videos and no jobs. The container was stopped; it was started for this work and stopped again afterwards.
+  - **Backup:** `data/backups/visual_memory-before-V3-20261226-153552.dump` (git-ignored). It was restored into a throwaway container without a network, which shows more than reading its list of contents.
+  - **Run:** the jar built from the sources of `23220d2`, on port 8091, with `BACKEND_DB_PASSWORD` and a temporary storage directory. Flyway applied V3; liveness, readiness and db were `UP`.
+  - **Verified afterwards:** `core.folders` and `videos.folder_id` exist with their constraints and indexes; `ai_app` has no `USAGE` on `core`; `PUBLIC` has no grants on its tables. The log had no error and none of the three passwords.
 
-### Lessons so far
+### Lessons
+
+#### Steps 1.11 to 1.13
+
+The lessons of the interface and of folders are in the steps above. From the browser tests:
+
+- **A run in which every test fails can prove nothing.** The first Linux run with deliberate defects "failed" as hoped, but only because no database had started. The unchanged code must pass first, in the same place.
+- **A command in the documentation can hold a reason that it does not state.** The Linux command mounted the repository under its own path. That looked like a detail and was changed, and the database could no longer find its SQL file. The reason is now written next to the command.
+- **A test that passes alone can fail in company.** The end-to-end modules share a database, so a search also found videos of another module. A test needs names that nobody else uses.
 
 #### Step 1.10
 

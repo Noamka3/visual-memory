@@ -1,6 +1,6 @@
 # Visual Memory — Frontend
 
-> **Status: APPROVED (2026-12-26). Steps 1 to 6 of Section 6 are built; the rest is not.** This document describes the web frontend of Phase 1, step 1.11: its technology, structure and rules. Each implementation step still needs its own approval.
+> **Status: APPROVED (2026-12-26). All steps of Section 6 are built.** This document describes the web frontend of Phase 1, step 1.11: its technology, structure and rules.
 > It does not repeat other documents. The user experience is in [PRODUCT.md, Section 4](PRODUCT.md#4-user-experience), the API contract in [ARCHITECTURE.md, Section 11](ARCHITECTURE.md#11-rest-api-communication), and the reasons and approval in [PROCESS.md](PROCESS.md). The visual design will get a document of its own when its specification is approved.
 
 ## 1. Scope of step 1.11

@@ -9,7 +9,7 @@
 > - **Phase 0: complete**, committed and green in GitHub Actions.
 > - **Phase 1, steps 1.1 to 1.9: complete**, committed and green in GitHub Actions (latest commit `52f078e`): the `core` schema migrations, the domain model, persistence, local file storage, upload validation, the upload service, the upload endpoint (Section 11.5), the catalog endpoints `GET /api/v1/videos` and `GET /api/v1/videos/{id}` (Section 11.6) and the content endpoint `GET` and `HEAD /api/v1/videos/{id}/content` with HTTP Range (Sections 8.1 and 11.7).
 > - **Phase 1, step 1.10: complete**, committed and green in GitHub Actions (latest commit `280cdc2`): the final verification, plus the backend's JSON logs and `X-Request-ID` (Section 14.2).
-> - **Phase 1, step 1.11 (web frontend): approved on 2026-12-26, implemented.** Its design is in [FRONTEND.md](FRONTEND.md). Steps 1.12 and 1.13 (Sections 11.8, 11.10 and 11.11) followed. Phase 1 is closed after they have passed CI.
+> - **Phase 1, step 1.11 (web frontend): approved on 2026-12-26, implemented.** Its design is in [FRONTEND.md](FRONTEND.md). Steps 1.12 and 1.13 (Sections 11.8, 11.10 and 11.11) followed. Committed and green in GitHub Actions (`23220d2`). **Phase 1 is complete.**
 > - **Phases 2 to 7: not started**, except the ai-service skeleton and health checks that Phase 0 delivered early. Everything else this document says about them is design.
 
 ## Table of Contents
@@ -1549,6 +1549,8 @@ Each phase is a set of small steps, each approved before implementation.
 **Status of Phase 1 (note added 2026-12-22, step 1.10):** steps 1.1 to 1.9 are complete and step 1.10, the final verification, is being closed. The row above is the approved scope and exit criterion and is unchanged. Against that criterion: upload and listing are covered by the automated suites, and "seek-play a video in a browser" was verified once by an automated browser (Section 11.7), not by a person, because Phase 1 has no user interface; the minimal demo player belongs to Phase 3. Structured JSON logs with `X-Request-ID`, which the design placed in Phase 1, were added to the backend in step 1.10 (Section 14.2). Two other things the design placed in Phase 1 were not built in it: metrics, and correlation ID propagation between the services (both deferred). The system has no authentication, authorization or rate limiting and must stay in a trusted local environment until those protections exist (Section 17.7).
 
 **Step 1.11 added to Phase 1 (approved 2026-12-26):** a web frontend for upload, the library and playback, designed in [FRONTEND.md](FRONTEND.md). Step 1.10 is complete (`280cdc2`). The backend scope and the exit criterion of the row above are unchanged, no other phase changes, and Phase 1 closes after step 1.11.
+
+**Phase 1 is complete (note added 2026-12-26):** steps 1.12 (Section 11.8) and 1.13 (Sections 11.10 and 11.11) were added too. The summary is in PROCESS.md.
 
 ---
 
