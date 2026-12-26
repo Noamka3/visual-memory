@@ -8,6 +8,7 @@ All test suites are self-contained. They never use the development database or t
 |------|------------|-------|
 | Docker (daemon running, reachable by the current user) | backend integration tests, ai-service integration and E2E tests | Testcontainers pulls the pinned image on first use |
 | Java 21 | backend tests, E2E | Maven itself comes from the wrapper (`./mvnw`) |
+| `unzip` | the first `./mvnw` run on a machine | Without it the wrapper downloads the `.tar.gz`, which does not match the pinned checksum of the `.zip`, and stops with "Failed to validate Maven distribution SHA-256". macOS and the CI runner have it |
 | [uv](https://docs.astral.sh/uv/) | ai-service tests, E2E | installs Python 3.11 and the locked dependencies (`uv.lock`) |
 
 ## Commands
@@ -60,12 +61,12 @@ Run from the repository root:
   - before a handler is chosen (Spring's own parse): a missing boundary, a body without its closing boundary and an invalid chunked encoding are `400`, while an unwritable Tomcat temporary directory (`VideoUploadHttpTest$ServerSideFailure`, permissions removed for the test and restored afterwards) is `500 UPLOAD_FAILED`, logged with class names only;
   - in the controller, after Tomcat recorded a read error: in `VideoUploadControllerTest`, `getParts()` failing with `BadRequestException` is `400 MALFORMED_MULTIPART` and not logged as a server error, with `FileNotFoundException` it is `500 UPLOAD_FAILED`; over real HTTP, a test-only filter records the error the way Tomcat does, and with the temporary directory unwritable the answer is `500` with the upload route as `instance` (the controller's mapping answered). The real client case on this path is the disconnect test.
 
-  The temporary directory tests are skipped when directory permissions are not enforced, that is when the tests run as root (as in the Ubuntu container command below). GitHub Actions runs them, because it runs as a normal user: there, as on macOS, the only skipped test is the opt-in network test (see Commands). To run them on Linux locally, use the container as a normal user; the Docker socket on Docker Desktop is group `root`, hence `--group-add 0`:
+  The temporary directory tests are skipped when directory permissions are not enforced, that is when the tests run as root (as in the Ubuntu container command below). GitHub Actions runs them, because it runs as a normal user: there, as on macOS, the only skipped test is the opt-in network test (see Commands). To run them on Linux locally, use the container as a normal user; the Docker socket on Docker Desktop is group `root`, hence `--group-add 0` (the `ci-linux-e2e` image is built under *Catalog API tests*):
 
   ```bash
   REPO="$(git rev-parse --show-toplevel)"
   docker run --rm -u 1000:0 --group-add 0 -e HOME=/tmp/home -v "${REPO}:/repo:ro" -v /var/run/docker.sock:/var/run/docker.sock \
-    -e TESTCONTAINERS_HOST_OVERRIDE=host.docker.internal eclipse-temurin:21-jdk-noble \
+    -e TESTCONTAINERS_HOST_OVERRIDE=host.docker.internal ci-linux-e2e \
     bash -c 'mkdir -p /tmp/home /tmp/work && cd /repo && tar --exclude=./backend/target --exclude=./ai-service/.venv --exclude=./.git --exclude=./data --exclude=./.env -cf - . | tar -xf - -C /tmp/work && cd /tmp/work/backend && ./mvnw -B test -Dtest="VideoUploadHttpTest*"'
   ```
 - **`ProblemErrorControllerTest`** gives the error page every attribute Tomcat records (status, exception, request URI, message, servlet name) plus a query string, each carrying a marker, and checks that the body has only the fixed fields and code, `instance: about:blank`, and that no marker reaches the body or the log. The test request is matched to `/error` as in a real dispatch, so `about:blank` comes from the controller itself and not from a missing route. A recorded status from 400 to 599 is kept (400, 500, 503 and 599 are tested); a direct request and a recorded 200 or 600 are answered as `404`.
@@ -117,10 +118,10 @@ The two read endpoints of ARCHITECTURE 11.6.
 
 Not tested: the cost of `COUNT` and of the sort on a large table (no performance test exists), and a failure during the commit of a read against a real database.
 
-To run the E2E tests on Linux locally, the container needs both Java and uv (the image below is local and not used by CI); build the jar first (`./mvnw -q -DskipTests package`), since the repository is mounted read-only:
+To run the E2E tests on Linux locally, the container needs both Java and uv (the image below is local and not used by CI; its `unzip` is for the Maven wrapper, see the requirements at the top); build the jar first (`./mvnw -q -DskipTests package`), since the repository is mounted read-only:
 
 ```bash
-printf 'FROM ghcr.io/astral-sh/uv:0.13.16 AS uv\nFROM eclipse-temurin:21-jdk-noble\nCOPY --from=uv /uv /usr/local/bin/\nENV UV_PROJECT_ENVIRONMENT=/opt/venv PYTHONDONTWRITEBYTECODE=1\n' | docker build -t ci-linux-e2e -
+printf 'FROM ghcr.io/astral-sh/uv:0.13.16 AS uv\nFROM eclipse-temurin:21-jdk-noble\nRUN apt-get update && apt-get install -y --no-install-recommends unzip && rm -rf /var/lib/apt/lists/*\nCOPY --from=uv /uv /usr/local/bin/\nENV UV_PROJECT_ENVIRONMENT=/opt/venv PYTHONDONTWRITEBYTECODE=1\n' | docker build -t ci-linux-e2e -
 REPO="$(git rev-parse --show-toplevel)"
 docker run --rm -v "${REPO}:${REPO}:ro" -v /var/run/docker.sock:/var/run/docker.sock \
   -e TESTCONTAINERS_HOST_OVERRIDE=host.docker.internal -w "${REPO}/ai-service" ci-linux-e2e \
@@ -250,12 +251,12 @@ docker run --rm -v "${REPO}:${REPO}:ro" -v /var/run/docker.sock:/var/run/docker.
 
 `TESTCONTAINERS_HOST_OVERRIDE` is needed only on Docker Desktop, where sibling containers are reached through `host.docker.internal`. Write `${REPO}` in braces: in zsh, `$REPO:ro` would be read as a `:r` modifier.
 
-The backend suite runs the same way in the official Temurin image (Ubuntu 24.04). The repository is mounted read-only and copied inside the container without its `.env`, so Maven's `target/` stays in the container and the tests' working tree holds no development configuration:
+The backend suite runs the same way in `ci-linux-e2e`, the image built under *Catalog API tests* from the official Temurin image (Ubuntu 24.04). The repository is mounted read-only and copied inside the container without its `.env`, so Maven's `target/` stays in the container and the tests' working tree holds no development configuration:
 
 ```bash
 REPO="$(git rev-parse --show-toplevel)"
 docker run --rm -v "${REPO}:/repo:ro" -v /var/run/docker.sock:/var/run/docker.sock \
-  -e TESTCONTAINERS_HOST_OVERRIDE=host.docker.internal eclipse-temurin:21-jdk-noble \
+  -e TESTCONTAINERS_HOST_OVERRIDE=host.docker.internal ci-linux-e2e \
   bash -c 'mkdir /work && cd /repo && tar --exclude=./backend/target --exclude=./ai-service/.venv --exclude=./.git --exclude=./data --exclude=./.env -cf - . | tar -xf - -C /work && cd /work/backend && ./mvnw -B verify'
 ```
 
