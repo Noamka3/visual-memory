@@ -13,7 +13,7 @@ class UploadRequestPartsTest {
     void toStringNeverShowsTheTitle() {
         MockPart file = new MockPart(UploadRequestParts.FILE, "video.mp4", new byte[0]);
 
-        UploadRequestParts parts = new UploadRequestParts(TITLE, file);
+        UploadRequestParts parts = new UploadRequestParts(TITLE, file, null);
 
         assertThat(parts.title()).isEqualTo(TITLE);
         assertThat(parts.toString()).isEqualTo("UploadRequestParts[title=hidden]");

@@ -1,5 +1,6 @@
 package dev.visualmemory.video.infrastructure;
 
+import dev.visualmemory.folder.domain.FolderRepository;
 import dev.visualmemory.ingestion.domain.IngestionJobRepository;
 import dev.visualmemory.video.application.UploadVideoService;
 import dev.visualmemory.video.application.VideoFileStorage;
@@ -24,10 +25,11 @@ public class UploadVideoServiceConfiguration {
             VideoFileStorage storage,
             VideoRepository videos,
             IngestionJobRepository jobs,
+            FolderRepository folders,
             PlatformTransactionManager transactionManager,
             Clock clock,
             VideoUploadProperties uploadProperties) {
-        return new UploadVideoService(validator, storage, videos, jobs, transactionManager, clock,
+        return new UploadVideoService(validator, storage, videos, jobs, folders, transactionManager, clock,
                 uploadProperties.maxSize().toBytes());
     }
 }

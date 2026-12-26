@@ -1,13 +1,23 @@
 package dev.visualmemory.video.api;
 
+import static dev.visualmemory.video.api.InvalidCatalogRequestException.Reason.INVALID_FOLDER_ID;
 import static dev.visualmemory.video.api.InvalidCatalogRequestException.Reason.INVALID_PAGINATION;
+import static dev.visualmemory.video.api.InvalidCatalogRequestException.Reason.INVALID_TITLE;
+import static dev.visualmemory.video.api.InvalidCatalogRequestException.Reason.INVALID_TITLE_SEARCH;
 import static dev.visualmemory.video.api.InvalidCatalogRequestException.Reason.INVALID_VIDEO_ID;
 import static dev.visualmemory.video.api.InvalidCatalogRequestException.Reason.UNEXPECTED_PARAMETER;
 
+import dev.visualmemory.folder.domain.FolderId;
+import dev.visualmemory.shared.api.StrictRequest;
+import dev.visualmemory.video.api.InvalidCatalogRequestException.Reason;
 import dev.visualmemory.video.application.VideoPageRequest;
+import dev.visualmemory.video.domain.TitleSearch;
+import dev.visualmemory.video.domain.VideoFilter;
 import dev.visualmemory.video.domain.VideoId;
+import dev.visualmemory.video.domain.VideoTitle;
 import jakarta.servlet.http.HttpServletRequest;
-import java.util.UUID;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
 import java.util.regex.Pattern;
 
 /**
@@ -19,36 +29,41 @@ import java.util.regex.Pattern;
  * several values, so a mistyped or repeated parameter would silently fall back to a default.
  * Here a parameter is accepted only as the literal text {@code page=<digits>} or
  * {@code size=<digits>}: a percent-encoded name or value, a sign, a space or an empty value is
- * rejected, and so is a parameter given twice.
+ * rejected, and so is a parameter given twice. Only the value of {@code title}, which is free text,
+ * is decoded.
  */
 final class VideoCatalogParameters {
 
     private static final String PAGE = "page";
     private static final String SIZE = "size";
+    private static final String FOLDER = "folder";
+    private static final String TITLE = "title";
+    private static final char REPLACEMENT_CHARACTER = '\uFFFD';
+    /** The value of {@code folder} that asks for the videos in no folder. */
+    private static final String NO_FOLDER = "none";
     /** ASCII digits only; nine digits always fit in an {@code int}, so parsing cannot overflow. */
     private static final Pattern NUMBER = Pattern.compile("[0-9]{1,9}");
-    /** The canonical 8-4-4-4-12 form. {@link UUID#fromString} alone also accepts shorter groups. */
-    private static final Pattern CANONICAL_UUID = Pattern.compile(
-            "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}");
 
     private VideoCatalogParameters() {
     }
 
-    /** {@code page} and {@code size}, each optional and given at most once; nothing else. */
+    /** {@code page}, {@code size}, {@code folder} and {@code title}, each optional and given at most once; nothing else. */
     static VideoPageRequest pageRequest(HttpServletRequest request) {
         requireNoPathParameters(request);
         Integer page = null;
         Integer size = null;
+        VideoFilter place = null;
+        TitleSearch title = null;
         for (String parameter : parameters(request.getQueryString())) {
             int separator = parameter.indexOf('=');
             String name = separator < 0 ? parameter : parameter.substring(0, separator);
             String value = separator < 0 ? "" : parameter.substring(separator + 1);
-            if (name.equals(PAGE)) {
-                page = onlyOnce(page, number(value));
-            } else if (name.equals(SIZE)) {
-                size = onlyOnce(size, number(value));
-            } else {
-                throw new InvalidCatalogRequestException(UNEXPECTED_PARAMETER);
+            switch (name) {
+                case PAGE -> page = onlyOnce(page, number(value), INVALID_PAGINATION);
+                case SIZE -> size = onlyOnce(size, number(value), INVALID_PAGINATION);
+                case FOLDER -> place = onlyOnce(place, placeFilter(value), INVALID_FOLDER_ID);
+                case TITLE -> title = onlyOnce(title, titleSearch(value), INVALID_TITLE_SEARCH);
+                default -> throw new InvalidCatalogRequestException(UNEXPECTED_PARAMETER);
             }
         }
         int requestedPage = page == null ? VideoPageRequest.DEFAULT_PAGE : page;
@@ -56,18 +71,56 @@ final class VideoCatalogParameters {
         if (!VideoPageRequest.isWithinLimits(requestedPage, requestedSize)) {
             throw new InvalidCatalogRequestException(INVALID_PAGINATION);
         }
-        return new VideoPageRequest(requestedPage, requestedSize);
+        VideoFilter requestedPlace = place == null ? VideoFilter.all() : place;
+        return new VideoPageRequest(requestedPage, requestedSize, requestedPlace.withTitleContaining(title));
     }
 
     /** The id from the path, in canonical UUID form (either letter case); no parameters at all. */
     static VideoId videoId(HttpServletRequest request, String id) {
-        if (request.getQueryString() != null || VideoRoutes.hasPathParameters(request)) {
+        if (request.getQueryString() != null || StrictRequest.hasPathParameters(request)) {
             throw new InvalidCatalogRequestException(UNEXPECTED_PARAMETER);
         }
-        if (id == null || !CANONICAL_UUID.matcher(id).matches()) {
-            throw new InvalidCatalogRequestException(INVALID_VIDEO_ID);
+        return StrictRequest.uuid(id)
+                .map(VideoId::new)
+                .orElseThrow(() -> new InvalidCatalogRequestException(INVALID_VIDEO_ID));
+    }
+
+    static FolderId folderId(String text) {
+        return StrictRequest.uuid(text)
+                .map(FolderId::new)
+                .orElseThrow(() -> new InvalidCatalogRequestException(INVALID_FOLDER_ID));
+    }
+
+    static VideoTitle title(String text) {
+        if (text == null) {
+            throw new InvalidCatalogRequestException(INVALID_TITLE);
         }
-        return new VideoId(UUID.fromString(id));
+        try {
+            return new VideoTitle(text);
+        } catch (IllegalArgumentException invalidTitle) {
+            throw new InvalidCatalogRequestException(INVALID_TITLE);
+        }
+    }
+
+    private static VideoFilter placeFilter(String value) {
+        return value.equals(NO_FOLDER) ? VideoFilter.inNoFolder() : VideoFilter.in(folderId(value));
+    }
+
+    /**
+     * The only value that may be percent-encoded, because it is free text. The decoder puts U+FFFD in
+     * place of bytes that are not UTF-8, so a text that contains it is rejected.
+     */
+    private static TitleSearch titleSearch(String value) {
+        try {
+            String text = URLDecoder.decode(value, StandardCharsets.UTF_8);
+            if (text.indexOf(REPLACEMENT_CHARACTER) >= 0) {
+                throw new InvalidCatalogRequestException(INVALID_TITLE_SEARCH);
+            }
+            return new TitleSearch(text);
+        } catch (IllegalArgumentException ex) {
+            // Broken percent-encoding, or a text that breaks the rules of TitleSearch.
+            throw new InvalidCatalogRequestException(INVALID_TITLE_SEARCH);
+        }
     }
 
     /** No query string, or an empty one after {@code ?}, means no parameters. */
@@ -86,15 +139,15 @@ final class VideoCatalogParameters {
         return Integer.parseInt(value);
     }
 
-    private static Integer onlyOnce(Integer found, int value) {
+    private static <T> T onlyOnce(T found, T value, Reason reasonIfRepeated) {
         if (found != null) {
-            throw new InvalidCatalogRequestException(INVALID_PAGINATION);
+            throw new InvalidCatalogRequestException(reasonIfRepeated);
         }
         return value;
     }
 
     private static void requireNoPathParameters(HttpServletRequest request) {
-        if (VideoRoutes.hasPathParameters(request)) {
+        if (StrictRequest.hasPathParameters(request)) {
             throw new InvalidCatalogRequestException(UNEXPECTED_PARAMETER);
         }
     }

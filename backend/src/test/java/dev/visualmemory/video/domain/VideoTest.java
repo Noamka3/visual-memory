@@ -64,7 +64,7 @@ class VideoTest {
         StorageKey mp4Key = StorageKey.forVideo(id, VideoFormat.MP4);
 
         assertThatIllegalArgumentException()
-                .isThrownBy(() -> new Video(id, TITLE, mp4Key, VideoFormat.WEBM, 1, null, VideoStatus.UPLOADED, NOW))
+                .isThrownBy(() -> new Video(id, TITLE, mp4Key, VideoFormat.WEBM, 1, null, VideoStatus.UPLOADED, NOW, null))
                 .withMessage("storage key does not belong to this video and format");
     }
 
@@ -75,7 +75,7 @@ class VideoTest {
 
         assertThatIllegalArgumentException()
                 .isThrownBy(() -> new Video(id, TITLE, otherVideosKey, VideoFormat.MP4, 1, null, VideoStatus.UPLOADED,
-                        NOW))
+                        NOW, null))
                 .withMessage("storage key does not belong to this video and format");
     }
 
@@ -86,12 +86,12 @@ class VideoTest {
         VideoStatus uploaded = VideoStatus.UPLOADED;
         VideoFormat mp4 = VideoFormat.MP4;
 
-        assertThatNullPointerException().isThrownBy(() -> new Video(null, TITLE, key, mp4, 1, null, uploaded, NOW));
-        assertThatNullPointerException().isThrownBy(() -> new Video(id, null, key, mp4, 1, null, uploaded, NOW));
-        assertThatNullPointerException().isThrownBy(() -> new Video(id, TITLE, null, mp4, 1, null, uploaded, NOW));
-        assertThatNullPointerException().isThrownBy(() -> new Video(id, TITLE, key, null, 1, null, uploaded, NOW));
-        assertThatNullPointerException().isThrownBy(() -> new Video(id, TITLE, key, mp4, 1, null, null, NOW));
-        assertThatNullPointerException().isThrownBy(() -> new Video(id, TITLE, key, mp4, 1, null, uploaded, null));
+        assertThatNullPointerException().isThrownBy(() -> new Video(null, TITLE, key, mp4, 1, null, uploaded, NOW, null));
+        assertThatNullPointerException().isThrownBy(() -> new Video(id, null, key, mp4, 1, null, uploaded, NOW, null));
+        assertThatNullPointerException().isThrownBy(() -> new Video(id, TITLE, null, mp4, 1, null, uploaded, NOW, null));
+        assertThatNullPointerException().isThrownBy(() -> new Video(id, TITLE, key, null, 1, null, uploaded, NOW, null));
+        assertThatNullPointerException().isThrownBy(() -> new Video(id, TITLE, key, mp4, 1, null, null, NOW, null));
+        assertThatNullPointerException().isThrownBy(() -> new Video(id, TITLE, key, mp4, 1, null, uploaded, null, null));
         assertThatNullPointerException().isThrownBy(() -> new VideoId(null));
     }
 
@@ -134,6 +134,6 @@ class VideoTest {
     private static Video videoWith(Long duration, VideoStatus status) {
         VideoId id = VideoId.newId();
         StorageKey key = StorageKey.forVideo(id, VideoFormat.MP4);
-        return new Video(id, TITLE, key, VideoFormat.MP4, 1, duration, status, NOW);
+        return new Video(id, TITLE, key, VideoFormat.MP4, 1, duration, status, NOW, null);
     }
 }

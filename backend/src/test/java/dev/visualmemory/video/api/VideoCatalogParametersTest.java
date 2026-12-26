@@ -5,6 +5,8 @@ import static org.assertj.core.api.Assertions.catchThrowableOfType;
 
 import dev.visualmemory.video.api.InvalidCatalogRequestException.Reason;
 import dev.visualmemory.video.application.VideoPageRequest;
+import dev.visualmemory.video.domain.TitleSearch;
+import dev.visualmemory.video.domain.VideoFilter;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -54,9 +56,25 @@ class VideoCatalogParametersTest {
     @ValueSource(strings = {
             "limit=5", "offset=5", "sort=title", "page=1&sort=title", "Page=1", "PAGE=1", "SIZE=5", "pagE=1",
             "%70age=1", "pa%67e=1", "page%3D1", " page=1", "page =1", "page[]=1", "page.x=1",
-            "=1", "=", "&", "page=1&", "&page=1", "page=1&&size=5", "a", "page=1&x", "title=MARKER"})
+            "=1", "=", "&", "page=1&", "&page=1", "page=1&&size=5", "a", "page=1&x", "name=MARKER", "Title=a", "titl%65=a"})
     void rejectsAnyOtherParameter(String query) {
         assertThat(reasonOf(list(query))).isEqualTo(Reason.UNEXPECTED_PARAMETER);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"title=AVL, AVL", "title=AVL+Trees, AVL Trees", "title=%20AVL%20, AVL", "title=100%25, 100%",
+            "title=%D7%A2%D7%A5, \u05E2\u05E5", "title=a%26b%3Dc, a&b=c", "title=a=b, a=b"})
+    void readsTheTitleToSearchFor(String query, String text) {
+        VideoFilter filter = VideoCatalogParameters.pageRequest(list(query)).filter();
+
+        assertThat(filter).isEqualTo(VideoFilter.all().withTitleContaining(new TitleSearch(text)));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"title=", "title", "title=+", "title=%", "title=%zz", "title=%FF", "title=%00", "title=a%0Ab",
+            "title=%E2%80%8B", "title=a&title=a"})
+    void rejectsATitleThatNoVideoCanHave(String query) {
+        assertThat(reasonOf(list(query))).isEqualTo(Reason.INVALID_TITLE_SEARCH);
     }
 
     @Test
@@ -113,7 +131,7 @@ class VideoCatalogParametersTest {
     @Test
     void theExceptionNeverCarriesWhatTheClientSent() {
         InvalidCatalogRequestException failure = catchThrowableOfType(InvalidCatalogRequestException.class,
-                () -> VideoCatalogParameters.pageRequest(list("title=MARKER-51c2")));
+                () -> VideoCatalogParameters.pageRequest(list("title=%00MARKER-51c2")));
 
         assertThat(failure.getMessage()).doesNotContain("MARKER").doesNotContain("title");
     }

@@ -1,5 +1,6 @@
 package dev.visualmemory.video.infrastructure;
 
+import dev.visualmemory.folder.domain.FolderId;
 import dev.visualmemory.video.domain.StorageKey;
 import dev.visualmemory.video.domain.Video;
 import dev.visualmemory.video.domain.VideoFormat;
@@ -39,7 +40,8 @@ final class VideoMapper {
                 video.sizeBytes(),
                 video.durationMs(),
                 video.status().name(),
-                toDatabasePrecision(video.createdAt()));
+                toDatabasePrecision(video.createdAt()),
+                video.folderId() == null ? null : video.folderId().value());
     }
 
     static Video toDomain(VideoJpaEntity entity) {
@@ -51,7 +53,8 @@ final class VideoMapper {
                 entity.sizeBytes(),
                 entity.durationMs(),
                 statusOf(entity.status()),
-                entity.createdAt());
+                entity.createdAt(),
+                entity.folderId() == null ? null : new FolderId(entity.folderId()));
     }
 
     private static Instant toDatabasePrecision(Instant instant) {

@@ -104,7 +104,7 @@ class VideoCatalogControllerTest {
         assertThat(page.get("totalPages").asLong()).isEqualTo(3);
         JsonNode item = page.get("items").get(0);
         assertThat(item.propertyNames()).containsExactly(
-                "videoId", "title", "status", "contentType", "sizeBytes", "durationMs", "createdAt");
+                "videoId", "title", "status", "contentType", "sizeBytes", "durationMs", "createdAt", "folderId");
         assertThat(item.get("videoId").asString()).isEqualTo(VIDEO.id().value().toString());
         assertThat(item.get("title").asString()).isEqualTo(TITLE);
         assertThat(item.get("status").asString()).isEqualTo("UPLOADED");
@@ -143,7 +143,7 @@ class VideoCatalogControllerTest {
     @Test
     void aKnownDurationIsANumber() throws Exception {
         Video measured = new Video(VIDEO.id(), VIDEO.title(), VIDEO.storageKey(), VIDEO.format(), VIDEO.sizeBytes(),
-                125_000L, VideoStatus.UPLOADED, CREATED);
+                125_000L, VideoStatus.UPLOADED, CREATED, null);
         when(catalog.list(any())).thenReturn(new VideoPage(List.of(measured), new VideoPageRequest(0, 20), 1));
 
         mvc.perform(get(LIST)).andExpect(jsonPath("$.items[0].durationMs").value(125_000));
@@ -163,7 +163,7 @@ class VideoCatalogControllerTest {
 
         JsonNode details = json.readTree(body);
         assertThat(details.propertyNames()).containsExactly("videoId", "title", "status", "contentType", "sizeBytes",
-                "durationMs", "createdAt", "playbackUrl", "latestJob");
+                "durationMs", "createdAt", "folderId", "playbackUrl", "latestJob");
         assertThat(details.get("videoId").asString()).isEqualTo(VIDEO.id().value().toString());
         assertThat(details.get("title").asString()).isEqualTo(TITLE);
         assertThat(details.get("playbackUrl").asString())
@@ -204,7 +204,7 @@ class VideoCatalogControllerTest {
             "page=2147483648, INVALID_PAGINATION", "page=101&size=100, INVALID_PAGINATION", "page=%31, INVALID_PAGINATION",
             "page=, INVALID_PAGINATION", "page=abc, INVALID_PAGINATION",
             "limit=5, UNEXPECTED_PARAMETER", "%70age=1, UNEXPECTED_PARAMETER", "page=1&sort=title, UNEXPECTED_PARAMETER",
-            "title=" + MARKER_TOKEN + ", UNEXPECTED_PARAMETER"})
+            "name=" + MARKER_TOKEN + ", UNEXPECTED_PARAMETER", "title=%00" + MARKER_TOKEN + ", INVALID_TITLE_SEARCH"})
     void rejectsABadListRequestBeforeTheServiceIsAsked(String query, String code, CapturedOutput output) throws Exception {
         expectProblem(mvc.perform(get(URI.create(LIST + "?" + query))), 400, code)
                 .andExpect(jsonPath("$.instance").value(LIST));
@@ -312,10 +312,10 @@ class VideoCatalogControllerTest {
 
     @Test
     void otherMethodsOnAVideoAre405WithTheAllowedOnes() throws Exception {
-        for (ResultActions result : List.of(mvc.perform(post(DETAILS)), mvc.perform(put(DETAILS)), mvc.perform(delete(DETAILS)))) {
+        for (ResultActions result : List.of(mvc.perform(post(DETAILS)), mvc.perform(put(DETAILS)))) {
             expectProblem(result, 405, "METHOD_NOT_ALLOWED");
             String allow = result.andReturn().getResponse().getHeader("Allow");
-            assertThat(allow).contains("GET").doesNotContain("DELETE").doesNotContain("PUT").doesNotContain("POST");
+            assertThat(allow).contains("GET").doesNotContain("PUT").doesNotContain("POST");
         }
         verifyNoInteractions(catalog);
     }

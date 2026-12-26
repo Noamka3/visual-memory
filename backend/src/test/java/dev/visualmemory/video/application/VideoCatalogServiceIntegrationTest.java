@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowable;
 
 import com.zaxxer.hikari.HikariDataSource;
+import dev.visualmemory.folder.domain.FolderId;
 import dev.visualmemory.ingestion.domain.IngestionJob;
 import dev.visualmemory.ingestion.domain.IngestionJobRepository;
 import dev.visualmemory.ingestion.domain.JobId;
@@ -13,6 +14,7 @@ import dev.visualmemory.support.TestcontainersConfiguration;
 import dev.visualmemory.support.UnreachableAiServiceConfiguration;
 import dev.visualmemory.video.domain.Video;
 import dev.visualmemory.video.domain.VideoFormat;
+import dev.visualmemory.video.domain.VideoFilter;
 import dev.visualmemory.video.domain.VideoId;
 import dev.visualmemory.video.domain.VideoRepository;
 import dev.visualmemory.video.domain.VideoTitle;
@@ -152,9 +154,9 @@ class VideoCatalogServiceIntegrationTest {
         void theDatabaseRefusesAWriteInsideTheTransaction() {
             VideoRepository writing = new ForwardingVideos(videos) {
                 @Override
-                public List<Video> findNewestFirst(int offset, int limit) {
+                public List<Video> findNewestFirst(VideoFilter filter, int offset, int limit) {
                     entityManager.createNativeQuery("delete from videos").executeUpdate();
-                    return super.findNewestFirst(offset, limit);
+                    return super.findNewestFirst(filter, offset, limit);
                 }
             };
             saved("kept", NOW);
@@ -187,8 +189,8 @@ class VideoCatalogServiceIntegrationTest {
             saved("second", NOW.plusSeconds(1));
             VideoRepository uploadsBetweenQueries = new ForwardingVideos(videos) {
                 @Override
-                public List<Video> findNewestFirst(int offset, int limit) {
-                    List<Video> page = super.findNewestFirst(offset, limit);
+                public List<Video> findNewestFirst(VideoFilter filter, int offset, int limit) {
+                    List<Video> page = super.findNewestFirst(filter, offset, limit);
                     insertVideo(UUID.randomUUID(), NOW.plusSeconds(2));
                     return page;
                 }
@@ -221,6 +223,11 @@ class VideoCatalogServiceIntegrationTest {
                     insertJob(newer, videoId.value(), NOW.plusSeconds(5));
                     outside.update("update videos set status = 'PROCESSING' where id = ?", videoId.value());
                     return jobs.findLatestForVideo(videoId);
+                }
+
+                @Override
+                public void deleteAllForVideo(VideoId videoId) {
+                    throw new UnsupportedOperationException();
                 }
             };
 
@@ -267,7 +274,7 @@ class VideoCatalogServiceIntegrationTest {
             RuntimeException boom = new IllegalStateException("boom");
             ProbingVideos failing = new ProbingVideos() {
                 @Override
-                public long count() {
+                public long count(VideoFilter filter) {
                     throw boom;
                 }
             };
@@ -304,9 +311,9 @@ class VideoCatalogServiceIntegrationTest {
             saved("Lecture", NOW);
             VideoRepository killedAfterThePage = new ForwardingVideos(videos) {
                 @Override
-                public List<Video> findNewestFirst(int offset, int limit) {
+                public List<Video> findNewestFirst(VideoFilter filter, int offset, int limit) {
                     Object backend = entityManager.createNativeQuery("select pg_backend_pid()").getSingleResult();
-                    List<Video> page = super.findNewestFirst(offset, limit);
+                    List<Video> page = super.findNewestFirst(filter, offset, limit);
                     outside.queryForObject("select pg_terminate_backend(?)", Boolean.class, backend);
                     return page;
                 }
@@ -505,13 +512,33 @@ class VideoCatalogServiceIntegrationTest {
         }
 
         @Override
-        public List<Video> findNewestFirst(int offset, int limit) {
-            return delegate.findNewestFirst(offset, limit);
+        public List<Video> findNewestFirst(VideoFilter filter, int offset, int limit) {
+            return delegate.findNewestFirst(filter, offset, limit);
         }
 
         @Override
-        public long count() {
-            return delegate.count();
+        public long count(VideoFilter filter) {
+            return delegate.count(filter);
+        }
+
+        @Override
+        public boolean rename(VideoId id, VideoTitle title) {
+            return delegate.rename(id, title);
+        }
+
+        @Override
+        public boolean moveTo(VideoId id, FolderId folderId) {
+            return delegate.moveTo(id, folderId);
+        }
+
+        @Override
+        public Optional<Video> findAndLock(VideoId id) {
+            return delegate.findAndLock(id);
+        }
+
+        @Override
+        public void delete(VideoId id) {
+            delegate.delete(id);
         }
     }
 
@@ -539,15 +566,15 @@ class VideoCatalogServiceIntegrationTest {
         }
 
         @Override
-        public List<Video> findNewestFirst(int offset, int limit) {
+        public List<Video> findNewestFirst(VideoFilter filter, int offset, int limit) {
             probe();
-            return super.findNewestFirst(offset, limit);
+            return super.findNewestFirst(filter, offset, limit);
         }
 
         @Override
-        public long count() {
+        public long count(VideoFilter filter) {
             probe();
-            return super.count();
+            return super.count(filter);
         }
     }
 }

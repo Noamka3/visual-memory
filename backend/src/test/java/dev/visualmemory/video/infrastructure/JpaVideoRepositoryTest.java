@@ -3,10 +3,15 @@ package dev.visualmemory.video.infrastructure;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import dev.visualmemory.folder.domain.Folder;
+import dev.visualmemory.folder.domain.FolderName;
+import dev.visualmemory.folder.domain.FolderRepository;
 import dev.visualmemory.support.TestcontainersConfiguration;
 import dev.visualmemory.support.UnreachableAiServiceConfiguration;
 import dev.visualmemory.video.domain.StorageKey;
+import dev.visualmemory.video.domain.TitleSearch;
 import dev.visualmemory.video.domain.Video;
+import dev.visualmemory.video.domain.VideoFilter;
 import dev.visualmemory.video.domain.VideoFormat;
 import dev.visualmemory.video.domain.VideoId;
 import dev.visualmemory.video.domain.VideoRepository;
@@ -48,6 +53,9 @@ class JpaVideoRepositoryTest {
     private VideoRepository videos;
 
     @Autowired
+    private FolderRepository folders;
+
+    @Autowired
     private JdbcTemplate jdbc;
 
     @Autowired
@@ -61,6 +69,7 @@ class JpaVideoRepositoryTest {
     void emptyTables() {
         jdbc.update("delete from ingestion_jobs");
         jdbc.update("delete from videos");
+        jdbc.update("delete from folders");
     }
 
     @Test
@@ -77,7 +86,7 @@ class JpaVideoRepositoryTest {
     void readsBackAKnownDurationAndALaterStatus() {
         VideoId id = VideoId.newId();
         Video indexed = new Video(id, new VideoTitle("t"), StorageKey.forVideo(id, VideoFormat.MP4), VideoFormat.MP4,
-                10, 123_456L, VideoStatus.INDEXED, T0);
+                10, 123_456L, VideoStatus.INDEXED, T0, null);
 
         videos.add(indexed);
 
@@ -123,6 +132,91 @@ class JpaVideoRepositoryTest {
     }
 
     @Test
+    void listsAndCountsOnlyTheVideosTheFilterLetsThrough() {
+        Folder course = Folder.newCourse(new FolderName("Algebra"), T0);
+        Folder lectures = course.newFolderInside(new FolderName("Lectures"), T0);
+        folders.add(course);
+        folders.add(lectures);
+        Video unfiled = Video.uploaded(VideoId.newId(), new VideoTitle("unfiled"), VideoFormat.MP4, 1, T0);
+        Video inCourse = Video.uploaded(VideoId.newId(), new VideoTitle("in course"), VideoFormat.MP4, 1, T0)
+                .inFolder(course.id());
+        Video inLectures = Video.uploaded(VideoId.newId(), new VideoTitle("in lectures"), VideoFormat.MP4, 1, T0)
+                .inFolder(lectures.id());
+        videos.add(unfiled);
+        videos.add(inCourse);
+        videos.add(inLectures);
+
+        assertThat(videos.findNewestFirst(VideoFilter.all(), 0, 10)).containsExactlyInAnyOrder(unfiled, inCourse, inLectures);
+        assertThat(videos.findNewestFirst(VideoFilter.inNoFolder(), 0, 10)).containsExactly(unfiled);
+        assertThat(videos.findNewestFirst(VideoFilter.in(course.id()), 0, 10)).containsExactly(inCourse);
+        assertThat(videos.count(VideoFilter.inNoFolder())).isOne();
+        assertThat(videos.count(VideoFilter.in(lectures.id()))).isOne();
+        assertThat(videos.count(VideoFilter.all())).isEqualTo(3);
+    }
+
+    @Test
+    void findsVideosByAPartOfTheirTitleInAnyLetterCase() {
+        Folder course = Folder.newCourse(new FolderName("Algebra"), T0);
+        folders.add(course);
+        Video lecture = Video.uploaded(VideoId.newId(), new VideoTitle("AVL Trees 100%"), VideoFormat.MP4, 1, T0);
+        Video inCourse = Video.uploaded(VideoId.newId(), new VideoTitle("More avl trees"), VideoFormat.MP4, 1, T0)
+                .inFolder(course.id());
+        Video hebrew = Video.uploaded(VideoId.newId(), new VideoTitle("\u05E2\u05E6\u05D9 AVL_1"), VideoFormat.MP4, 1, T0);
+        videos.add(lecture);
+        videos.add(inCourse);
+        videos.add(hebrew);
+
+        assertThat(titleSearch("avl T")).containsExactlyInAnyOrder(lecture, inCourse);
+        assertThat(titleSearch("\u05E2\u05E6\u05D9")).containsExactly(hebrew);
+        assertThat(titleSearch("%")).as("a percent sign is only a percent sign").containsExactly(lecture);
+        assertThat(titleSearch("_")).as("an underscore is only an underscore").containsExactly(hebrew);
+        assertThat(titleSearch("heaps")).isEmpty();
+
+        VideoFilter inCourseOnly = VideoFilter.in(course.id()).withTitleContaining(new TitleSearch("avl"));
+        assertThat(videos.findNewestFirst(inCourseOnly, 0, 10)).containsExactly(inCourse);
+        assertThat(videos.count(inCourseOnly)).isOne();
+    }
+
+    private List<Video> titleSearch(String text) {
+        return videos.findNewestFirst(VideoFilter.all().withTitleContaining(new TitleSearch(text)), 0, 10);
+    }
+
+    @Test
+    void movesOnlyTheGivenVideo() {
+        Folder course = Folder.newCourse(new FolderName("Algebra"), T0);
+        folders.add(course);
+        Video moved = Video.uploaded(VideoId.newId(), new VideoTitle("moved"), VideoFormat.MP4, 1, T0);
+        Video other = Video.uploaded(VideoId.newId(), new VideoTitle("other"), VideoFormat.MP4, 1, T0);
+        videos.add(moved);
+        videos.add(other);
+
+        assertThat(videos.moveTo(moved.id(), course.id())).isTrue();
+        assertThat(videos.findById(moved.id())).contains(moved.inFolder(course.id()));
+        assertThat(videos.findById(other.id())).contains(other);
+
+        assertThat(videos.moveTo(moved.id(), null)).isTrue();
+        assertThat(videos.findById(moved.id())).contains(moved);
+        assertThat(videos.moveTo(VideoId.newId(), course.id())).isFalse();
+    }
+
+    @Test
+    void renamesOnlyTheGivenVideo() {
+        Video renamed = Video.uploaded(VideoId.newId(), new VideoTitle("before"), VideoFormat.MP4, 10, T0);
+        Video other = Video.uploaded(VideoId.newId(), new VideoTitle("other"), VideoFormat.MP4, 10, T0);
+        videos.add(renamed);
+        videos.add(other);
+        VideoTitle newTitle = new VideoTitle("after");
+
+        assertThat(videos.rename(renamed.id(), newTitle)).isTrue();
+
+        Video expected = new Video(renamed.id(), newTitle, renamed.storageKey(), renamed.format(),
+                renamed.sizeBytes(), renamed.durationMs(), renamed.status(), renamed.createdAt(), renamed.folderId());
+        assertThat(videos.findById(renamed.id())).contains(expected);
+        assertThat(videos.findById(other.id())).contains(other);
+        assertThat(videos.rename(VideoId.newId(), newTitle)).isFalse();
+    }
+
+    @Test
     void findsNothingForAnUnknownId() {
         assertThat(videos.findById(VideoId.newId())).isEmpty();
     }
@@ -137,7 +231,7 @@ class JpaVideoRepositoryTest {
         assertThatThrownBy(() -> videos.add(impostor)).isInstanceOf(DataIntegrityViolationException.class);
 
         assertThat(videos.findById(id)).contains(original);
-        assertThat(videos.count()).isOne();
+        assertThat(videos.count(VideoFilter.all())).isOne();
     }
 
     @Test
@@ -149,7 +243,7 @@ class JpaVideoRepositoryTest {
             videos.add(Video.uploaded(id, new VideoTitle("second"), VideoFormat.MP4, 10, T0));
         })).isInstanceOf(DataIntegrityViolationException.class);
 
-        assertThat(videos.count()).isZero();
+        assertThat(videos.count(VideoFilter.all())).isZero();
     }
 
     @Test
@@ -176,7 +270,7 @@ class JpaVideoRepositoryTest {
                 .isInstanceOf(DataAccessException.class)
                 .rootCause().hasMessageContaining("cannot execute INSERT in a read-only transaction");
 
-        assertThat(videos.count()).isZero();
+        assertThat(videos.count(VideoFilter.all())).isZero();
     }
 
     @Test
@@ -206,20 +300,20 @@ class JpaVideoRepositoryTest {
                 .toList();
 
         List<Video> pages = new ArrayList<>();
-        pages.addAll(videos.findNewestFirst(0, 3));
-        pages.addAll(videos.findNewestFirst(3, 3));
-        pages.addAll(videos.findNewestFirst(6, 3));
+        pages.addAll(videos.findNewestFirst(VideoFilter.all(), 0, 3));
+        pages.addAll(videos.findNewestFirst(VideoFilter.all(), 3, 3));
+        pages.addAll(videos.findNewestFirst(VideoFilter.all(), 6, 3));
 
         assertThat(pages).containsExactlyElementsOf(expected);
-        assertThat(videos.findNewestFirst(7, 3)).isEmpty();
-        assertThat(videos.count()).isEqualTo(7);
+        assertThat(videos.findNewestFirst(VideoFilter.all(), 7, 3)).isEmpty();
+        assertThat(videos.count(VideoFilter.all())).isEqualTo(7);
     }
 
     @ParameterizedTest
     @ValueSource(ints = {Integer.MIN_VALUE, -1})
     void rejectsANegativeOffset(int offset) {
         // @Repository translates the IllegalArgumentException into Spring's API-usage exception.
-        assertThatThrownBy(() -> videos.findNewestFirst(offset, 10))
+        assertThatThrownBy(() -> videos.findNewestFirst(VideoFilter.all(), offset, 10))
                 .isInstanceOf(InvalidDataAccessApiUsageException.class)
                 .hasRootCauseExactlyInstanceOf(IllegalArgumentException.class)
                 .hasRootCauseMessage("offset must not be negative");
@@ -228,7 +322,7 @@ class JpaVideoRepositoryTest {
     @ParameterizedTest
     @ValueSource(ints = {Integer.MIN_VALUE, -1, 0, VideoRepository.MAX_PAGE_SIZE + 1, Integer.MAX_VALUE})
     void rejectsALimitOutsideOneToTheMaximumPageSize(int limit) {
-        assertThatThrownBy(() -> videos.findNewestFirst(0, limit))
+        assertThatThrownBy(() -> videos.findNewestFirst(VideoFilter.all(), 0, limit))
                 .isInstanceOf(InvalidDataAccessApiUsageException.class)
                 .hasRootCauseExactlyInstanceOf(IllegalArgumentException.class)
                 .hasRootCauseMessage("limit must be between 1 and 100");
@@ -240,24 +334,24 @@ class JpaVideoRepositoryTest {
             addVideoCreatedAt(T0.plusMillis(i));
         }
 
-        assertThat(videos.findNewestFirst(0, VideoRepository.MAX_PAGE_SIZE)).hasSize(VideoRepository.MAX_PAGE_SIZE);
-        assertThat(videos.findNewestFirst(VideoRepository.MAX_PAGE_SIZE, VideoRepository.MAX_PAGE_SIZE)).hasSize(1);
-        assertThat(videos.findNewestFirst(0, 1)).hasSize(1);
-        assertThat(videos.count()).isEqualTo(VideoRepository.MAX_PAGE_SIZE + 1);
+        assertThat(videos.findNewestFirst(VideoFilter.all(), 0, VideoRepository.MAX_PAGE_SIZE)).hasSize(VideoRepository.MAX_PAGE_SIZE);
+        assertThat(videos.findNewestFirst(VideoFilter.all(), VideoRepository.MAX_PAGE_SIZE, VideoRepository.MAX_PAGE_SIZE)).hasSize(1);
+        assertThat(videos.findNewestFirst(VideoFilter.all(), 0, 1)).hasSize(1);
+        assertThat(videos.count(VideoFilter.all())).isEqualTo(VideoRepository.MAX_PAGE_SIZE + 1);
     }
 
     @Test
     void anOffsetBeyondTheLastVideoGivesAnEmptyPage() {
         addVideoCreatedAt(T0);
 
-        assertThat(videos.findNewestFirst(1, 10)).isEmpty();
-        assertThat(videos.findNewestFirst(Integer.MAX_VALUE, VideoRepository.MAX_PAGE_SIZE)).isEmpty();
+        assertThat(videos.findNewestFirst(VideoFilter.all(), 1, 10)).isEmpty();
+        assertThat(videos.findNewestFirst(VideoFilter.all(), Integer.MAX_VALUE, VideoRepository.MAX_PAGE_SIZE)).isEmpty();
     }
 
     @Test
     void countsNoVideosInAnEmptyTable() {
-        assertThat(videos.count()).isZero();
-        assertThat(videos.findNewestFirst(0, 10)).isEmpty();
+        assertThat(videos.count(VideoFilter.all())).isZero();
+        assertThat(videos.findNewestFirst(VideoFilter.all(), 0, 10)).isEmpty();
     }
 
     /**

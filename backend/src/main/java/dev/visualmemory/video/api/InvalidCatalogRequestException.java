@@ -8,7 +8,10 @@ import java.util.Objects;
  */
 public class InvalidCatalogRequestException extends RuntimeException {
 
-    public enum Reason { INVALID_PAGINATION, UNEXPECTED_PARAMETER, INVALID_VIDEO_ID, INVALID_RANGE }
+    public enum Reason {
+        INVALID_PAGINATION, UNEXPECTED_PARAMETER, INVALID_VIDEO_ID, INVALID_FOLDER_ID, INVALID_TITLE,
+        INVALID_TITLE_SEARCH, INVALID_RANGE
+    }
 
     private final Reason reason;
 

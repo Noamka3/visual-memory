@@ -1,5 +1,8 @@
 package dev.visualmemory.video.application;
 
+import dev.visualmemory.folder.domain.Folder;
+import dev.visualmemory.folder.domain.FolderId;
+import dev.visualmemory.folder.domain.FolderRepository;
 import dev.visualmemory.ingestion.domain.IngestionJob;
 import dev.visualmemory.ingestion.domain.IngestionJobRepository;
 import dev.visualmemory.ingestion.domain.JobId;
@@ -53,6 +56,7 @@ public class UploadVideoService {
     private final VideoFileStorage storage;
     private final VideoRepository videos;
     private final IngestionJobRepository jobs;
+    private final FolderRepository folders;
     private final PlatformTransactionManager transactionManager;
     private final Clock clock;
     private final long maxUploadBytes;
@@ -62,6 +66,7 @@ public class UploadVideoService {
             VideoFileStorage storage,
             VideoRepository videos,
             IngestionJobRepository jobs,
+            FolderRepository folders,
             PlatformTransactionManager transactionManager,
             Clock clock,
             long maxUploadBytes) {
@@ -69,6 +74,7 @@ public class UploadVideoService {
         this.storage = Objects.requireNonNull(storage, "storage is required");
         this.videos = Objects.requireNonNull(videos, "video repository is required");
         this.jobs = Objects.requireNonNull(jobs, "job repository is required");
+        this.folders = Objects.requireNonNull(folders, "folder repository is required");
         this.transactionManager = Objects.requireNonNull(transactionManager, "transaction manager is required");
         this.clock = Objects.requireNonNull(clock, "clock is required");
         if (maxUploadBytes < 1) {
@@ -80,6 +86,8 @@ public class UploadVideoService {
     /**
      * Uploads one video and returns its ids once both rows are committed.
      *
+     * @param folderId where to put the video, or {@code null}. If that folder does not exist when the
+     *                 file has arrived, the video is saved in no folder; the result says which one it got
      * @throws IllegalStateException               if called inside an active transaction
      * @throws VideoUploadRejectedException        if the title, content type or content is invalid
      * @throws VideoFileTooLargeException          if the content is larger than the upload limit
@@ -87,7 +95,8 @@ public class UploadVideoService {
      * @throws VideoStorageException               if the file could not be stored
      * @throws VideoUploadOutcomeUnknownException  if the commit failed and its outcome is unknown
      */
-    public UploadedVideo upload(String title, String declaredContentType, InputStream content) {
+    public UploadedVideo upload(
+            String title, String declaredContentType, InputStream content, FolderId folderId) {
         if (TransactionSynchronizationManager.isActualTransactionActive()) {
             throw new IllegalStateException("upload must not run inside an existing transaction");
         }
@@ -97,9 +106,9 @@ public class UploadVideoService {
         StorageKey key = StorageKey.forVideo(videoId, upload.format());
 
         long storedBytes = storage.store(key, upload.content(), maxUploadBytes);
-        TransactionStatus transaction = beginAndWriteRows(key, upload, videoId, jobId, storedBytes);
-        commit(transaction, videoId);
-        return new UploadedVideo(videoId, jobId, VideoStatus.UPLOADED);
+        WrittenVideo written = beginAndWriteRows(key, upload, videoId, jobId, storedBytes, folderId);
+        commit(written.transaction(), videoId);
+        return new UploadedVideo(videoId, jobId, VideoStatus.UPLOADED, written.video().folderId());
     }
 
     /**
@@ -108,8 +117,9 @@ public class UploadVideoService {
      * transaction began ran no SQL, so the file is deleted; a failure inside it is rolled back first,
      * and the file is deleted only if the rollback succeeded. COMMIT is never sent here.
      */
-    private TransactionStatus beginAndWriteRows(
-            StorageKey key, ValidatedVideoUpload upload, VideoId videoId, JobId jobId, long storedBytes) {
+    private WrittenVideo beginAndWriteRows(
+            StorageKey key, ValidatedVideoUpload upload, VideoId videoId, JobId jobId, long storedBytes,
+            FolderId folderId) {
         Video video;
         IngestionJob job;
         TransactionStatus transaction;
@@ -124,14 +134,30 @@ public class UploadVideoService {
         }
         try {
             requireNewTransaction(transaction);
-            videos.add(video);
+            Video placedVideo = video.inFolder(existingOrNone(folderId));
+            videos.add(placedVideo);
             jobs.add(job);
             requireNotRollbackOnly(transaction);
-            return transaction;
+            return new WrittenVideo(transaction, placedVideo);
         } catch (RuntimeException | Error failure) {
             rollbackThenDeleteStoredFile(transaction, key, failure);
             throw failure;
         }
+    }
+
+    /** The rows are written, but their transaction is not committed yet. */
+    private record WrittenVideo(TransactionStatus transaction, Video video) {
+    }
+
+    /**
+     * The chosen folder may have been deleted while a long upload was running. The video is then
+     * saved in no folder, rather than thrown away. The lock keeps the folder until the commit.
+     */
+    private FolderId existingOrNone(FolderId folderId) {
+        if (folderId == null) {
+            return null;
+        }
+        return folders.findAndLock(folderId).map(Folder::id).orElse(null);
     }
 
     /**

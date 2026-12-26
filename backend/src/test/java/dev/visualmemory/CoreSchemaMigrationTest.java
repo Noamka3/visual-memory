@@ -29,7 +29,7 @@ import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 /**
- * Verifies the Flyway migrations for core.videos and core.ingestion_jobs against an isolated
+ * Verifies the Flyway migrations for core.videos, core.ingestion_jobs and core.folders against an isolated
  * container: placement and ownership, every constraint, the indexes and cross-schema privileges.
  *
  * <p>Each test inserts rows with fresh random ids, so tests do not depend on one another.
@@ -45,7 +45,7 @@ class CoreSchemaMigrationTest {
     private static final String INSUFFICIENT_PRIVILEGE = "42501";
 
     private static final OffsetDateTime NOW = OffsetDateTime.of(2026, 1, 1, 12, 0, 0, 0, ZoneOffset.UTC);
-    private static final List<String> CORE_TABLES = List.of("videos", "ingestion_jobs");
+    private static final List<String> CORE_TABLES = List.of("videos", "ingestion_jobs", "folders");
 
     @Autowired
     private JdbcTemplate jdbc;
@@ -57,7 +57,7 @@ class CoreSchemaMigrationTest {
     void migrationsAreAppliedInOrder() {
         List<String> versions = jdbc.queryForList(
                 "select version from flyway_schema_history where success order by installed_rank", String.class);
-        assertThat(versions).containsExactly("1", "2");
+        assertThat(versions).containsExactly("1", "2", "3");
     }
 
     @Test
@@ -199,7 +199,70 @@ class CoreSchemaMigrationTest {
     }
 
     @Nested
+    class Folders {
+
+        @ParameterizedTest
+        @ValueSource(strings = {"id", "name", "created_at"})
+        void rejectsMissingRequiredColumn(String column) {
+            Map<String, Object> row = new LinkedHashMap<>(folderDefaults());
+            row.put(column, null);
+
+            assertViolation(() -> insert("folders", row), NOT_NULL_VIOLATION, null);
+        }
+
+        @ParameterizedTest(name = "{0} = {1}")
+        @MethodSource("dev.visualmemory.CoreSchemaMigrationTest#invalidFolderValues")
+        void rejectsInvalidValue(String column, Object value, String constraint) {
+            assertViolation(() -> insertFolder(Map.of(column, value)), CHECK_VIOLATION, constraint);
+        }
+
+        @Test
+        void rejectsAFolderInAMissingCourse() {
+            assertViolation(() -> insertFolder(Map.of("parent_id", UUID.randomUUID())),
+                    FOREIGN_KEY_VIOLATION, "folders_parent_id_fkey");
+        }
+
+        @Test
+        void rejectsTheSameCourseNameInAnotherCase() {
+            String name = "Course " + UUID.randomUUID();
+            insertFolder(Map.of("name", name));
+
+            assertViolation(() -> insertFolder(Map.of("name", name.toUpperCase())),
+                    UNIQUE_VIOLATION, "folders_parent_id_name_key");
+        }
+
+        @Test
+        void allowsTheSameNameInTwoCourses() {
+            insertFolder(Map.of("name", "Lectures", "parent_id", insertFolder(Map.of())));
+            insertFolder(Map.of("name", "Lectures", "parent_id", insertFolder(Map.of())));
+        }
+
+        @Test
+        void rejectsAVideoInAMissingFolder() {
+            assertViolation(() -> insertVideo(Map.of("folder_id", UUID.randomUUID())),
+                    FOREIGN_KEY_VIOLATION, "videos_folder_id_fkey");
+        }
+
+        @Test
+        void deletingACourseDeletesItsFoldersAndKeepsTheirVideosInNoFolder() {
+            UUID course = insertFolder(Map.of());
+            UUID folder = insertFolder(Map.of("parent_id", course));
+            UUID video = insertVideo(Map.of("folder_id", folder));
+
+            jdbc.update("delete from folders where id = ?", course);
+
+            assertThat(jdbc.queryForObject("select count(*) from folders where id = ?", Integer.class, folder)).isZero();
+            assertThat(jdbc.queryForMap("select folder_id from videos where id = ?", video)).containsEntry("folder_id", null);
+        }
+    }
+
+    @Nested
     class Indexes {
+
+        @Test
+        void videosOfAFolderAreIndexed() {
+            assertThat(indexDefinition("videos_folder_id_idx")).endsWith("USING btree (folder_id)");
+        }
 
         @Test
         void dispatcherScanIndexCoversStatusThenDueTime() {
@@ -236,7 +299,7 @@ class CoreSchemaMigrationTest {
                     from pg_class c
                     join pg_namespace n on n.oid = c.relnamespace
                     cross join lateral aclexplode(coalesce(c.relacl, acldefault('r', c.relowner))) acl
-                    where n.nspname = 'core' and c.relname in ('videos', 'ingestion_jobs') and acl.grantee = 0
+                    where n.nspname = 'core' and c.relname in ('videos', 'ingestion_jobs', 'folders') and acl.grantee = 0
                     """, Integer.class);
             assertThat(publicGrants).isZero();
         }
@@ -307,6 +370,33 @@ class CoreSchemaMigrationTest {
                 Arguments.of("submit_attempts", -1, "ingestion_jobs_submit_attempts_check"),
                 Arguments.of("last_error", "e".repeat(2001), "ingestion_jobs_last_error_check"),
                 Arguments.of("updated_at", NOW.minusSeconds(1), "ingestion_jobs_updated_at_check"));
+    }
+
+    static Stream<Arguments> invalidFolderValues() {
+        return Stream.of(
+                Arguments.of("name", "", "folders_name_check"),
+                Arguments.of("name", "   ", "folders_name_check"),
+                Arguments.of("name", " padded ", "folders_name_check"),
+                Arguments.of("name", "x".repeat(101), "folders_name_check"),
+                Arguments.of("name", "line\nbreak", "folders_name_check"),
+                Arguments.of("name", "c1\u0085", "folders_name_check"));
+    }
+
+    private UUID insertFolder(Map<String, Object> overrides) {
+        Map<String, Object> row = new LinkedHashMap<>(folderDefaults());
+        row.putAll(overrides);
+        insert("folders", row);
+        return (UUID) row.get("id");
+    }
+
+    /** The name is random: course names are unique, and tests do not depend on one another. */
+    private static Map<String, Object> folderDefaults() {
+        UUID id = UUID.randomUUID();
+        Map<String, Object> row = new LinkedHashMap<>();
+        row.put("id", id);
+        row.put("name", "Folder " + id);
+        row.put("created_at", NOW);
+        return row;
     }
 
     private UUID insertVideo(Map<String, Object> overrides) {

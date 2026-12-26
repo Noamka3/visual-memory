@@ -93,7 +93,7 @@ class DomainSchemaAlignmentTest {
     void databaseStoresEveryVideoStatus(VideoStatus status) {
         VideoId id = VideoId.newId();
         insert(new Video(id, new VideoTitle("t"), StorageKey.forVideo(id, VideoFormat.MP4), VideoFormat.MP4,
-                1, 1L, status, NOW));
+                1, 1L, status, NOW, null));
     }
 
     @ParameterizedTest
@@ -181,7 +181,7 @@ class DomainSchemaAlignmentTest {
             default -> throw new AssertionError("unexpected column " + column);
         }
         return new Video(id, new VideoTitle(title), new StorageKey(storageKey), VideoFormat.MP4, size, duration,
-                VideoStatus.UPLOADED, NOW);
+                VideoStatus.UPLOADED, NOW, null);
     }
 
     private static IngestionJob buildJob(String column, Object value) {

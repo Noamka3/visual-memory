@@ -1,11 +1,18 @@
 package dev.visualmemory.video.infrastructure;
 
+import dev.visualmemory.folder.domain.FolderId;
 import dev.visualmemory.video.domain.Video;
+import dev.visualmemory.video.domain.VideoFilter;
 import dev.visualmemory.video.domain.VideoId;
 import dev.visualmemory.video.domain.VideoRepository;
+import dev.visualmemory.video.domain.VideoTitle;
 import jakarta.persistence.EntityManager;
+import jakarta.persistence.LockModeType;
+import jakarta.persistence.TypedQuery;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.UUID;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -39,8 +46,14 @@ import org.springframework.transaction.annotation.Transactional;
 class JpaVideoRepository implements VideoRepository {
 
     private static final String NEWEST_FIRST =
-            "select v from VideoJpaEntity v order by v.createdAt desc, v.id asc";
+            " order by v.createdAt desc, v.id asc";
+    private static final String SELECT = "select v from VideoJpaEntity v";
     private static final String COUNT = "select count(v) from VideoJpaEntity v";
+    private static final String MOVE = "update VideoJpaEntity v set v.folderId = :folderId where v.id = :id";
+    private static final String RENAME = "update VideoJpaEntity v set v.title = :title where v.id = :id";
+    private static final String DELETE = "delete from VideoJpaEntity v where v.id = :id";
+    /** {@code locate} compares plain text. With {@code like}, a user's % and _ would be wildcards. */
+    private static final String TITLE_CONTAINS = "locate(lower(:titleSearch), lower(v.title)) > 0";
     private static final String BY_ID = "select v from VideoJpaEntity v where v.id = :id";
 
     private final EntityManager entityManager;
@@ -76,14 +89,26 @@ class JpaVideoRepository implements VideoRepository {
     }
 
     @Override
-    public List<Video> findNewestFirst(int offset, int limit) {
+    @Transactional
+    public Optional<Video> findAndLock(VideoId id) {
+        return entityManager.createQuery(BY_ID, VideoJpaEntity.class)
+                .setParameter("id", id.value())
+                .setLockMode(LockModeType.PESSIMISTIC_WRITE)
+                .getResultList()
+                .stream()
+                .findFirst()
+                .map(VideoMapper::toDomain);
+    }
+
+    @Override
+    public List<Video> findNewestFirst(VideoFilter filter, int offset, int limit) {
         if (offset < 0) {
             throw new IllegalArgumentException("offset must not be negative");
         }
         if (limit < 1 || limit > MAX_PAGE_SIZE) {
             throw new IllegalArgumentException("limit must be between 1 and " + MAX_PAGE_SIZE);
         }
-        return entityManager.createQuery(NEWEST_FIRST, VideoJpaEntity.class)
+        return filtered(SELECT + where(filter) + NEWEST_FIRST, VideoJpaEntity.class, filter)
                 .setFirstResult(offset)
                 .setMaxResults(limit)
                 .getResultList()
@@ -93,7 +118,61 @@ class JpaVideoRepository implements VideoRepository {
     }
 
     @Override
-    public long count() {
-        return entityManager.createQuery(COUNT, Long.class).getSingleResult();
+    public long count(VideoFilter filter) {
+        return filtered(COUNT + where(filter), Long.class, filter).getSingleResult();
+    }
+
+    @Override
+    @Transactional
+    public boolean moveTo(VideoId id, FolderId folderId) {
+        int movedVideos = entityManager.createQuery(MOVE)
+                .setParameter("folderId", folderId == null ? null : folderId.value())
+                .setParameter("id", id.value())
+                .executeUpdate();
+        return movedVideos == 1;
+    }
+
+    @Override
+    @Transactional
+    public boolean rename(VideoId id, VideoTitle title) {
+        int renamedVideos = entityManager.createQuery(RENAME)
+                .setParameter("title", title.value())
+                .setParameter("id", id.value())
+                .executeUpdate();
+        return renamedVideos == 1;
+    }
+
+    @Override
+    @Transactional
+    public void delete(VideoId id) {
+        entityManager.createQuery(DELETE)
+                .setParameter("id", id.value())
+                .executeUpdate();
+    }
+
+    private <R> TypedQuery<R> filtered(String query, Class<R> resultType, VideoFilter filter) {
+        TypedQuery<R> typedQuery = entityManager.createQuery(query, resultType);
+        if (filter.scope() == VideoFilter.Scope.ONE_FOLDER) {
+            typedQuery.setParameter("folderId", filter.folderId().value());
+        }
+        if (filter.titleSearch() != null) {
+            typedQuery.setParameter("titleSearch", filter.titleSearch().text());
+        }
+        return typedQuery;
+    }
+
+    /** Built from fixed texts only; the folder id and the title are always bound parameters. */
+    private static String where(VideoFilter filter) {
+        List<String> conditions = new ArrayList<>();
+        if (filter.scope() == VideoFilter.Scope.NO_FOLDER) {
+            conditions.add("v.folderId is null");
+        }
+        if (filter.scope() == VideoFilter.Scope.ONE_FOLDER) {
+            conditions.add("v.folderId = :folderId");
+        }
+        if (filter.titleSearch() != null) {
+            conditions.add(TITLE_CONTAINS);
+        }
+        return conditions.isEmpty() ? "" : " where " + String.join(" and ", conditions);
     }
 }

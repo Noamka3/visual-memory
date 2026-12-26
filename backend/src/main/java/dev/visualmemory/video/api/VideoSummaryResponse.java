@@ -16,7 +16,8 @@ public record VideoSummaryResponse(
         String contentType,
         long sizeBytes,
         Long durationMs,
-        String createdAt) {
+        String createdAt,
+        String folderId) {
 
     static VideoSummaryResponse from(Video video) {
         return new VideoSummaryResponse(
@@ -26,6 +27,7 @@ public record VideoSummaryResponse(
                 video.format().mimeType(),
                 video.sizeBytes(),
                 video.durationMs(),
-                video.createdAt().toString());
+                video.createdAt().toString(),
+                video.folderId() == null ? null : video.folderId().toString());
     }
 }

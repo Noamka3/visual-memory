@@ -43,8 +43,12 @@ class VideoUploadExceptionHandler {
 
     @ExceptionHandler(InvalidUploadRequestException.class)
     ProblemDetail invalidRequest(InvalidUploadRequestException ex, HttpServletRequest request) {
-        return clientError(HttpStatus.BAD_REQUEST, ex.reason().name(),
-                "The request must contain exactly one 'title' field and one 'file' part, and nothing else.", request);
+        String detail = switch (ex.reason()) {
+            case INVALID_FOLDER_ID -> "The folder id must be a UUID.";
+            case MISSING_FIELD, DUPLICATE_FIELD, UNEXPECTED_FIELD -> "The request must contain exactly one 'title' "
+                    + "field and one 'file' part, at most one 'folderId' field, and nothing else.";
+        };
+        return clientError(HttpStatus.BAD_REQUEST, ex.reason().name(), detail, request);
     }
 
     @ExceptionHandler(VideoUploadRejectedException.class)

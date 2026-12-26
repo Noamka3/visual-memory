@@ -3,9 +3,11 @@ package dev.visualmemory.video.application;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import dev.visualmemory.folder.domain.FolderId;
 import dev.visualmemory.video.domain.StorageKey;
 import dev.visualmemory.video.domain.Video;
 import dev.visualmemory.video.domain.VideoFormat;
+import dev.visualmemory.video.domain.VideoFilter;
 import dev.visualmemory.video.domain.VideoId;
 import dev.visualmemory.video.domain.VideoRepository;
 import dev.visualmemory.video.domain.VideoTitle;
@@ -179,12 +181,32 @@ class VideoContentServiceTest {
         }
 
         @Override
-        public List<Video> findNewestFirst(int offset, int limit) {
+        public List<Video> findNewestFirst(VideoFilter filter, int offset, int limit) {
             throw new UnsupportedOperationException();
         }
 
         @Override
-        public long count() {
+        public long count(VideoFilter filter) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public boolean rename(VideoId id, VideoTitle title) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public boolean moveTo(VideoId id, FolderId folderId) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public Optional<Video> findAndLock(VideoId id) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public void delete(VideoId id) {
             throw new UnsupportedOperationException();
         }
     }

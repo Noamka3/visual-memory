@@ -8,6 +8,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import dev.visualmemory.folder.domain.FolderRepository;
 import dev.visualmemory.ingestion.domain.IngestionJobRepository;
 import dev.visualmemory.video.domain.Video;
 import dev.visualmemory.video.domain.VideoRepository;
@@ -47,6 +48,7 @@ class UploadVideoServiceWiringTest {
             .withBean(VideoFileStorage.class, () -> new LocalVideoFileStorage(root))
             .withBean(VideoRepository.class, () -> videos)
             .withBean(IngestionJobRepository.class, () -> mock(IngestionJobRepository.class))
+            .withBean(FolderRepository.class, () -> mock(FolderRepository.class))
             .withBean(PlatformTransactionManager.class, () -> transactionManager)
             .withBean(Clock.class, () -> Clock.fixed(NOW, ZoneOffset.UTC))
             .withPropertyValues("app.video-upload.max-size=1MB");
@@ -61,10 +63,10 @@ class UploadVideoServiceWiringTest {
         contextRunner.run(context -> {
             UploadVideoService service = context.getBean(UploadVideoService.class);
 
-            assertThat(service.upload("At the limit", "video/mp4", new ByteArrayInputStream(mp4(ONE_MIB))))
+            assertThat(service.upload("At the limit", "video/mp4", new ByteArrayInputStream(mp4(ONE_MIB)), null))
                     .isNotNull();
             assertThatThrownBy(() -> service.upload(
-                    "Over the limit", "video/mp4", new ByteArrayInputStream(mp4(ONE_MIB + 1))))
+                    "Over the limit", "video/mp4", new ByteArrayInputStream(mp4(ONE_MIB + 1)), null))
                     .isExactlyInstanceOf(VideoFileTooLargeException.class)
                     .isInstanceOfSatisfying(VideoFileTooLargeException.class,
                             ex -> assertThat(ex.maxBytes()).isEqualTo(ONE_MIB));
@@ -74,7 +76,7 @@ class UploadVideoServiceWiringTest {
     @Test
     void theVideoIsCreatedAtTheTimeOfTheContextsClock() {
         contextRunner.run(context -> {
-            context.getBean(UploadVideoService.class).upload("Lecture", "video/mp4", new ByteArrayInputStream(mp4(1000)));
+            context.getBean(UploadVideoService.class).upload("Lecture", "video/mp4", new ByteArrayInputStream(mp4(1000)), null);
 
             ArgumentCaptor<Video> video = ArgumentCaptor.forClass(Video.class);
             verify(videos).add(video.capture());

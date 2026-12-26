@@ -1,25 +1,26 @@
 # Visual Memory — Frontend
 
-> **Status: APPROVED (2026-12-26). Steps 1 and 2 of Section 6 are built; the rest is not.** This document describes the web frontend of Phase 1, step 1.11: its technology, structure and rules. Each implementation step still needs its own approval.
+> **Status: APPROVED (2026-12-26). Steps 1 to 6 of Section 6 are built; the rest is not.** This document describes the web frontend of Phase 1, step 1.11: its technology, structure and rules. Each implementation step still needs its own approval.
 > It does not repeat other documents. The user experience is in [PRODUCT.md, Section 4](PRODUCT.md#4-user-experience), the API contract in [ARCHITECTURE.md, Section 11](ARCHITECTURE.md#11-rest-api-communication), and the reasons and approval in [PROCESS.md](PROCESS.md). The visual design will get a document of its own when its specification is approved.
 
 ## 1. Scope of step 1.11
 
 | In scope | Not in scope |
 |----------|--------------|
-| Application shell: collapsible side navigation, dark and light theme | Search, transcript, summaries, answers, quizzes |
+| Application shell: collapsible side navigation, dark and light theme | Search inside videos, transcript, summaries, answers, quizzes |
+| Welcome page and dashboard; what has no data yet is shown as empty | Study goals, study time, exams |
 | Library: the list of videos, with paging | Accounts and login |
-| Watch page: video details and the player | Renaming, deleting, folders, bookmarks, notes |
+| Watch page: video details and the player | Bookmarks, notes |
 | Upload of one file with a title, with progress and cancel | Several uploads at once |
-| Loading, empty, error and unavailable states | Thumbnails (the API has none) and durations (`null` until Phase 2) |
+| Loading, empty, error and unavailable states | Thumbnails and durations from the server (Phase 2). Until then the browser reads both from the video file (`VideoThumbnail`) |
 | Tests and a CI job | A hosted deployment |
 
 - The interface is in English.
-- The application shows only what the backend supports: no button without a function and no invented results. Until Phase 2 no video is processed, and the interface must not suggest otherwise.
+- The application shows no invented results. A control whose function does not exist yet is shown only if the design needs it, and then it is disabled and says "Coming soon": for example the sort order. Until Phase 2 no video is processed, and the interface must not suggest otherwise.
 
 ## 2. Technology
 
-Versions were checked against the npm registry on 2026-12-26. Exact versions are pinned in `package.json` and `package-lock.json`. A library is installed in the step that first uses it: shadcn/ui, TanStack Query, Axios and Playwright are not installed yet.
+Versions were checked against the npm registry on 2026-12-26. Exact versions are pinned in `package.json` and `package-lock.json`.
 
 | Tool | Version | Used for |
 |------|---------|----------|
@@ -28,7 +29,7 @@ Versions were checked against the npm registry on 2026-12-26. Exact versions are
 | TypeScript | 6.0.3 | Type checking. Not 7.x yet: typescript-eslint 8.77 supports versions below 6.1 only |
 | Vite | 8.4.6 | Development server, proxy and build. It does not check types, so `tsc --noEmit` runs as a step of its own |
 | Tailwind CSS | 4.3.5 | Styling. Needs Chrome 111, Safari 16.4 or Firefox 128, or newer |
-| shadcn/ui on Base UI | CLI 4.24.1 | `Button`, `Input`, `Progress` and `Dialog` only. The code is copied into the project, so it is ours to maintain |
+| Base UI | 1.10.0 | The behaviour of the dialog, the menu and the tabs: focus, keyboard, screen readers. The look is ours |
 | React Router | 8.5.5 | Navigation, in declarative mode. Loading data is TanStack Query's job |
 | TanStack Query | 5.108.10 | Data from the server: loading, caching, refreshing after an upload |
 | `fetch` | built into the browser | Every request except the upload |
@@ -37,12 +38,13 @@ Versions were checked against the npm registry on 2026-12-26. Exact versions are
 | Vitest, jsdom | 5.1.2, 31.3.0 | Unit and component tests |
 | React Testing Library | 16.3.3 | Finding elements in component tests by accessible role and name |
 | ESLint | 10.17.0 | Linting, with typescript-eslint and the React Hooks rules |
-| Playwright for Python | with pytest-playwright 0.10.0 | Browser tests, on the existing end-to-end harness |
+| Playwright for Python | 1.66.1, in `ai-service/uv.lock` | Browser tests, on the existing end-to-end harness. Its pytest plugin is not needed for two tests |
 
 **Considered and not used:**
 
 | Tool | Instead |
 |------|---------|
+| shadcn/ui | Approved at first. Its components are styled wrappers around Base UI that bring more packages and other color names; with our own tokens, using Base UI directly is less code |
 | React Dropzone | A file input and the browser's own drag events: there is one file |
 | Redux or another global store | React state; context for the theme only |
 | A player library | The browser's `<video controls>` |
@@ -55,17 +57,27 @@ Versions were checked against the npm registry on 2026-12-26. Exact versions are
 ```
 frontend/src/
 ├── main.tsx
-├── app/             application shell, routes, theme
+├── app/             welcome page, application shell, routes, theme
 ├── api/             one function per endpoint, response types, ApiError
 ├── features/
+│   ├── dashboard/   overview after entering
 │   ├── library/     list of videos
-│   ├── upload/      upload form and its progress
+│   ├── progress/    how the studies go
+│   ├── settings/    theme and language
+│   ├── upload/      upload dialog and its progress
 │   └── watch/       video details and player
-├── components/ui/   shadcn/ui components
+├── components/      parts that several features use
+│   ├── folder/      loading folders, their tree, choosing one, moving and dragging videos
+│   ├── server/      the states of data from the server, and the message when loading fails
+│   ├── study/       study data: the courses are the user's folders, the rest does not exist in the backend yet
+│   ├── theme/       dark and light theme
+│   ├── ui/          buttons, panels, tabs, progress bars
+│   └── video/       video card, title, status, formats
+├── preview/         every screen in every state, with sample data; development only
 └── styles/          tokens.css: every color, for both themes
 ```
 
-- A feature may use `api/` and `components/`. It never imports from another feature.
+- A feature may use `api/` and `components/`. It never imports from another feature; `app/` connects them, for example by giving pages the upload button.
 - Only `api/` sends requests or knows a URL, and only its upload function imports Axios. Components call hooks, and hooks call functions of `api/`.
 - Data from the server lives in TanStack Query only. It is not copied into component state.
 - A test sits next to the file it tests.
@@ -100,7 +112,29 @@ frontend/src/
 
 ### Paging
 
-The end of the list is the smaller of `totalPages` and the offset limit of 10,000 videos (ARCHITECTURE 11.6). The API cannot search or sort, so the interface offers neither: filtering only the visible page would mislead.
+The end of the list is the smaller of `totalPages` and the offset limit of 10,000 videos (ARCHITECTURE 11.6). The API has one order only, so the interface offers no other: sorting only the visible page would mislead.
+
+### Folders
+
+- The address holds the open folder too (`/library?folder=<id>&page=2`), so a refresh, a link and the back button keep it. The top level asks for `folder=none`: the other videos are in the courses above them.
+- The API sends all folders in one list. The sidebar, the library, the upload dialog and the dashboard share it (`useFolders`).
+- After every change, successful or not, folders and videos are loaded again. Nothing moves on the screen before the server agreed, so nothing has to move back after a failure.
+- The sidebar shows the folders as a tree. A click on a folder opens its page and shows its folders and videos below it; another click hides them. The arrow does this without leaving the page. "My Library" itself opens and closes in the same way. The videos of a folder are loaded only when it is expanded, at most one page of them.
+- A video in the tree shows a small frame and its length (`VideoFrame`, the same as on the cards). Folders and videos have the same menu there as in the library, so they can be renamed, moved or deleted from every page.
+- Dragging uses the browser's own drag and drop, with a data type of our own, so that a file from the computer cannot be dropped on a folder by mistake. "Move to folder" in the menu does the same with the keyboard and on a phone.
+- Short messages about a finished or failed change appear at the bottom of the page (`useNotice`).
+
+### Searching
+
+The search runs when the user presses Enter, and its text is in the address (`/library?title=avl`). So the address alone says what is shown: a refresh and the back button need no code of their own, and no request is sent for half a word. The server searches the titles; the names of folders are searched in the browser, which has all of them.
+
+### Three states of every screen
+
+Every screen is built for three states from the start: no connection, connected but still empty, and with data. A page therefore has two parts. The page component loads the data (`DashboardPage`), and a view shows it (`DashboardView`). The view gets everything as props, so it can be shown in every state before the backend has the data.
+
+- Study data (goals, summaries, chapters, answers) comes from two hooks, `useStudyOverview` and `useVideoStudy`, which return "nothing yet" today, except the courses, which are the folders at the top level. When the API provides the data, they are the place to connect it. The types are the frontend's own guess and may change then.
+- `/preview` shows each view in each state with sample data. It exists on the development server only and is not part of the build.
+- With no internet connection the message says that the user is offline; when only the server does not answer, it says so. When the connection returns, the data is loaded again by itself.
 
 ### When something is missing
 
@@ -108,17 +142,25 @@ Every screen is designed together with what it shows when its data is not there.
 
 | Screen | Situation | What the user sees | Step |
 |--------|-----------|--------------------|------|
-| All | Unknown address | "Page not found" and a link to the library | 2 |
+| All | Unknown address | "Page not found" and a link to the dashboard | 2 |
 | All | The browser blocks storage, or the saved theme is not valid | Dark mode; switching still works until the page is closed | 2 |
 | All | Narrow screen | The sidebar starts collapsed | 2 |
+| Dashboard | No videos yet | "Welcome to Visual Memory" instead of "Welcome back", and "No videos yet" | 4 |
+| Dashboard | No courses, goal, study time or exams, because nothing provides them yet | A short explanation, or a dash in place of the number; never an invented value | 4 |
+| Dashboard | Backend not reachable | An error with "Try again"; the number of videos is a dash, not 0 | 4 |
 | Library | No videos yet | An explanation and a way to upload the first one | 3, upload in 5 |
 | Library | Still loading; backend not reachable | Placeholders; an error with "Try again" | 3 |
-| Library | No thumbnail, no duration | A background with an icon; the duration is left out, never `0:00` | 3 |
+| Library | The browser cannot read a frame or the length from the file | A background with an icon; the length is left out, never `0:00` | 3 |
+| Library | Refreshing the list fails while videos are shown | The videos stay, with the error above them | 3 |
+| Library | A page number in the address that is not valid, or after the last page | "This page does not exist" and a link to the first page | 3 |
+| Library | No internet connection, with the backend on the same computer | The library works as usual | 3 |
 | Library | A very long title | Cut to fit, with the full title available | 3 |
-| Watch | No such video | "Video not found" and a link to the library | 4 |
-| Watch | The stored file is unavailable, or the browser cannot play it | An explanation in place of the player | 4 |
-| Watch | Not processed yet | The video plays; its status says that it waits for processing | 4 |
-| Upload | Wrong type, empty file, no title | A message before anything is sent | 5 |
+| Watch | No such video | "Video not found" and a link to the library | 6 |
+| Watch | The stored file is unavailable, or the browser cannot play it | An explanation in place of the player | 6 |
+| Watch | Not processed yet | The video plays; its status says that it waits for processing | 6 |
+| Upload | No title | The video gets the name of its file, without the extension | 5 |
+| Upload | Wrong type, empty file, several files, a title over 200 characters | A message before anything is sent | 5 |
+| Upload | The page is closed or reloaded while sending | The browser asks first | 5 |
 | Upload | Too large, connection lost, outcome unknown | See *Upload* above | 5 |
 
 ## 5. Tests
@@ -127,7 +169,7 @@ Every screen is designed together with what it shows when its data is not there.
 |-------|------|----------------|
 | Unit | Vitest | Error mapping, paging limits, title rules |
 | Component | Vitest, React Testing Library | Each page's states, with the functions of `api/` replaced |
-| Browser | Playwright for Python | Upload, cancel, playback, seeking and keyboard use, against the real backend jar |
+| Browser | Playwright for Python | Two scenarios against the real backend jar: upload into a folder and play; rename, move, find and delete (TESTING.md) |
 
 Browser tests are written in Python because the end-to-end harness of `ai-service/tests/e2e` already starts the backend on a throwaway database and storage directory, and checks that they are isolated. The cost is a second language for testing the frontend.
 
@@ -140,7 +182,8 @@ Browser tests are written in Python because the end-to-end harness of `ai-servic
    - an upload over the limit is `413`, or a closed connection when it is far over it;
    - with the backend stopped, the proxy answers `502` with an empty body, so the interface must accept an error that is not a problem document.
 2. **Done:** design tokens, dark and light theme, application shell. The sidebar lists only pages that exist: the upload entry comes with step 5.
-3. Library.
-4. Watch page.
-5. Upload.
-6. Browser tests, accessibility check and the closure of Phase 1.
+3. **Done:** library. The address holds the page number, counted from 1 (`/library?page=2`); the API counts from 0. Cards or rows, as the user chooses. Sorting is shown disabled.
+4. **Done:** welcome page (`/`) and dashboard (`/dashboard`). "Get started" leads straight to the dashboard. Registration and login are to come between the two, as a separate phase that starts in the backend.
+5. **Done:** upload, one video at a time. It goes on while the user moves between pages. The open folder is offered as the destination. The title written by AI is shown disabled.
+6. **Done:** watch page with the player. Summary, transcript, notes, bookmarks, questions and chapters show that they are empty. The progress and settings pages were added too.
+7. **Done:** browser tests and an accessibility check (PROCESS.md, 1.11).

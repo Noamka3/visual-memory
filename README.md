@@ -27,7 +27,7 @@ These are the same commands the CI jobs run:
 (cd frontend && npm ci && npm run typecheck && npm run lint && npm test && npm run build)
 
 # e2e job: needs the jar from the backend step above
-(cd ai-service && uv run --locked pytest -m e2e)
+(cd ai-service && uv run --locked playwright install --only-shell chromium && uv run --locked pytest -m e2e)
 ```
 
 ## Continuous integration
@@ -47,7 +47,7 @@ frontend
 | `backend` | Temurin Java 21, Maven cache. `./mvnw verify` runs the tests once and builds the executable jar, which is uploaded as the `backend-jar` artifact (with its SHA-256 as a job output). |
 | `ai-service` | uv 0.13.16; Python from `ai-service/.python-version`. `uv sync --locked`, then unit and integration tests. E2E tests are excluded. |
 | `frontend` | Node.js from `frontend/.nvmrc`. `npm ci`, then type check, lint, tests and build. |
-| `e2e` | Runs after both jobs. Downloads `backend-jar` from the same run and verifies its SHA-256 against the backend job's output. Then runs `pytest -m e2e`: the backend jar, the ai-service and an isolated database, including a database that hangs mid-query. |
+| `e2e` | Runs after both jobs. Downloads `backend-jar` from the same run and verifies its SHA-256 against the backend job's output. Then runs `pytest -m e2e`: the backend jar, the ai-service and an isolated database, including a database that hangs mid-query, and the frontend in a headless Chromium. |
 
 - **Versions:**
   - Java comes from `backend/pom.xml`.

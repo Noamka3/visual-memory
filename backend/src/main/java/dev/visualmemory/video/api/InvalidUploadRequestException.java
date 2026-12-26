@@ -9,7 +9,7 @@ import java.util.Objects;
  */
 public class InvalidUploadRequestException extends RuntimeException {
 
-    public enum Reason { MISSING_FIELD, DUPLICATE_FIELD, UNEXPECTED_FIELD }
+    public enum Reason { MISSING_FIELD, DUPLICATE_FIELD, UNEXPECTED_FIELD, INVALID_FOLDER_ID }
 
     private final Reason reason;
 

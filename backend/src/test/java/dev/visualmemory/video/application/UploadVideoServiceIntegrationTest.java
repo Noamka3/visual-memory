@@ -8,6 +8,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.zaxxer.hikari.HikariDataSource;
+import dev.visualmemory.folder.domain.FolderId;
+import dev.visualmemory.folder.domain.FolderRepository;
 import dev.visualmemory.ingestion.domain.IngestionJob;
 import dev.visualmemory.ingestion.domain.IngestionJobRepository;
 import dev.visualmemory.ingestion.domain.JobStatus;
@@ -18,6 +20,7 @@ import dev.visualmemory.video.application.TestVideoContent.TricklingStream;
 import dev.visualmemory.video.domain.StorageKey;
 import dev.visualmemory.video.domain.Video;
 import dev.visualmemory.video.domain.VideoFormat;
+import dev.visualmemory.video.domain.VideoFilter;
 import dev.visualmemory.video.domain.VideoId;
 import dev.visualmemory.video.domain.VideoRepository;
 import dev.visualmemory.video.domain.VideoStatus;
@@ -97,6 +100,9 @@ class UploadVideoServiceIntegrationTest {
     private static final String MP4 = "video/mp4";
 
     @Autowired
+    private FolderRepository folders;
+
+    @Autowired
     private VideoUploadValidator validator;
 
     @Autowired
@@ -153,7 +159,7 @@ class UploadVideoServiceIntegrationTest {
             byte[] content = mp4(5 * PREFIX_BYTES + 321);
             TrackingStream callerStream = new TrackingStream(content);
 
-            UploadedVideo result = service().upload(TITLE, MP4, callerStream);
+            UploadedVideo result = service().upload(TITLE, MP4, callerStream, null);
 
             assertThat(result.status()).isEqualTo(VideoStatus.UPLOADED);
             StorageKey key = StorageKey.forVideo(result.videoId(), VideoFormat.MP4);
@@ -170,7 +176,7 @@ class UploadVideoServiceIntegrationTest {
         void savesTheSizeActuallyStoredFromASlowStream() throws IOException {
             byte[] content = webm(3 * PREFIX_BYTES + 7);
 
-            UploadedVideo result = service().upload(TITLE, "video/webm", new TricklingStream(content, 5));
+            UploadedVideo result = service().upload(TITLE, "video/webm", new TricklingStream(content, 5), null);
 
             assertThat(videos.findById(result.videoId())).map(Video::sizeBytes).contains((long) content.length);
             Path file = root.resolve(StorageKey.forVideo(result.videoId(), VideoFormat.WEBM).value());
@@ -179,7 +185,7 @@ class UploadVideoServiceIntegrationTest {
 
         @Test
         void acceptsAFileOfExactlyTheLimit() {
-            UploadedVideo result = service().upload(TITLE, MP4, stream(mp4((int) LIMIT)));
+            UploadedVideo result = service().upload(TITLE, MP4, stream(mp4((int) LIMIT)), null);
 
             assertThat(videos.findById(result.videoId())).map(Video::sizeBytes).contains(LIMIT);
         }
@@ -193,7 +199,7 @@ class UploadVideoServiceIntegrationTest {
             for (int i = 0; i < uploads; i++) {
                 byte[] content = mp4(PREFIX_BYTES + 1000 * i + 1);
                 contents.add(content);
-                tasks.add(() -> service.upload("Video " + content.length, MP4, new TricklingStream(content, 512)));
+                tasks.add(() -> service.upload("Video " + content.length, MP4, new TricklingStream(content, 512), null));
             }
 
             List<UploadedVideo> results = new ArrayList<>();
@@ -204,7 +210,7 @@ class UploadVideoServiceIntegrationTest {
             }
 
             assertThat(results).extracting(UploadedVideo::videoId).doesNotHaveDuplicates();
-            assertThat(videos.count()).isEqualTo(uploads);
+            assertThat(videos.count(VideoFilter.all())).isEqualTo(uploads);
             for (int i = 0; i < uploads; i++) {
                 UploadedVideo result = results.get(i);
                 byte[] content = contents.get(i);
@@ -231,7 +237,7 @@ class UploadVideoServiceIntegrationTest {
             byte[] content = mp4(2 * PREFIX_BYTES);
             Instant before = Instant.now();
 
-            UploadedVideo result = uploadVideoService.upload(TITLE, MP4, stream(content));
+            UploadedVideo result = uploadVideoService.upload(TITLE, MP4, stream(content), null);
 
             // The context's storage is a per-run temporary directory (test application.properties).
             StorageKey key = StorageKey.forVideo(result.videoId(), VideoFormat.MP4);
@@ -277,7 +283,7 @@ class UploadVideoServiceIntegrationTest {
             });
 
             service(recordingStorage, recordingVideos, recordingJobs, transactionManager, FIXED_CLOCK)
-                    .upload(TITLE, MP4, stream(mp4(PREFIX_BYTES)));
+                    .upload(TITLE, MP4, stream(mp4(PREFIX_BYTES)), null);
 
             assertThat(duringStore).containsExactly(TransactionSnapshot.NONE);
             assertThat(duringAdd).hasSize(2);
@@ -295,7 +301,7 @@ class UploadVideoServiceIntegrationTest {
             UploadVideoService service = service(recordingStorage, videos, jobs, transactionManager, FIXED_CLOCK);
 
             assertThatThrownBy(() -> new TransactionTemplate(transactionManager)
-                    .executeWithoutResult(status -> service.upload(TITLE, MP4, content)))
+                    .executeWithoutResult(status -> service.upload(TITLE, MP4, content, null)))
                     .isExactlyInstanceOf(IllegalStateException.class)
                     .hasMessage("upload must not run inside an existing transaction");
 
@@ -315,7 +321,7 @@ class UploadVideoServiceIntegrationTest {
             RecordingStorage recordingStorage = new RecordingStorage(storage);
 
             assertThatThrownBy(() -> service(recordingStorage, videos, markingJobs, transactionManager, FIXED_CLOCK)
-                    .upload(TITLE, MP4, stream(mp4(PREFIX_BYTES))))
+                    .upload(TITLE, MP4, stream(mp4(PREFIX_BYTES)), null))
                     .isExactlyInstanceOf(UnexpectedRollbackException.class)
                     .hasMessage("upload transaction was marked rollback-only");
 
@@ -350,7 +356,7 @@ class UploadVideoServiceIntegrationTest {
             };
 
             assertThatThrownBy(() -> service(storage, videos, jobs, markingManager, FIXED_CLOCK)
-                    .upload(TITLE, MP4, stream(mp4(PREFIX_BYTES))))
+                    .upload(TITLE, MP4, stream(mp4(PREFIX_BYTES)), null))
                     .isExactlyInstanceOf(UnexpectedRollbackException.class)
                     .hasMessage("upload transaction was marked rollback-only");
 
@@ -369,7 +375,7 @@ class UploadVideoServiceIntegrationTest {
             RecordingStorage recordingStorage = new RecordingStorage(storage);
 
             assertThatThrownBy(() -> service(recordingStorage, videos, jobs, transactionManager, FIXED_CLOCK)
-                    .upload(" ", MP4, stream(mp4(PREFIX_BYTES))))
+                    .upload(" ", MP4, stream(mp4(PREFIX_BYTES)), null))
                     .isInstanceOf(VideoUploadRejectedException.class);
 
             assertThat(recordingStorage.storedKeys).isEmpty();
@@ -378,7 +384,7 @@ class UploadVideoServiceIntegrationTest {
 
         @Test
         void aFileOverTheLimitIsNeitherStoredNorSaved() {
-            assertThatThrownBy(() -> service().upload(TITLE, MP4, stream(mp4((int) LIMIT + 1))))
+            assertThatThrownBy(() -> service().upload(TITLE, MP4, stream(mp4((int) LIMIT + 1)), null))
                     .isExactlyInstanceOf(VideoFileTooLargeException.class);
 
             assertNothingSaved();
@@ -395,7 +401,7 @@ class UploadVideoServiceIntegrationTest {
             };
 
             assertThatThrownBy(() -> service(failingStorage, videos, jobs, transactionManager, FIXED_CLOCK)
-                    .upload(TITLE, MP4, stream(mp4(PREFIX_BYTES))))
+                    .upload(TITLE, MP4, stream(mp4(PREFIX_BYTES)), null))
                     .isExactlyInstanceOf(VideoStorageException.class);
 
             assertThat(failingStorage.deletedKeys).isEmpty();
@@ -414,7 +420,7 @@ class UploadVideoServiceIntegrationTest {
             };
 
             assertThatThrownBy(() -> service(preoccupiedStorage, videos, jobs, transactionManager, FIXED_CLOCK)
-                    .upload(TITLE, MP4, stream(mp4(PREFIX_BYTES))))
+                    .upload(TITLE, MP4, stream(mp4(PREFIX_BYTES)), null))
                     .isInstanceOf(VideoStorageException.class);
 
             assertThat(preoccupiedStorage.deletedKeys).isEmpty();
@@ -442,7 +448,7 @@ class UploadVideoServiceIntegrationTest {
             };
 
             assertThatThrownBy(() -> service(storage, videos, jobs, transactionManager, failingClock)
-                    .upload(TITLE, MP4, stream(mp4(PREFIX_BYTES))))
+                    .upload(TITLE, MP4, stream(mp4(PREFIX_BYTES)), null))
                     .hasMessage("simulated clock failure");
 
             assertNothingSaved();
@@ -459,7 +465,7 @@ class UploadVideoServiceIntegrationTest {
             };
 
             assertThatThrownBy(() -> service(storage, videos, jobs, unavailable, FIXED_CLOCK)
-                    .upload(TITLE, MP4, stream(mp4(PREFIX_BYTES))))
+                    .upload(TITLE, MP4, stream(mp4(PREFIX_BYTES)), null))
                     .isExactlyInstanceOf(CannotCreateTransactionException.class);
 
             assertNothingSaved();
@@ -476,7 +482,7 @@ class UploadVideoServiceIntegrationTest {
             };
 
             assertThatThrownBy(() -> service(storage, failingVideos, jobs, transactionManager, FIXED_CLOCK)
-                    .upload(TITLE, MP4, stream(mp4(PREFIX_BYTES))))
+                    .upload(TITLE, MP4, stream(mp4(PREFIX_BYTES)), null))
                     .isExactlyInstanceOf(DataIntegrityViolationException.class);
 
             assertNothingSaved();
@@ -492,7 +498,7 @@ class UploadVideoServiceIntegrationTest {
             });
 
             assertThatThrownBy(() -> service(storage, videos, failingJobs, transactionManager, FIXED_CLOCK)
-                    .upload(TITLE, MP4, stream(mp4(PREFIX_BYTES))))
+                    .upload(TITLE, MP4, stream(mp4(PREFIX_BYTES)), null))
                     .isExactlyInstanceOf(DataIntegrityViolationException.class);
 
             assertNothingSaved();
@@ -514,7 +520,7 @@ class UploadVideoServiceIntegrationTest {
             };
 
             assertThatThrownBy(() -> service(storage, videos, failingJobs, failingRollback, FIXED_CLOCK)
-                    .upload(TITLE, MP4, stream(mp4(PREFIX_BYTES))))
+                    .upload(TITLE, MP4, stream(mp4(PREFIX_BYTES)), null))
                     .isExactlyInstanceOf(DataIntegrityViolationException.class)
                     .satisfies(failure -> assertThat(failure.getSuppressed()).containsExactly(rollbackFailure));
 
@@ -536,7 +542,7 @@ class UploadVideoServiceIntegrationTest {
             };
 
             assertThatThrownBy(() -> service(undeletableStorage, videos, failingJobs, transactionManager, FIXED_CLOCK)
-                    .upload(TITLE, MP4, stream(mp4(PREFIX_BYTES))))
+                    .upload(TITLE, MP4, stream(mp4(PREFIX_BYTES)), null))
                     .isExactlyInstanceOf(DataIntegrityViolationException.class)
                     .hasMessage("simulated job failure")
                     .satisfies(failure -> assertThat(failure.getSuppressed()).containsExactly(deleteFailure));
@@ -569,7 +575,7 @@ class UploadVideoServiceIntegrationTest {
             };
 
             assertThatThrownBy(() -> service(storage, videos, jobs, committingThenFailing, FIXED_CLOCK)
-                    .upload(TITLE, MP4, stream(mp4(PREFIX_BYTES))))
+                    .upload(TITLE, MP4, stream(mp4(PREFIX_BYTES)), null))
                     .isExactlyInstanceOf(VideoUploadOutcomeUnknownException.class)
                     .hasMessage("the outcome of the upload is unknown")
                     .hasCause(failure)
@@ -594,7 +600,7 @@ class UploadVideoServiceIntegrationTest {
             };
 
             assertThatThrownBy(() -> service(storage, videos, jobs, rollingBack, FIXED_CLOCK)
-                    .upload(TITLE, MP4, stream(mp4(PREFIX_BYTES))))
+                    .upload(TITLE, MP4, stream(mp4(PREFIX_BYTES)), null))
                     .isExactlyInstanceOf(VideoUploadOutcomeUnknownException.class);
 
             assertNothingSaved();
@@ -628,7 +634,7 @@ class UploadVideoServiceIntegrationTest {
 
     private UploadVideoService service(VideoFileStorage fileStorage, VideoRepository videoRepository,
             IngestionJobRepository jobRepository, PlatformTransactionManager manager, Clock clock) {
-        return new UploadVideoService(validator, fileStorage, videoRepository, jobRepository, manager, clock, LIMIT);
+        return new UploadVideoService(validator, fileStorage, videoRepository, jobRepository, folders, manager, clock, LIMIT);
     }
 
     /** The real job repository, with {@code add} replaced. */
@@ -642,6 +648,11 @@ class UploadVideoServiceIntegrationTest {
             @Override
             public Optional<IngestionJob> findLatestForVideo(VideoId videoId) {
                 return jobs.findLatestForVideo(videoId);
+            }
+
+            @Override
+            public void deleteAllForVideo(VideoId videoId) {
+                throw new UnsupportedOperationException();
             }
         };
     }
@@ -740,13 +751,33 @@ class UploadVideoServiceIntegrationTest {
         }
 
         @Override
-        public List<Video> findNewestFirst(int offset, int limit) {
-            return delegate.findNewestFirst(offset, limit);
+        public List<Video> findNewestFirst(VideoFilter filter, int offset, int limit) {
+            return delegate.findNewestFirst(filter, offset, limit);
         }
 
         @Override
-        public long count() {
-            return delegate.count();
+        public long count(VideoFilter filter) {
+            return delegate.count(filter);
+        }
+
+        @Override
+        public boolean rename(VideoId id, VideoTitle title) {
+            return delegate.rename(id, title);
+        }
+
+        @Override
+        public boolean moveTo(VideoId id, FolderId folderId) {
+            return delegate.moveTo(id, folderId);
+        }
+
+        @Override
+        public Optional<Video> findAndLock(VideoId id) {
+            return delegate.findAndLock(id);
+        }
+
+        @Override
+        public void delete(VideoId id) {
+            delegate.delete(id);
         }
     }
 

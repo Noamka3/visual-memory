@@ -1,7 +1,16 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import { THEME_STORAGE_KEY } from '../components/theme/savedTheme'
+import { ThemeProvider } from '../components/theme/ThemeProvider'
 import { ThemeToggle } from './ThemeToggle'
-import { THEME_STORAGE_KEY } from './useTheme'
+
+function renderToggle() {
+  render(
+    <ThemeProvider>
+      <ThemeToggle isCollapsed={false} />
+    </ThemeProvider>,
+  )
+}
 
 function darkModeSwitch() {
   return screen.getByRole('switch', { name: 'Dark mode' })
@@ -20,14 +29,14 @@ afterEach(() => {
 })
 
 test('starts in dark mode when nothing was saved', () => {
-  render(<ThemeToggle isCollapsed={false} />)
+  renderToggle()
 
   expect(darkModeSwitch().getAttribute('aria-checked')).toBe('true')
   expect(pageIsDark()).toBe(true)
 })
 
 test('switches to light mode and remembers the choice', () => {
-  render(<ThemeToggle isCollapsed={false} />)
+  renderToggle()
 
   fireEvent.click(darkModeSwitch())
 
@@ -36,7 +45,7 @@ test('switches to light mode and remembers the choice', () => {
 
   // The same as opening the page again.
   cleanup()
-  render(<ThemeToggle isCollapsed={false} />)
+  renderToggle()
 
   expect(darkModeSwitch().getAttribute('aria-checked')).toBe('false')
   expect(pageIsDark()).toBe(false)
@@ -45,7 +54,7 @@ test('switches to light mode and remembers the choice', () => {
 test('a saved value that is not a theme is treated as dark mode', () => {
   localStorage.setItem(THEME_STORAGE_KEY, 'purple')
 
-  render(<ThemeToggle isCollapsed={false} />)
+  renderToggle()
 
   expect(pageIsDark()).toBe(true)
 })
@@ -57,7 +66,7 @@ test('still switches when the browser blocks storage', () => {
   vi.spyOn(Storage.prototype, 'getItem').mockImplementation(refuseAccess)
   vi.spyOn(Storage.prototype, 'setItem').mockImplementation(refuseAccess)
 
-  render(<ThemeToggle isCollapsed={false} />)
+  renderToggle()
   fireEvent.click(darkModeSwitch())
 
   expect(pageIsDark()).toBe(false)

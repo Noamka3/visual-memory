@@ -54,7 +54,7 @@ class VideoUploadController {
             produces = MediaType.APPLICATION_JSON_VALUE)
     ResponseEntity<UploadVideoResponse> upload(HttpServletRequest request) {
         UploadRequestParts parts = readParts(request);
-        UploadedVideo uploaded = upload(parts.title(), parts.file());
+        UploadedVideo uploaded = upload(parts);
         return ResponseEntity.created(VideoRoutes.video(uploaded.videoId())).body(UploadVideoResponse.from(uploaded));
     }
 
@@ -66,11 +66,12 @@ class VideoUploadController {
         }
     }
 
-    private UploadedVideo upload(String title, Part file) {
+    private UploadedVideo upload(UploadRequestParts parts) {
+        Part file = parts.file();
         InputStream content = open(file);
         UploadedVideo uploaded;
         try {
-            uploaded = uploadVideoService.upload(title, file.getContentType(), content);
+            uploaded = uploadVideoService.upload(parts.title(), file.getContentType(), content, parts.folderId());
         } catch (RuntimeException | Error failure) {
             closeAfterFailure(content, failure);
             throw failure;

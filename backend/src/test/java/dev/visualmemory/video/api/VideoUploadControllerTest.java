@@ -81,7 +81,7 @@ class VideoUploadControllerTest {
     /** Put into exception messages and requests; must never appear in a response or a log line. */
     private static final String MARKER = MARKER_TOKEN + " /srv/internal/path password=hunter2";
     private static final UploadedVideo UPLOADED =
-            new UploadedVideo(VideoId.newId(), JobId.newId(), VideoStatus.UPLOADED);
+            new UploadedVideo(VideoId.newId(), JobId.newId(), VideoStatus.UPLOADED, null);
 
     @Autowired
     private MockMvc mvc;
@@ -92,7 +92,7 @@ class VideoUploadControllerTest {
     @Test
     void answers201WithTheIdsAndTheLocationOfTheNewVideo() throws Exception {
         AtomicReference<byte[]> received = new AtomicReference<>();
-        when(uploadVideoService.upload(eq(TITLE), eq("video/mp4"), any())).thenAnswer(invocation -> {
+        when(uploadVideoService.upload(eq(TITLE), eq("video/mp4"), any(), any())).thenAnswer(invocation -> {
             received.set(invocation.<InputStream>getArgument(2).readAllBytes());
             return UPLOADED;
         });
@@ -110,12 +110,12 @@ class VideoUploadControllerTest {
     @Test
     void closesTheContentStreamAfterSuccessAndAfterFailure() throws Exception {
         FaultyPart file = new FaultyPart(Fault.NONE);
-        when(uploadVideoService.upload(anyString(), anyString(), any())).thenReturn(UPLOADED);
+        when(uploadVideoService.upload(anyString(), anyString(), any(), any())).thenReturn(UPLOADED);
         mvc.perform(armed(upload(titlePart(TITLE), file), file)).andExpect(status().isCreated());
         assertThat(file.closed).isTrue();
 
         FaultyPart failing = new FaultyPart(Fault.NONE);
-        when(uploadVideoService.upload(anyString(), anyString(), any()))
+        when(uploadVideoService.upload(anyString(), anyString(), any(), any()))
                 .thenThrow(new VideoStorageException("simulated"));
         mvc.perform(armed(upload(titlePart(TITLE), failing), failing)).andExpect(status().isInternalServerError());
         assertThat(failing.closed).isTrue();
@@ -123,7 +123,7 @@ class VideoUploadControllerTest {
 
     @Test
     void aCloseFailureAfterASuccessfulUploadStillAnswers201(CapturedOutput output) throws Exception {
-        when(uploadVideoService.upload(anyString(), anyString(), any())).thenReturn(UPLOADED);
+        when(uploadVideoService.upload(anyString(), anyString(), any(), any())).thenReturn(UPLOADED);
 
         FaultyPart file = new FaultyPart(Fault.CLOSE);
         mvc.perform(armed(upload(titlePart(TITLE), file), file))
@@ -142,7 +142,7 @@ class VideoUploadControllerTest {
 
     @Test
     void anUncheckedCloseFailureAfterASuccessfulUploadStillAnswers201() throws Exception {
-        when(uploadVideoService.upload(anyString(), anyString(), any())).thenReturn(UPLOADED);
+        when(uploadVideoService.upload(anyString(), anyString(), any(), any())).thenReturn(UPLOADED);
         FaultyPart file = new FaultyPart(Fault.CLOSE_UNCHECKED);
 
         mvc.perform(armed(upload(titlePart(TITLE), file), file)).andExpect(status().isCreated());
@@ -151,7 +151,7 @@ class VideoUploadControllerTest {
     /** The upload's own failure decides the answer; the close failure is kept with it, not in its place. */
     @Test
     void aCloseFailureAfterARejectedUploadKeepsTheRejection() throws Exception {
-        when(uploadVideoService.upload(anyString(), anyString(), any())).thenThrow(rejected(Reason.EMPTY_FILE));
+        when(uploadVideoService.upload(anyString(), anyString(), any(), any())).thenThrow(rejected(Reason.EMPTY_FILE));
         FaultyPart file = new FaultyPart(Fault.CLOSE);
 
         Exception failure = expectProblem(mvc.perform(armed(upload(titlePart(TITLE), file), file)), 400, "EMPTY_FILE")
@@ -166,7 +166,7 @@ class VideoUploadControllerTest {
         FaultyPart unreadable = new FaultyPart(Fault.OPEN);
 
         expectProblem(mvc.perform(armed(upload(titlePart(TITLE), unreadable), unreadable)), 500, "UPLOAD_FAILED");
-        verify(uploadVideoService, never()).upload(any(), any(), any());
+        verify(uploadVideoService, never()).upload(any(), any(), any(), any());
     }
 
     static Stream<Arguments> badShapes() {
@@ -190,7 +190,7 @@ class VideoUploadControllerTest {
     @MethodSource("badShapes")
     void rejectsARequestWithoutExactlyOneTitleAndOneFile(String name, MockPart[] parts, String code) throws Exception {
         expectProblem(mvc.perform(upload(parts)), 400, code);
-        verify(uploadVideoService, never()).upload(any(), any(), any());
+        verify(uploadVideoService, never()).upload(any(), any(), any(), any());
     }
 
     @Test
@@ -199,7 +199,7 @@ class VideoUploadControllerTest {
         request.queryParam("title", MARKER);
 
         expectProblem(mvc.perform(request), 400, "UNEXPECTED_FIELD");
-        verify(uploadVideoService, never()).upload(any(), any(), any());
+        verify(uploadVideoService, never()).upload(any(), any(), any(), any());
         assertThat(LogEvents.of(output).text()).doesNotContain(MARKER_TOKEN);
     }
 
@@ -209,16 +209,16 @@ class VideoUploadControllerTest {
      */
     @Test
     void aClientThatAcceptsOnlyHtmlGets406AndTheServiceIsNotCalled() throws Exception {
-        when(uploadVideoService.upload(anyString(), anyString(), any())).thenReturn(UPLOADED);
+        when(uploadVideoService.upload(anyString(), anyString(), any(), any())).thenReturn(UPLOADED);
 
         expectProblem(mvc.perform(upload(titlePart(TITLE), filePart(CONTENT)).accept(MediaType.TEXT_HTML)), 406,
                 "NOT_ACCEPTABLE");
-        verify(uploadVideoService, never()).upload(any(), any(), any());
+        verify(uploadVideoService, never()).upload(any(), any(), any(), any());
     }
 
     @Test
     void aMultipartFailureOnTheServerSideIs500AndNotBlamedOnTheClient() throws Exception {
-        when(uploadVideoService.upload(anyString(), anyString(), any()))
+        when(uploadVideoService.upload(anyString(), anyString(), any(), any()))
                 .thenThrow(new MultipartException(MARKER, new FileNotFoundException(MARKER)));
         MockMultipartHttpServletRequestBuilder request = upload(titlePart(TITLE), filePart(CONTENT));
         request.contentType("multipart/form-data; boundary=abc");
@@ -236,7 +236,7 @@ class VideoUploadControllerTest {
         expectProblem(mvc.perform(post(ROUTE).with(partsFailingWith(new BadRequestException(MARKER)))), 400,
                 "MALFORMED_MULTIPART");
 
-        verify(uploadVideoService, never()).upload(any(), any(), any());
+        verify(uploadVideoService, never()).upload(any(), any(), any(), any());
         assertThat(LogEvents.of(output).text()).doesNotContain("API request failed");
     }
 
@@ -245,7 +245,7 @@ class VideoUploadControllerTest {
         expectProblem(mvc.perform(post(ROUTE).with(partsFailingWith(new FileNotFoundException(MARKER)))), 500,
                 "UPLOAD_FAILED");
 
-        verify(uploadVideoService, never()).upload(any(), any(), any());
+        verify(uploadVideoService, never()).upload(any(), any(), any(), any());
         LogEvents logs = LogEvents.of(output);
         assertThat(logs.messages()).contains("code=UPLOAD_FAILED");
         assertThat(logs.text()).doesNotContain(MARKER_TOKEN);
@@ -315,7 +315,7 @@ class VideoUploadControllerTest {
     @MethodSource("serviceFailures")
     void mapsEveryServiceFailureToAProblemWithoutInternalDetails(RuntimeException failure, int status, String code,
             CapturedOutput output) throws Exception {
-        when(uploadVideoService.upload(anyString(), anyString(), any())).thenThrow(failure);
+        when(uploadVideoService.upload(anyString(), anyString(), any(), any())).thenThrow(failure);
 
         expectProblem(mvc.perform(upload(titlePart(TITLE), filePart(CONTENT))), status, code)
                 .andExpect(jsonPath("$.instance").value(ROUTE));
@@ -331,7 +331,7 @@ class VideoUploadControllerTest {
     @Test
     void anUnknownOutcomeGivesTheVideoIdAndClaimsNeitherFailureNorRetry() throws Exception {
         VideoId videoId = VideoId.newId();
-        when(uploadVideoService.upload(anyString(), anyString(), any()))
+        when(uploadVideoService.upload(anyString(), anyString(), any(), any()))
                 .thenThrow(new VideoUploadOutcomeUnknownException(videoId, new TransactionSystemException(MARKER)));
 
         String body = expectProblem(mvc.perform(upload(titlePart(TITLE), filePart(CONTENT))), 500,
@@ -350,7 +350,7 @@ class VideoUploadControllerTest {
     @Test
     void anUnknownOutcomeCausedByALostConnectionIsNotReportedAsUnavailable(CapturedOutput output) throws Exception {
         VideoId videoId = VideoId.newId();
-        when(uploadVideoService.upload(anyString(), anyString(), any()))
+        when(uploadVideoService.upload(anyString(), anyString(), any(), any()))
                 .thenThrow(new VideoUploadOutcomeUnknownException(videoId,
                         new TransactionSystemException(MARKER, new SQLException(MARKER, "08006"))));
 

@@ -14,6 +14,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+import dev.visualmemory.folder.domain.FolderRepository;
 import dev.visualmemory.ingestion.domain.IngestionJobRepository;
 import dev.visualmemory.support.LogEvents;
 import dev.visualmemory.video.application.TestVideoContent.TrackingStream;
@@ -53,9 +54,10 @@ class UploadVideoServiceTest {
     private final VideoFileStorage storage = mock(VideoFileStorage.class);
     private final VideoRepository videos = mock(VideoRepository.class);
     private final IngestionJobRepository jobs = mock(IngestionJobRepository.class);
+    private final FolderRepository folders = mock(FolderRepository.class);
     private final PlatformTransactionManager transactionManager = mock(PlatformTransactionManager.class);
     private final UploadVideoService service = new UploadVideoService(
-            new VideoUploadValidator(), storage, videos, jobs, transactionManager, CLOCK, LIMIT);
+            new VideoUploadValidator(), storage, videos, jobs, folders, transactionManager, CLOCK, LIMIT);
 
     private final TransactionStatus newTransaction = new SimpleTransactionStatus(true);
     private final byte[] content = mp4(PREFIX_BYTES + 10);
@@ -70,7 +72,7 @@ class UploadVideoServiceTest {
     void passesTheConfiguredLimitToTheStorageAndNeverClosesTheCallersStream() {
         TrackingStream callerStream = new TrackingStream(content);
 
-        service.upload("Lecture", "video/mp4", callerStream);
+        service.upload("Lecture", "video/mp4", callerStream, null);
 
         verify(storage).store(any(StorageKey.class), any(InputStream.class), eq(LIMIT));
         verify(transactionManager).commit(newTransaction);
@@ -182,13 +184,13 @@ class UploadVideoServiceTest {
     @ValueSource(longs = {0, -1})
     void rejectsAnUploadLimitBelowOneByte(long limit) {
         assertThatThrownBy(() -> new UploadVideoService(
-                new VideoUploadValidator(), storage, videos, jobs, transactionManager, CLOCK, limit))
+                new VideoUploadValidator(), storage, videos, jobs, folders, transactionManager, CLOCK, limit))
                 .isExactlyInstanceOf(IllegalArgumentException.class)
                 .hasMessage("max upload size must be at least 1 byte");
     }
 
     private UploadedVideo upload() {
-        return service.upload("Lecture", "video/mp4", new TrackingStream(content));
+        return service.upload("Lecture", "video/mp4", new TrackingStream(content), null);
     }
 
     private Video addedVideo() {

@@ -1,6 +1,6 @@
 import { Moon, Sun } from 'lucide-react'
+import { useTheme } from '../components/theme/useTheme'
 import { SidebarLabel } from './SidebarLabel'
-import { useTheme } from './useTheme'
 
 type ThemeToggleProps = {
   isCollapsed: boolean
@@ -8,7 +8,7 @@ type ThemeToggleProps = {
 
 /** Switches between dark and light mode. */
 export function ThemeToggle({ isCollapsed }: ThemeToggleProps) {
-  const { theme, toggleTheme } = useTheme()
+  const { theme, changeTheme } = useTheme()
   const isDark = theme === 'dark'
   const ThemeIcon = isDark ? Moon : Sun
 
@@ -17,7 +17,7 @@ export function ThemeToggle({ isCollapsed }: ThemeToggleProps) {
       type="button"
       role="switch"
       aria-checked={isDark}
-      onClick={toggleTheme}
+      onClick={() => changeTheme(isDark ? 'light' : 'dark')}
       title={isCollapsed ? 'Dark mode' : undefined}
       className="flex w-full items-center gap-3 rounded-lg px-3 py-2.5 hover:bg-border"
     >

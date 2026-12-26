@@ -179,6 +179,7 @@ def assert_details_and_playback(base_url: str, video: Upload, ids: dict[str, obj
         "contentType": video.content_type,
         "sizeBytes": size,
         "durationMs": None,
+        "folderId": None,
         "playbackUrl": f"{VIDEOS}/{ids['videoId']}/content",
         "latestJob": {"jobId": ids["jobId"], "status": "PENDING"},
     }

@@ -33,8 +33,10 @@ Run from the repository root:
 (cd frontend && npm ci)
 (cd frontend && npm run typecheck && npm run lint && npm test && npm run build)
 
-# End-to-end: build the backend jar, then run the E2E tests
+# End-to-end: build the backend jar, install the browser once, then run the E2E tests.
+# The browser tests also need the frontend's packages (npm ci, above).
 (cd backend && ./mvnw -q -DskipTests package)
+(cd ai-service && uv run playwright install --only-shell chromium)
 (cd ai-service && uv run pytest -m e2e)
 ```
 
@@ -133,15 +135,17 @@ The two read endpoints of ARCHITECTURE 11.6.
 
 Not tested: the cost of `COUNT` and of the sort on a large table (no performance test exists), and a failure during the commit of a read against a real database.
 
-To run the E2E tests on Linux locally, the container needs both Java and uv (the image below is local and not used by CI; its `unzip` is for the Maven wrapper, see the requirements at the top); build the jar first (`./mvnw -q -DskipTests package`), since the repository is mounted read-only:
+To run the E2E tests on Linux locally, the container needs Java, uv and Node.js (the image below is local and not used by CI; its `unzip` is for the Maven wrapper, see the requirements at the top); build the jar first (`./mvnw -q -DskipTests package`), since the repository is mounted read-only:
 
 ```bash
-printf 'FROM ghcr.io/astral-sh/uv:0.13.16 AS uv\nFROM eclipse-temurin:21-jdk-noble\nRUN apt-get update && apt-get install -y --no-install-recommends unzip && rm -rf /var/lib/apt/lists/*\nCOPY --from=uv /uv /usr/local/bin/\nENV UV_PROJECT_ENVIRONMENT=/opt/venv PYTHONDONTWRITEBYTECODE=1\n' | docker build -t ci-linux-e2e -
+printf 'FROM ghcr.io/astral-sh/uv:0.13.16 AS uv\nFROM node:26-bookworm-slim AS node\nFROM eclipse-temurin:21-jdk-noble\nRUN apt-get update && apt-get install -y --no-install-recommends unzip libatomic1 && rm -rf /var/lib/apt/lists/*\nCOPY --from=node /usr/local /usr/local\nCOPY --from=uv /uv /usr/local/bin/\nENV UV_PROJECT_ENVIRONMENT=/opt/venv PYTHONDONTWRITEBYTECODE=1\n' | docker build -t ci-linux-e2e -
 REPO="$(git rev-parse --show-toplevel)"
-docker run --rm -v "${REPO}:${REPO}:ro" -v /var/run/docker.sock:/var/run/docker.sock \
+docker run --rm -v "${REPO}:${REPO}:ro" -v "${REPO}/frontend/node_modules" -v /var/run/docker.sock:/var/run/docker.sock \
   -e TESTCONTAINERS_HOST_OVERRIDE=host.docker.internal -w "${REPO}/ai-service" ci-linux-e2e \
-  bash -c 'uv sync --locked -q && uv run --locked pytest -p no:cacheprovider -m e2e --basetemp=/tmp/e2e'
+  bash -c '(cd ../frontend && npm ci) && uv sync --locked -q && uv run --locked playwright install --with-deps --only-shell chromium && uv run --locked pytest -p no:cacheprovider -m e2e --basetemp=/tmp/e2e'
 ```
+
+The repository has the same path inside the container, because the tests mount the bootstrap SQL file from the host by that path. `frontend/node_modules` gets a volume of its own: the packages on a Mac do not run on Linux.
 
 ## Content API tests
 
@@ -204,7 +208,7 @@ Also not tested: slow clients exhausting the request threads; a storage device t
 
 ## End-to-end tests
 
-`ai-service/tests/e2e/` checks the backend jar, the ai-service and an isolated database together. It lives in the ai-service test tree because it reuses that tree's Testcontainers setup, the database bootstrap and the stalling TCP proxy, along with the pinned Python dependencies. It needs no extra tooling.
+`ai-service/tests/e2e/` checks the backend jar, the ai-service, an isolated database and the frontend together. It lives in the ai-service test tree because it reuses that tree's Testcontainers setup, the database bootstrap and the stalling TCP proxy, along with the pinned Python dependencies. The browser tests also need Node.js, the frontend's packages and Playwright's Chromium (see the commands at the top).
 
 What a run does:
 
@@ -217,7 +221,8 @@ What a run does:
    - **ai-service stopped:** the `ai-service` group is `DOWN`, while liveness and readiness stay `UP`; the client logs one warning, under the `X-Request-ID` the server gave that request, and the `X-Request-ID` the test sent is neither answered nor logged;
    - **video upload:** `POST /api/v1/videos` stores the file and both rows; a rejected upload stores nothing;
    - **catalog and playback:** the upload's `Location` leads to its details, and its `playbackUrl` returns the same bytes, whole and in ranges; a second backend with a 96 MB heap uploads and plays back a 384 MB video (see "Content API tests");
-   - **the whole life of two videos** (`test_backend_video_lifecycle_e2e.py`): one continuous scenario on a database and a storage directory of its own (see below).
+   - **the whole life of two videos** (`test_backend_video_lifecycle_e2e.py`): one continuous scenario on a database and a storage directory of its own (see below);
+   - **the frontend in a browser** (`test_frontend_browser_e2e.py`): two scenarios, see below.
 5. Searches every service's log for the run's random passwords when the process stops, in the text as written and in every value decoded from the backend's JSON lines, and only then redacts it.
 
 Details:
@@ -238,6 +243,10 @@ Details:
   6. refused requests (four kinds of rejected upload, unknown and invalid ids, bad paging, an unsatisfiable and a malformed range) leave the rows, the stored files and `.incoming/` exactly as they were;
   7. at the end the backend's database sessions exist and are all idle (its connection pool, with no transaction left open), and its log has none of the run's passwords, consists only of JSON log events, and has no event at level `ERROR`. The password check comes first, so a failure of the next ones cannot print a password; and the test first finds an `INFO` event, which shows that levels are read the way the last check expects.
 
+- **Browser scenarios:** the frontend is built from the checkout into a temporary directory and served by `vite preview` in front of the jar. Only the whole chain is checked here, because the frontend's own tests replace the server and so cannot notice, for example, a wrong address. The details of each screen stay in those tests.
+  1. A folder is created, a video is uploaded into it through the dialog, its length appears, and it plays to its end. The video is `files/lecture.webm`, four seconds of a test picture (20 KB): Playwright's Chromium cannot play MP4.
+  2. A video is renamed, moved to a folder, found by its title and deleted; its file is gone from the storage.
+  - Not covered: other browsers, small screens and dragging. The last two were checked with scripts that are not kept (PROCESS.md).
 - **Comparing contents:** whole files and large ranges are compared by length and SHA-256 (`digest` in `tests/e2e/conftest.py`), never as raw bytes. With `CI` set, pytest explains a failed comparison with a full diff of both operands, and its cost grows with the square of the size: 13 seconds for 20 KB against 10 KB, 53 seconds at twice that. A real failure of a 1 MB comparison would end as a job timeout without a message. Byte slices of up to 1,000 bytes are still compared directly; their diff takes milliseconds. Each digest comparison was checked once with faults added on the test side (one byte flipped, the last byte dropped, the bytes replaced): with `CI` set, each fault failed the test at that comparison within two seconds.
 - **Shared HTTP helpers:** the upload, catalog, content and lifecycle modules build multipart bodies and send requests with the functions in `tests/e2e/video_api.py`; fixtures and the process harness are in `tests/e2e/conftest.py`.
 - **Backend jar:** found as the single `backend/target/backend-*.jar`. Set `E2E_BACKEND_JAR` to use another one; a missing jar fails the run with a clear message.

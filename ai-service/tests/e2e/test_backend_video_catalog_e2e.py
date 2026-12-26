@@ -34,6 +34,7 @@ def test_the_location_of_an_upload_leads_to_its_details_and_the_video_is_listed(
         "sizeBytes",
         "durationMs",
         "createdAt",
+        "folderId",
         "playbackUrl",
         "latestJob",
     }

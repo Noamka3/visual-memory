@@ -27,6 +27,9 @@ class JpaIngestionJobRepository implements IngestionJobRepository {
     private static final String LATEST_FOR_VIDEO =
             "select j from IngestionJobJpaEntity j where j.videoId = :videoId order by j.createdAt desc, j.id asc";
 
+    private static final String DELETE_FOR_VIDEO =
+            "delete from IngestionJobJpaEntity j where j.videoId = :videoId";
+
     private final EntityManager entityManager;
 
     JpaIngestionJobRepository(EntityManager entityManager) {
@@ -49,5 +52,13 @@ class JpaIngestionJobRepository implements IngestionJobRepository {
                 .stream()
                 .findFirst()
                 .map(IngestionJobMapper::toDomain);
+    }
+
+    @Override
+    @Transactional
+    public void deleteAllForVideo(VideoId videoId) {
+        entityManager.createQuery(DELETE_FOR_VIDEO)
+                .setParameter("videoId", videoId.value())
+                .executeUpdate();
     }
 }

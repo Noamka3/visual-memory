@@ -1,5 +1,5 @@
-# Continuous integration: backend tests + jar, ai-service tests, and end-to-end tests that run
-# the backend jar, the ai-service and an isolated database together.
+# Continuous integration: backend tests + jar, ai-service tests, frontend checks, and end-to-end
+# tests that run the backend jar, the ai-service, an isolated database and the frontend together.
 # No secrets are used: every test database is a throwaway Testcontainers instance with random
 # per-run credentials. Local equivalents of every step are listed in README.md.
 name: CI
@@ -205,6 +205,21 @@ jobs:
 
       - name: Install locked dependencies
         run: uv sync --locked
+
+      # For the browser tests: they build the frontend themselves, and drive it with Playwright's
+      # own headless Chromium, whose version belongs to the locked Playwright version.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: frontend/.nvmrc
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install the frontend's locked dependencies
+        working-directory: frontend
+        run: npm ci
+
+      - name: Install the browser
+        run: uv run --locked playwright install --with-deps --only-shell chromium
 
       - name: End-to-end tests
         run: >-

@@ -19,6 +19,7 @@ public record VideoDetailsResponse(
         long sizeBytes,
         Long durationMs,
         String createdAt,
+        String folderId,
         String playbackUrl,
         LatestJobResponse latestJob) {
 
@@ -33,6 +34,7 @@ public record VideoDetailsResponse(
                 summary.sizeBytes(),
                 summary.durationMs(),
                 summary.createdAt(),
+                summary.folderId(),
                 VideoRoutes.playbackUrl(video.id()),
                 details.job().map(LatestJobResponse::from).orElse(null));
     }

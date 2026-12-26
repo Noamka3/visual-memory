@@ -148,7 +148,9 @@ The full summary, decisions and lessons are written when the phase ends. This lo
 | [1.8 Catalog API](#18-catalog-api) | done (`614e256`) |
 | [1.9 Content API](#19-content-api) | done (`52f078e`) |
 | [1.10 Verification and closure](#110-verification-and-closure) | done (`434214a` to `280cdc2`, 23 commits) |
-| [1.11 Web frontend](#111-web-frontend) | in progress: steps 1 and 2 of 6 implemented |
+| [1.11 Web frontend](#111-web-frontend) | implemented |
+| [1.12 Courses and folders](#112-courses-and-folders) | implemented |
+| [1.13 Deleting and searching](#113-deleting-and-searching) | implemented |
 
 #### 1.1 Flyway migrations
 
@@ -237,7 +239,10 @@ Added to Phase 1 and approved on 2026-12-26, after a planning report. The design
 - **`fetch` for requests, Axios for the upload only,** by the developer's decision. The upload needs progress and cancellation, which Axios offers through a simple interface; the other requests need no library. The cost is two ways to send a request, so both are kept inside `api/`.
 - **React Dropzone, Redux and a player library were left out:** the browser and React already do what this step needs.
 - **TypeScript 6, not 7:** the lint tools do not support 7 yet.
-- **Browser tests in Python,** to reuse the isolation of the existing end-to-end harness.
+- **Browser tests in Python,** to reuse the isolation of the existing end-to-end harness. Two scenarios only, by the developer's decision: they check the whole chain, and the frontend's own tests keep the details. They run on macOS and in Ubuntu 24.04. Three deliberate defects (a wrong address for renaming, a wrong search parameter, the chosen folder not sent) were each caught.
+- **Accessibility check:** Lighthouse in Chrome, on the library, the watch page, the dashboard, the progress and the settings page in the dark theme, and on the library and the dashboard in the light one. It found one fault, a list of numbers that a screen reader could not follow (`NumberTile`). It is fixed, and the dashboard was checked again. An automatic check does not replace a person with a screen reader.
+- **Known and left for later:** the JavaScript is one file of about 580 KB, above the size at which Vite warns. It matters when the site is served over the internet, not on one computer.
+- **Lesson: a tool's own output can look like a secret.** The minified site matched a pattern of the credential scan, which would have kept CI from uploading the logs of a failed run. The tests now build the site outside the folder that is scanned.
 - **Decided separately:** an endpoint for the upload limit is a backend change of its own. Whether the frontend replaces the demo player is decided when Phase 3 is planned.
 
 **Work outside the numbered steps:**
@@ -246,6 +251,29 @@ Added to Phase 1 and approved on 2026-12-26, after a planning report. The design
   - **Maven Wrapper checksum (E2):** `distributionSha256Sum` pins the Maven `.zip`. The file's SHA-512 equals the one Apache publishes, in Maven Central and in the Apache archive. The local Linux image `ci-linux-e2e` now has `unzip`, and the documented backend commands use it. Checked with fresh downloads on macOS and in that image: the right checksum passes and a changed one stops the wrapper. In the plain Temurin image, without `unzip`, the wrapper stops too, as TESTING.md says.
   - **`UploadRequestParts.toString()`** no longer shows the title. `UploadRequestPartsTest` failed first, with the title in the output.
 - **2026-12-22, readability refactor of step 1.6 (`5080383`).** Done between steps 1.6 and 1.7, after a review of how the recent code reads. No behaviour change: one private method of `UploadVideoService` was renamed (`beginAndWriteRows`) and its comments shortened; the test fixtures that several upload tests repeated moved into one `TestVideoContent`. Seven files, committed separately from step 1.7 so that each commit has one purpose.
+
+#### 1.12 Courses and folders
+
+Approved on 2026-12-26 (ARCHITECTURE 11.8, PRODUCT UC-19).
+
+- **Built (part 1 of the backend):** migration `V3` (`folders`, `videos.folder_id`); the `folder` package (domain, `FolderService`, `JdbcFolderRepository`, and the endpoints for listing, creating, renaming and deleting). The rules for a user's text moved from `VideoTitle` to `UserText`, because a folder name follows the same ones; the strict id check and the answer to a database failure are shared in the same way (`StrictRequest`, `DatabaseProblem`).
+- **Built (part 2 of the backend):** moving a video (`VideoFolderService`), the `folder` filter of the list, and an optional `folderId` on upload. If the folder is gone when the upload ends, the video is saved in no folder.
+- **Built (interface):** courses and folders in the library and the sidebar, creating, renaming and deleting them, moving a video by dragging or through its menu, the destination of an upload, and the courses on the dashboard (FRONTEND, "Folders").
+- **Not applied to the development database.** `V3` runs the next time the backend starts against it; back up first, as for V1 and V2.
+- **Checks:** 1456 backend tests pass on macOS and Linux; 13 end-to-end tests pass. Five deliberate defects (no lock, videos of inner folders not counted, two courses with one name, emptiness not checked, confirmation always assumed) were each caught.
+- **Checks of part 2 and the interface:** 1468 backend tests pass on macOS (1 skipped) and Linux (11 skipped, mostly file-permission tests that need a normal user); 13 end-to-end tests pass; 92 frontend tests pass on macOS and Linux. Five deliberate backend defects (a missing folder not checked, an upload lost with its folder, the wrong folder reported after an upload, the filter ignored, the count not filtered) were each caught. In a real Chrome, with a script that is not kept: creating, renaming conflicts, dragging to a card and to the sidebar, moving with the keyboard only, uploading into a folder, deleting with contents, and a 320 px wide screen.
+- **Lesson: a callback of `mutate` is lost when its component is gone.** "Move to folder" closes its dialog at once, so a message given to `mutate` as `onSuccess` would never have appeared. Reading the code found it before a test did. The message is now part of the change itself.
+- **Lesson: a test server on a random port can meet another program.** One full run on macOS failed in `VideoUploadHttpTest` with "header parser received no bytes". The test server listened on port 59869, and a desktop program on the same Mac listened on that very port and took the requests. The class passed alone, and the next full run passed. Compare the port in the log with `lsof -iTCP -sTCP:LISTEN` before searching for a defect in the code.
+
+#### 1.13 Deleting and searching
+
+Approved on 2026-12-26 (ARCHITECTURE 11.10 and 11.11).
+
+- **Backend:** `DELETE /api/v1/videos/{id}` (`VideoDeletionService`) and the `title` filter of the list (`TitleSearch`). `PUT /api/v1/videos/{id}/title` renames a video (`VideoRenameService`). No migration.
+- **Interface:** "Delete" in the menu of a video, always with a question first; the search box of the library, whose results name the folder of each video.
+- **Added on request:** the sidebar shows the folders as a tree that opens and closes, with the videos in it. Before, a video in a folder could not be seen there. "My Library" itself opens and closes too, each video has a small frame and its length, and the menus of the library (rename, move, delete) are in the tree as well.
+- **Decision: the search starts with Enter, not while typing.** The text then lives only in the address, with no timer and no second copy to keep in step.
+- **Checks:** 1507 backend tests pass on macOS (1 skipped) and Linux (11 skipped); 15 end-to-end tests pass on both, two of them in a browser; 107 frontend tests pass on macOS and Linux. Six deliberate backend defects (jobs not deleted, processing not checked, file not deleted, file deleted before the commit, `like` instead of plain text, letter case not ignored) were each caught. In a real Chrome, with a script that is not kept: searching, back and forward, deleting with the file gone from the disk, deleting a video that another tab plays, the tree in both themes, renaming the video that is open on the page, and a 320 px wide screen.
 
 ### Development database
 

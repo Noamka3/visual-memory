@@ -61,7 +61,11 @@ The system should understand the content itself. It should not depend on file na
 | Measured retrieval quality | **Approved** (Phase 4) | ARCHITECTURE 9.1, 9.2 |
 | Answers to questions, citing video moments | **Approved** (Phase 5) | ARCHITECTURE 7.3 |
 | Custom neural network, adopted only if it beats the baseline | **Approved** (Phase 6) | ARCHITECTURE 9 |
-| Delete a video | **Future**. The endpoint appears in the target API (ARCHITECTURE 11.1), but no phase includes it. | ARCHITECTURE 10.1 |
+| Delete a video | **Built** (Phase 1, step 1.13) | UC-16; ARCHITECTURE 11.10 |
+| Rename a video | **Built** (Phase 1, step 1.13) | UC-16; ARCHITECTURE 11.11 |
+| Find a video by its title | **Built** (Phase 1, step 1.13) | ARCHITECTURE 11.10 |
+| Organize videos in courses and folders | **Built** (Phase 1, step 1.12) | UC-19; ARCHITECTURE 11.8 |
+| A video's picture and length, prepared once by the server | **Approved** (Phase 2). Until then the browser reads them from the video. | ARCHITECTURE 11.9 |
 | Transcript view | **Future** | ARCHITECTURE 17.3 |
 | Summary, topics and chapters | **Future** | ARCHITECTURE 17.3 |
 | Web application: library, upload and playback | **Approved** (Phase 1, step 1.11) | FRONTEND |
@@ -93,7 +97,7 @@ A new user sees a helpful empty state, not a blank page. Uploads and processing 
 
 ### 4.2 Uploading
 
-The user picks a supported file, enters a title and starts the upload. Processing continues in the background, and the user does not have to stay on the upload screen.
+The user picks a supported file and starts the upload. A title is optional: without one, the video gets the name of its file. Processing continues in the background, and the user does not have to stay on the upload screen.
 
 The interface describes progress in user terms. These are **not** new backend states. They are derived from the two existing ones: the video's status (`UPLOADED`, `PROCESSING`, `INDEXED`, `FAILED`) and its ingestion job's status (`PENDING`, `SUBMITTED`, `PROCESSING`, `SUCCEEDED`, `FAILED`).
 
@@ -124,7 +128,7 @@ The tools do not depend on each other. A user can watch or search a video withou
 
 ## 5. Use cases
 
-The identifiers `UC-01` to `UC-18` are stable. Use cases are grouped by area, and each one lists its status and what it depends on. In all of them the primary actor is the **user**: a person who uses their own video library. Where a use case says "signed-in user", it depends on UC-01.
+The identifiers `UC-01` to `UC-19` are stable. Use cases are grouped by area, and each one lists its status and what it depends on. In all of them the primary actor is the **user**: a person who uses their own video library. Where a use case says "signed-in user", it depends on UC-01.
 
 A use case labelled Approved is approved as far as its phase goes. Some scenarios ask for behaviour that the approved design does not define yet (for example an explicit "nothing relevant found"). Those are product requirements still to be designed, and they are listed in ARCHITECTURE 17.10, row 9.
 
@@ -172,7 +176,7 @@ A use case labelled Approved is approved as far as its phase goes. Some scenario
 - **Outcome:** the user knows when the video can be searched.
 - **Depends on:** the job lifecycle (ARCHITECTURE 5 and 6).
 
-#### UC-16: Manage personal video content — **Future**
+#### UC-16: Manage personal video content — **Built** (Phase 1, step 1.13)
 
 - **Objective:** rename or remove one's own videos.
 - **Trigger:** the user chooses a management action on a video.
@@ -180,7 +184,26 @@ A use case labelled Approved is approved as far as its phase goes. Some scenario
 - **Main scenario:** the user confirms the action. For removal, the system deletes the video, its file and everything derived from it (transcript, extracted text, embeddings, summaries, assessment data).
 - **Alternatives and failures:** removal while the video is being processed is refused (the target API answers `409`, ARCHITECTURE 11.1). A partial failure must not leave derived data behind without the video.
 - **Outcome:** the library reflects the change, and removed content can no longer be found by search.
-- **Depends on:** a deletion design. The database deliberately has no delete behaviour yet (ARCHITECTURE 10.1). Retention and deletion rules are listed in ARCHITECTURE 17.7.
+- **Built today:** renaming a video, from its menu in the library or in the sidebar (ARCHITECTURE 11.11), and deleting a video, its file and its jobs, after a confirmation and for good (ARCHITECTURE 11.10). Derived data does not exist before Phase 2; deleting it is designed there. Retention rules are listed in ARCHITECTURE 17.7.
+
+#### UC-19: Organize videos in courses and folders — **Built** (Phase 1, step 1.12)
+
+- **Objective:** keep the videos of each course together, and find them quickly.
+- **Trigger:** the user creates a folder in the library, or moves a video into one.
+- **Preconditions:** none.
+- **Structure:** two levels. A folder at the top level is a **course** ("Data Structures"). A course can contain folders ("Lectures", "Exams"), and those cannot contain more folders. A video is in one place: in a course, in a folder of a course, or in neither.
+- **Main scenario:**
+  1. The user chooses "Create folder" and gives a name. At the top level this creates a course; inside a course it creates a folder.
+  2. The user moves a video there, or chooses the place while uploading. A video is moved by dragging it onto a course or a folder, in the library or in the sidebar, or with "Move to folder" in its menu. The menu does the same without a mouse: with the keyboard or on a phone.
+  3. The library shows the courses and the videos that are in none. Opening a course shows its folders and the videos directly in it. The dashboard still shows the newest videos from everywhere.
+- **Names:** 1 to 100 characters, with at least one visible one. Two folders in the same place cannot have the same name, and upper and lower case count as the same. "Lectures" can exist in two courses. The user can rename a course or a folder.
+- **Deleting:** no video is ever deleted with a folder.
+  - An empty folder is deleted at once, without a question.
+  - If it contains videos or folders, a message first says how many, and that the videos will move back to My Library. Only after the user confirms are the folder and its inner folders deleted. A course whose inner folders are all empty asks as well.
+- **Alternatives and failures:** a name that is taken or not valid is refused with a reason, and the user's text stays in the form. If moving a video fails, it stays where it was, with a message. If the chosen folder was deleted while a video was uploading, the video is saved in My Library and the user is told.
+- **Outcome:** the library shows the videos by course.
+- **Not included:** more than two levels, a video in several folders, moving a folder into another one, and course progress.
+- **Depends on:** the folder API (ARCHITECTURE 11.8). Private folders for each user depend on UC-01.
 
 ### 5.3 Watching and finding
 
@@ -375,7 +398,7 @@ Each needs approval before the related work starts. Architectural open decisions
 2. The primary audience and market position.
 3. Screen layouts, navigation and visual design of the library and the workspace.
 4. The recovery options offered when processing fails (for example a retry).
-5. Whether renaming a video is part of UC-16 (the target API has no rename endpoint).
+5. ~~Whether renaming a video is part of UC-16.~~ Decided on 2026-12-26: it is (ARCHITECTURE 11.11).
 6. The assessment formats, difficulty levels and settings offered in the first version of UC-11.
 7. Which external sources are supported first, and with which capabilities.
 8. Hosted service, self-hosted option, or both.

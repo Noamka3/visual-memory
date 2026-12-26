@@ -110,7 +110,7 @@ class VideoCatalogHttpTest {
             assertThat(response.headers().firstValue("Content-Type")).contains("application/json");
             JsonNode details = json.readTree(response.body());
             assertThat(details.propertyNames()).containsExactly("videoId", "title", "status", "contentType", "sizeBytes",
-                    "durationMs", "createdAt", "playbackUrl", "latestJob");
+                    "durationMs", "createdAt", "folderId", "playbackUrl", "latestJob");
             assertThat(details.get("videoId").asString()).isEqualTo(videoId);
             assertThat(details.get("title").asString()).isEqualTo("My First Video");
             assertThat(details.get("status").asString()).isEqualTo("UPLOADED").isEqualTo(created.get("status").asString());
@@ -155,7 +155,7 @@ class VideoCatalogHttpTest {
             assertThat(ids(page)).containsExactly(second, first);
             JsonNode item = page.get("items").get(0);
             assertThat(item.propertyNames()).containsExactly(
-                    "videoId", "title", "status", "contentType", "sizeBytes", "durationMs", "createdAt");
+                    "videoId", "title", "status", "contentType", "sizeBytes", "durationMs", "createdAt", "folderId");
             JsonNode details = json.readTree(get(LIST + "/" + second).body());
             for (String field : item.propertyNames()) {
                 assertThat(item.get(field)).as(field).isEqualTo(details.get(field));
@@ -369,7 +369,8 @@ class VideoCatalogHttpTest {
                 "?page=101&size=100, 400, INVALID_PAGINATION",
                 "?%70age=1, 400, UNEXPECTED_PARAMETER", "?Page=1, 400, UNEXPECTED_PARAMETER", "?limit=1, 400, UNEXPECTED_PARAMETER",
                 "?page=1&, 400, UNEXPECTED_PARAMETER", "?&, 400, UNEXPECTED_PARAMETER",
-                "?title=" + MARKER + ", 400, UNEXPECTED_PARAMETER",
+                "?name=" + MARKER + ", 400, UNEXPECTED_PARAMETER",
+                "?title=%00" + MARKER + ", 400, INVALID_TITLE_SEARCH",
                 "?page=1&x=%zz, 400, UNEXPECTED_PARAMETER", ";page=1, 400, UNEXPECTED_PARAMETER",
                 ";x=" + MARKER + "?page=1, 400, UNEXPECTED_PARAMETER"})
         void aBadListRequestIsRejected(String suffix, int status, String code, CapturedOutput output) throws Exception {

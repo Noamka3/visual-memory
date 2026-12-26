@@ -9,7 +9,7 @@
 > - **Phase 0: complete**, committed and green in GitHub Actions.
 > - **Phase 1, steps 1.1 to 1.9: complete**, committed and green in GitHub Actions (latest commit `52f078e`): the `core` schema migrations, the domain model, persistence, local file storage, upload validation, the upload service, the upload endpoint (Section 11.5), the catalog endpoints `GET /api/v1/videos` and `GET /api/v1/videos/{id}` (Section 11.6) and the content endpoint `GET` and `HEAD /api/v1/videos/{id}/content` with HTTP Range (Sections 8.1 and 11.7).
 > - **Phase 1, step 1.10: complete**, committed and green in GitHub Actions (latest commit `280cdc2`): the final verification, plus the backend's JSON logs and `X-Request-ID` (Section 14.2).
-> - **Phase 1, step 1.11 (web frontend): approved on 2026-12-26, in progress.** Its design is in [FRONTEND.md](FRONTEND.md). Phase 1 stays in progress until it is done.
+> - **Phase 1, step 1.11 (web frontend): approved on 2026-12-26, implemented.** Its design is in [FRONTEND.md](FRONTEND.md). Steps 1.12 and 1.13 (Sections 11.8, 11.10 and 11.11) followed. Phase 1 is closed after they have passed CI.
 > - **Phases 2 to 7: not started**, except the ai-service skeleton and health checks that Phase 0 delivered early. Everything else this document says about them is design.
 
 ## Table of Contents
@@ -830,7 +830,7 @@ The database repeats the application's validation as a last line of defence, so 
 | | `created_at`, `updated_at` | no | `updated_at >= created_at` |
 
 - Status transitions are not enforced by the database. They belong to the domain model (Phase 1 step 1.2); the database only rejects unknown values.
-- Without an `ON DELETE` action, a video with jobs cannot be deleted. Deleting videos is not part of Phase 1 and will be designed when needed.
+- Without an `ON DELETE` action, the database refuses to delete a video that still has jobs. The deletion service deletes the jobs first (Section 11.10).
 - `REVOKE ALL ... FROM PUBLIC` on both tables. Only the owner, `backend_app`, can access them; `ai_app` has no `USAGE` on schema `core`. `CoreSchemaMigrationTest` checks this from both roles.
 - **Adjustment to the original requirements (Phase 1):** `duration_ms` stays `NULL` in Phase 1. Reading the duration, and validating codecs, needs a media decoder (e.g. ffprobe); both are deferred to the processing phase. Phase 1 only identifies the container format from the file's header (see 10.3).
 - **Domain rules beyond the database.** The domain model (`video.domain`, `ingestion.domain`) enforces every constraint above, plus four rules the database does not check:
@@ -987,7 +987,7 @@ upload(title, contentType, stream)
 | `POST` | `/api/v1/search` | Search moments (`mode`: `baseline` \| `agentic`) | `200` `{moments[], answer?}` |
 | `GET` | `/` | Static demo player | `200` |
 
-**Status (note added 2026-12-22, step 1.10):** the first four rows are implemented (Phase 1). `DELETE`, `POST /api/v1/search` and the demo player are design for later phases and do not exist.
+**Status (note added 2026-12-22, step 1.10):** the first four rows are implemented (Phase 1), and `DELETE` since step 1.13 (Section 11.10; the index removal comes with Phase 2). Moving (Section 11.8) and renaming (Section 11.11) a video were added later and are described there. `POST /api/v1/search` and the demo player are design for later phases and do not exist.
 
 ### 11.2 Internal API (ai-service) — not exposed outside the Docker network
 
@@ -1060,14 +1060,14 @@ An end-to-end run (backend jar + ai-service + isolated database + proxy) showed 
 
 `POST /api/v1/videos` (`VideoUploadController`, `video/api`) is a thin adapter over `UploadVideoService` (Section 10.4). It adds no upload rules of its own.
 
-**Request.** `multipart/form-data` with exactly one text field `title` and exactly one file part `file`, and nothing else. The request shape is checked against the parts the server actually received (`HttpServletRequest.getParts()`), not against the parameter maps: those merge repeated values and query parameters, and hide which value came from a file part. Rejected with `400`:
+**Request.** `multipart/form-data` with exactly one text field `title`, exactly one file part `file`, at most one text field `folderId` (Section 11.8), and nothing else. The request shape is checked against the parts the server actually received (`HttpServletRequest.getParts()`), not against the parameter maps: those merge repeated values and query parameters, and hide which value came from a file part. Rejected with `400`:
 - a missing `title` or `file` → `MISSING_FIELD`;
-- a second `title` or `file` → `DUPLICATE_FIELD`;
+- a second `title`, `file` or `folderId` → `DUPLICATE_FIELD`;
 - any other part, `title` sent as a file, `file` sent without a filename, **any query parameter** or a path parameter (`/api/v1/videos;name=value`, which Spring would otherwise ignore) → `UNEXPECTED_FIELD`.
 
 Tomcat silently drops parts without a name (or without `Content-Disposition`), so the endpoint never sees them. A body whose boundary does not match the header parses as zero parts and is answered with `MISSING_FIELD`.
 
-**Response.** The endpoint produces `application/json`; a client whose `Accept` header excludes it (for example only `application/problem+json`, or `text/html`) gets `406 NOT_ACCEPTABLE` before the request is examined. Error responses are `application/problem+json` whatever the client accepts. `201 Created`, `Location: /api/v1/videos/{videoId}`, body `{videoId, jobId, status}` with `status = UPLOADED`. The response is sent only after the commit (Section 10.4). The `Location` URL is the details endpoint of Section 11.6.
+**Response.** The endpoint produces `application/json`; a client whose `Accept` header excludes it (for example only `application/problem+json`, or `text/html`) gets `406 NOT_ACCEPTABLE` before the request is examined. Error responses are `application/problem+json` whatever the client accepts. `201 Created`, `Location: /api/v1/videos/{videoId}`, body `{videoId, jobId, status, folderId}` with `status = UPLOADED`. The response is sent only after the commit (Section 10.4). The `Location` URL is the details endpoint of Section 11.6.
 
 **The upload stream.** The controller opens the part's stream and always closes it. If opening fails, the service is not called (`500 UPLOAD_FAILED`). After a failed upload, a close failure is added to the original exception as suppressed. After a successful upload, a close failure is logged as a warning (video ID and exception class) and the response stays `201`. Nothing is deleted: the video is committed.
 
@@ -1313,7 +1313,117 @@ Problem responses are a few hundred bytes of JSON, never video bytes, and carry 
 - The stored file is sent as it is: no transcoding, and no check that a browser can actually decode it (the upload validates the container's signature only, Section 10.3).
 - **Two last-resort error paths are weaker than the rules above; no current endpoint reaches them.** Found by reading the code on 2026-12-23, not by a test. (a) `GlobalExceptionHandler.handleUnexpected` answers an unexpected failure before the response has started without resetting the response, so headers set before the failure, such as the media headers, could stay on the problem. (b) When one of Spring MVC's own exceptions arrives after the response has started, the inherited `ResponseEntityExceptionHandler` only logs `Response already committed. Ignoring: <exception>` at `WARN`, with the exception's message, and the connection is not closed. Both need fixing before an endpoint can fail in one of these ways.
 
+### 11.8 Folders (backend)
+
+> **Status: approved on 2026-12-26 as Phase 1, step 1.12.** Built: everything in this section, and the interface. The user-facing rules are in [PRODUCT.md, UC-19](PRODUCT.md).
+
+**Data.** One new table and one new column in `core`, in a new Flyway migration (`V3`). Existing videos stay as they are, in no folder.
+
+| Table | Column | Null | Constraint |
+|-------|--------|------|------------|
+| `folders` | `id` | no | primary key (UUID generated by the backend) |
+| | `name` | no | stored trimmed; 1–100 characters; no control characters |
+| | `parent_id` | **yes** | foreign key to `folders(id)`, `ON DELETE CASCADE`. `NULL` means a course |
+| | `created_at` | no | set by the application's `Clock` |
+| `videos` | `folder_id` | **yes** | foreign key to `folders(id)`, `ON DELETE SET NULL`. `NULL` means in no folder |
+
+- **Unique names:** a unique index on `(parent_id, lower(name))` with `NULLS NOT DISTINCT`, so that two courses, whose `parent_id` is `NULL`, cannot share a name either. The database decides, so two simultaneous requests cannot both succeed.
+- **Two levels:** checked by the service when a folder is created: its parent must be a course. A folder never changes its parent, so a course stays a course and the check cannot become wrong later. The parent is locked while the folder is created (`SELECT … FOR UPDATE`), so it cannot be deleted in between.
+- **Deleting is one statement:** the database removes the inner folders and sets `folder_id` to `NULL` for their videos, all or nothing. Video files and ingestion jobs are not touched. The folder is locked before its contents are counted: a video or a folder that arrives at the same moment waits, and is then refused by the foreign key, so nothing enters a folder unnoticed after it was found empty.
+- **Plain SQL:** `JdbcFolderRepository` uses Spring's `JdbcClient` instead of JPA. Its queries lock rows, count across two tables and rely on the cascades above, which an entity would not make simpler. It shares transactions with the JPA repositories.
+- **Index:** `videos (folder_id)`, for listing a folder and for the foreign key.
+
+**API.**
+
+| Method | Path | Purpose | Success |
+|--------|------|---------|---------|
+| `GET` | `/api/v1/folders` | All courses and folders, by name: `{items: [{folderId, name, parentId, videoCount}]}` | `200` |
+| `POST` | `/api/v1/folders` | Create, from `{name, parentId}`; `parentId` is `null` for a course | `201` + `Location`, `{folderId, name, parentId}` |
+| `PATCH` | `/api/v1/folders/{id}` | Rename, from `{name}` | `200`, `{folderId, name, parentId}` |
+| `DELETE` | `/api/v1/folders/{id}` | Delete, only if empty | `204` |
+| `DELETE` | `/api/v1/folders/{id}?withContents=true` | Delete with its inner folders; the videos stay, in no folder | `204` |
+| `PUT` | `/api/v1/videos/{id}/folder` | Move a video, from `{folderId}`; `null` takes it out of its folder | `204` |
+
+Changes to existing endpoints, none of which breaks a client:
+- `GET /api/v1/videos` accepts `folder=<id>` (videos directly in that folder) or `folder=none` (videos in no folder). Without it, the list holds every video, as today.
+- `POST /api/v1/videos` accepts an optional `folderId`. If that folder no longer exists when the file has arrived, the video is saved in no folder instead of discarding a long upload. The answer contains the `folderId` that was used.
+- A video in the list and in the details also has `folderId`.
+
+`videoCount` counts the videos directly in a folder; the frontend adds up a course. The list is not paged, because the sidebar needs all of it. The number of folders is not limited, which is acceptable only while the API is on a trusted network (Section 17.7).
+
+**Why the server decides whether a folder is empty.** The frontend knows the counts, but they can be out of date: a video may have been added in another window. A plain `DELETE` therefore refuses a folder that has contents, and the answer carries the current counts for the message to the user. Only the confirmed request says `withContents=true`.
+
+| Cause | Status | `code` |
+|-------|--------|--------|
+| Name empty, too long or with control characters | `400` | `INVALID_FOLDER_NAME` |
+| Parent is not a course | `400` | `FOLDER_TOO_DEEP` |
+| Id not a canonical UUID | `400` | `INVALID_FOLDER_ID` |
+| A query or path parameter that the endpoint does not accept, such as `withContents=yes` | `400` | `UNEXPECTED_PARAMETER` |
+| Body missing or not valid JSON | `400` | `BAD_REQUEST` |
+| No folder with this id, or no such parent | `404` | `FOLDER_NOT_FOUND` |
+| Name already used in the same place | `409` | `FOLDER_NAME_TAKEN` |
+| Folder has contents, and `withContents=true` was not sent | `409` | `FOLDER_NOT_EMPTY`, with `videoCount` and `folderCount` including inner folders |
+
+Database failures, the problem format and the logging rules are those of Section 11.6. Folder names are user text: like titles, they stay out of logs and of `toString()`.
+
+### 11.9 Thumbnail and duration from the server
+
+> **Status: approved on 2026-12-26 as part of Phase 2. Not built.** Until then the browser reads both from the video file (`VideoThumbnail` in the frontend).
+
+**Why.** Today every visit makes the browser open the video itself and seek in it, which is slow for a large file and is repeated for every card. A frame saved once is a small image that the browser can keep.
+
+**Who does what.** Reading a video needs a media decoder, and the file is untrusted. That work already belongs to the ai-service, whose first pipeline step runs `ffprobe` (Section 6.2). The backend stays without a decoder and stays the only service that writes to the storage and to `core`.
+
+1. The **Probe** step also takes one frame. It comes first, so the image and the duration are ready before the slow steps begin.
+2. The job's status answer says that they are ready. The backend, which already polls it, fetches the image from a new internal endpoint, `GET /v1/index-jobs/{jobId}/thumbnail`.
+3. The backend checks its size (at most 1 MB) and its JPEG signature, stores it, and saves `duration_ms` and the thumbnail's key in one transaction.
+
+**Which frame.** Many videos open with a dark screen. The step looks at 10%, 25% and 50% of the duration and takes the first frame that is not almost black; if all are, the last one. The image is a JPEG, 640 pixels wide, in the video's own proportions.
+
+**Data.** `videos.thumbnail_key`, `NULL` until the image exists; the file is `thumbnails/<video id>.jpg` in the same storage.
+
+**API.**
+- `thumbnailUrl` in the list and in the details: `null`, or `/api/v1/videos/{id}/thumbnail`.
+- `GET /api/v1/videos/{id}/thumbnail`: `200` with `image/jpeg`, and a cache header so that the browser does not ask again on every visit; `404 THUMBNAIL_NOT_AVAILABLE` while there is none.
+
+**Failures.** A video without a usable frame (for example, sound only) is still indexed: a missing thumbnail never fails the job. The frontend then shows the icon, as today. While `thumbnailUrl` is `null`, it keeps reading the frame from the video.
+
+**Alternatives.** Running `ffmpeg` in the backend would give the image right after the upload, but puts a decoder for untrusted files into the service that holds the database and the storage. Letting the browser send a frame with the upload needs no decoder, but the server would have to trust the client's image, and other clients would send none.
+
 ---
+
+### 11.10 Deleting a video and searching by title
+
+> **Status: approved on 2026-12-26 as Phase 1, step 1.13. Built.**
+
+**Deleting a video.** `DELETE /api/v1/videos/{id}` → `204`.
+
+- **Order:** the rows first, then the file. One transaction locks the video, deletes its ingestion jobs and then the video itself. The file is deleted only after the commit succeeded. The other order could leave a video in the library whose file is gone.
+- **If deleting the file fails,** the video is already gone for the user, so the answer stays `204`. The file remains as an orphan that takes up space, and an error with its storage key is logged. This is the rule of Section 10.4: an orphan file is better than a row without a file.
+- **If the outcome of the commit is unknown,** the file is kept and the answer is an error.
+- **While the video is processed** (its job is `SUBMITTED` or `PROCESSING`) the answer is `409 VIDEO_IN_PROCESSING`. This cannot happen before Phase 2. From Phase 2 on, deleting must also remove the video's index, thumbnail and other derived data (Sections 11.1 and 11.2).
+- **No migration.** The service deletes the jobs itself. The foreign key without `ON DELETE` stays, so nothing else can delete a video by accident.
+- **Permanent.** There is no recycle bin. The interface therefore always asks first, and names the video.
+- An id that does not exist, or no longer does, is `404 VIDEO_NOT_FOUND`.
+
+**Searching by title.** `GET /api/v1/videos?title=<text>`, together with `page` and `size`.
+
+- It finds the videos whose title contains the text, in any letter case, newest first. It does not search what is said or shown in a video: that is Phase 3 (`POST /api/v1/search`).
+- The text is 1 to 200 characters after trimming, without control characters; otherwise `400 INVALID_TITLE_SEARCH`. It is a bound parameter and is compared as plain text, so `%` and `_` have no special meaning. It stays out of the logs, like titles.
+- **No index.** PostgreSQL reads all titles. That is enough for a personal library; a trigram index (`pg_trgm`) can be added when a measurement asks for it.
+- **Together with `folder`,** the search covers only that place. The interface does not use this.
+- **Interface:** the search box of the library, after Enter. It searches the whole library, whichever folder is open, and shows for each video where it is. Courses and folders whose name matches are shown too; the frontend already has all of them. The text is part of the address, so a refresh and the back button keep it.
+
+### 11.11 Renaming a video
+
+> **Status: requested on 2026-12-26, part of Phase 1, step 1.13. Built.**
+
+`PUT /api/v1/videos/{id}/title`, from `{title}` → `204`.
+
+- The rules are those of the title at the upload: 1 to 200 characters after trimming, at least one visible, no control characters; otherwise `400 INVALID_TITLE`. Two videos may have the same title.
+- `404 VIDEO_NOT_FOUND` if there is no such video.
+- Only the title changes: the file is stored under the video's id. Renaming is therefore allowed also while the video is processed.
+- No migration.
 
 ## 12. Gradual Introduction of RabbitMQ
 
@@ -1470,7 +1580,7 @@ Added on 2026-12-22 with the long-term direction (Section 17). None of these cha
 
 11. **Agentic retrieval in Phase 5.** Section 17.3 asks for agents only where they show a measurable benefit over a fixed retrieval pipeline. Alternative on record: Phase 5 includes a comparison against a simpler grounded-answer pipeline. To be evaluated before Phase 5 is implemented.
 12. **Task of the custom network (Phase 6).** Section 9.3 names moment retrieval and re-ranking. Section 17.9 keeps that as the plan. Alternative on record: the baseline's failure analysis points to a different task (temporal localization only, multimodal fusion, cross-language alignment). To be evaluated before Phase 6 is implemented.
-13. **Video deletion.** `DELETE /api/v1/videos/{id}` is in the target API (Section 11.1), but no phase includes it, and the schema has no delete behaviour (Section 10.1). The approved semantics stay: `409` while processing (Sections 11.1, 14.1) and index removal through ai-service (Section 11.2). Open: the phase, the removal of future derived data (Sections 17.3 and 17.4), and whether a video can be renamed (no endpoint exists in Section 11.1).
+13. **Video deletion.** `DELETE /api/v1/videos/{id}` is in the target API (Section 11.1), but no phase includes it, and the schema has no delete behaviour (Section 10.1). The approved semantics stay: `409` while processing (Sections 11.1, 14.1) and index removal through ai-service (Section 11.2). Open: the phase, the removal of future derived data (Sections 17.3 and 17.4), and whether a video can be renamed (*decided on 2026-12-26: yes, Section 11.11*).
 14. **Transcript, summary and chapter data and API** (Section 17.3): where they are stored, which service owns them, and their endpoints.
 15. **Authentication, authorization and ownership model** (Section 17.7), including how existing videos get an owner.
 16. **Product frontend technology** (Section 17.6). *Decided on 2026-12-26 for step 1.11: see [FRONTEND.md](FRONTEND.md).* The demo player of Section 8.3 stays plain static HTML; whether the frontend replaces it is decided when Phase 3 is planned.
@@ -1479,6 +1589,9 @@ Added on 2026-12-22 with the long-term direction (Section 17). None of these cha
 19. **Hosting target, storage backend and processing infrastructure** for a hosted deployment (Section 17.6).
 20. **Assessment data model and grading approach** (Section 17.4).
 21. **Training data sources and their licences** (Section 17.9).
+22. ~~Courses and folders~~ (Section 11.8): **approved on 2026-12-26** as Phase 1, step 1.12.
+23. ~~Thumbnail and duration from the server~~ (Section 11.9): **approved on 2026-12-26** as part of Phase 2.
+24. ~~Deleting a video and searching by title~~ (Section 11.10): **approved on 2026-12-26** as Phase 1, step 1.13. It settles the phase and the deletion of rows and files in decision 13; the derived data of Phase 2 stays open.
 
 ---
 
@@ -1647,7 +1760,7 @@ Each line names a place where this direction and an earlier section do not fully
 | 2 | Phase 5 and Section 7.3: "Agentic RAG with LangGraph", used when the client requests an answer. Agentic RAG is also in the AGENTS.md project goal and the README. | Agents only with a measurable benefit | Phase 5 and Section 7.3 stay as planned. The alternative is recorded as open decision 11 and evaluated before Phase 5 is implemented |
 | 3 | Section 1: constraint "single developer machine, no paid cloud resources"; non-goals: accounts, multi-tenant isolation, horizontal scaling, production UI | A hosted product needs all of them changed | No change. They stay in force for the approved phases. Public exposure and hosting need their own approval (17.6, 17.7) |
 | 4 | Section 8.3: the player is a plain static page | A full web application | The demo player stays in the plan. The first part of the product frontend was approved on 2026-12-26 as step 1.11 (17.6) |
-| 5 | Sections 11.1, 11.2, 7.4 and 14.1 define deletion (`409` while processing, index removal); Section 10.1 says it is not part of Phase 1; no phase includes it. No rename endpoint exists. | Users manage, rename and remove their content | Keep the approved semantics; decide the phase, future derived data and renaming (decision 13) |
+| 5 | Sections 11.1, 11.2, 7.4 and 14.1 define deletion (`409` while processing, index removal); Section 10.1 says it is not part of Phase 1; no phase includes it. No rename endpoint exists (added on 2026-12-26, Section 11.11). | Users manage, rename and remove their content | Keep the approved semantics; decide the phase, future derived data and renaming (decision 13) |
 | 6 | Sections 6.2 and 10.1 store transcript text per segment for search | A readable transcript, summaries and chapters | Future design (decision 14) |
 | 7 | AGENTS.md: do not fetch user-supplied URLs | External sources | The rule stays. Revisit it explicitly if a source integration is ever approved (decision 18) |
 | 8 | Sections 1 to 16 name no language. Section 10.1 calls the `simple` text configuration a safe default for mixed-language OCR text. | English first for models, evaluation data and the baseline | **Resolved 2026-12-22:** English first is approved (Section 16, decided). The `simple` default is not changed by this |

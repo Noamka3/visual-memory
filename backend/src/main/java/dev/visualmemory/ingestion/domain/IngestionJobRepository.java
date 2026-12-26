@@ -14,4 +14,6 @@ public interface IngestionJobRepository {
      * the latest creation time, the one with the smallest id is returned, so the answer is stable.
      */
     Optional<IngestionJob> findLatestForVideo(VideoId videoId);
+
+    void deleteAllForVideo(VideoId videoId);
 }

@@ -19,6 +19,11 @@ public enum JobStatus {
         return allowedNext().contains(next);
     }
 
+    /** The ai-service has the job, so it may be working on the video at this moment. */
+    public boolean isWithAiService() {
+        return this == SUBMITTED || this == PROCESSING;
+    }
+
     private Set<JobStatus> allowedNext() {
         return switch (this) {
             case PENDING -> Set.of(PENDING, SUBMITTED, FAILED);

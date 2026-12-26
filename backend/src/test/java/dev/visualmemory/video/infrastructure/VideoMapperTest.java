@@ -24,7 +24,7 @@ class VideoMapperTest {
     void writesEveryColumnAsTheDatabaseExpects() {
         VideoId id = VideoId.newId();
         Video video = new Video(id, new VideoTitle("A video"), StorageKey.forVideo(id, VideoFormat.WEBM),
-                VideoFormat.WEBM, 2048, 90_000L, VideoStatus.INDEXED, MICROS);
+                VideoFormat.WEBM, 2048, 90_000L, VideoStatus.INDEXED, MICROS, null);
 
         VideoJpaEntity entity = VideoMapper.toEntity(video);
 
@@ -87,7 +87,7 @@ class VideoMapperTest {
     void readingARowThatBreaksADomainRuleFailsLoudly() {
         VideoId id = VideoId.newId();
         VideoJpaEntity blankTitle = new VideoJpaEntity(id.value(), "\u00A0", "videos/" + id.value() + ".mp4",
-                "video/mp4", 1, null, "UPLOADED", MICROS);
+                "video/mp4", 1, null, "UPLOADED", MICROS, null);
 
         assertThatIllegalArgumentException().isThrownBy(() -> VideoMapper.toDomain(blankTitle));
     }
@@ -95,11 +95,11 @@ class VideoMapperTest {
     private static VideoJpaEntity entity(String contentType, String status) {
         VideoId id = VideoId.newId();
         return new VideoJpaEntity(id.value(), "t", "videos/" + id.value() + ".mp4", contentType, 1, null, status,
-                MICROS);
+                MICROS, null);
     }
 
     private static Video videoWith(VideoStatus status, VideoFormat format, Instant createdAt) {
         VideoId id = VideoId.newId();
-        return new Video(id, new VideoTitle("t"), StorageKey.forVideo(id, format), format, 1, null, status, createdAt);
+        return new Video(id, new VideoTitle("t"), StorageKey.forVideo(id, format), format, 1, null, status, createdAt, null);
     }
 }

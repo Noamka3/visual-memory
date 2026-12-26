@@ -45,12 +45,16 @@ class VideoJpaEntity {
     @Column(name = "created_at", nullable = false)
     private Instant createdAt;
 
+    /** Null when the video is in no folder. */
+    @Column(name = "folder_id")
+    private UUID folderId;
+
     /** For JPA only. */
     protected VideoJpaEntity() {
     }
 
     VideoJpaEntity(UUID id, String title, String storageKey, String contentType, long sizeBytes, Long durationMs,
-            String status, Instant createdAt) {
+            String status, Instant createdAt, UUID folderId) {
         this.id = id;
         this.title = title;
         this.storageKey = storageKey;
@@ -59,6 +63,7 @@ class VideoJpaEntity {
         this.durationMs = durationMs;
         this.status = status;
         this.createdAt = createdAt;
+        this.folderId = folderId;
     }
 
     UUID id() {
@@ -91,5 +96,9 @@ class VideoJpaEntity {
 
     Instant createdAt() {
         return createdAt;
+    }
+
+    UUID folderId() {
+        return folderId;
     }
 }

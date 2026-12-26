@@ -34,8 +34,8 @@ final class ProblemTexts {
     private static String sameAtEveryEndpoint(String code) {
         return switch (code) {
             case "MISSING_FIELD", "DUPLICATE_FIELD", "UNEXPECTED_FIELD" ->
-                    "The request must contain exactly one 'title' field and one 'file' part, and nothing else.";
-            case "INVALID_TITLE" -> "The title must be 1 to 200 characters long, with at least one visible character.";
+                    "The request must contain exactly one 'title' field and one 'file' part, at most one 'folderId'"
+                            + " field, and nothing else.";
             case "EMPTY_FILE" -> "The file is empty.";
             case "UNSUPPORTED_CONTENT_TYPE" -> "The file's content type must be video/mp4 or video/webm.";
             case "UNRECOGNIZED_CONTENT" -> "The file is not a recognized MP4 or WebM video.";
@@ -50,6 +50,9 @@ final class ProblemTexts {
                     + " at most once, and page x size must not exceed 10000.";
             case "UNEXPECTED_PARAMETER" -> "The request contains a parameter that this endpoint does not accept.";
             case "INVALID_VIDEO_ID" -> "The video id must be a UUID.";
+            case "INVALID_TITLE" -> "The title must be 1 to 200 characters long, with at least one visible character.";
+            case "INVALID_TITLE_SEARCH" -> "The title to search for must be 1 to 200 characters long, with at least one"
+                    + " visible character, and given at most once.";
             case "INVALID_RANGE" -> "The Range header is not a valid byte range.";
             case "VIDEO_NOT_FOUND" -> "No video exists with this id.";
             case "RANGE_NOT_SATISFIABLE" -> "The requested range starts after the end of the video.";

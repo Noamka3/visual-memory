@@ -45,8 +45,8 @@ public class VideoCatalogService {
     public VideoPage list(VideoPageRequest request) {
         Objects.requireNonNull(request, "page request is required");
         return snapshot.read(() -> {
-            List<Video> items = videos.findNewestFirst(request.offset(), request.size());
-            return new VideoPage(items, request, videos.count());
+            List<Video> items = videos.findNewestFirst(request.filter(), request.offset(), request.size());
+            return new VideoPage(items, request, videos.count(request.filter()));
         });
     }
 
