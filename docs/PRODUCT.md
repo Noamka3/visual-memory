@@ -52,9 +52,9 @@ The system should understand the content itself. It should not depend on file na
 
 | Capability | Status | Where it is designed |
 |------------|--------|----------------------|
-| Upload an MP4 or WebM file with a title | **Implemented** as a backend API (Phase 1, step 1.7). No user interface. | ARCHITECTURE 10.3, 10.4, 11.5 |
-| List videos and see their details | **Implemented** as a backend API (Phase 1, step 1.8). No user interface. The details include the video's playback address. | ARCHITECTURE 11.6 |
-| Play a video and seek in it | **Implemented** as a backend API (Phase 1, step 1.9): the stored file, whole or one byte range, which is what a browser's video element needs to play and seek. No player interface. Playback and seeking were checked once in Chrome by an automated browser, not by a person (TESTING.md, "Browser playback check"). | ARCHITECTURE 8.1, 11.7 |
+| Upload an MP4 or WebM file with a title | **Implemented** as a backend API (Phase 1, step 1.7). Its interface is **Approved** (step 1.11). | ARCHITECTURE 10.3, 10.4, 11.5 |
+| List videos and see their details | **Implemented** as a backend API (Phase 1, step 1.8). Its interface is **Approved** (step 1.11). The details include the video's playback address. | ARCHITECTURE 11.6 |
+| Play a video and seek in it | **Implemented** as a backend API (Phase 1, step 1.9): the stored file, whole or one byte range, which is what a browser's video element needs to play and seek. Its interface is **Approved** (step 1.11). Playback and seeking were checked once in Chrome by an automated browser, not by a person (TESTING.md, "Browser playback check"). | ARCHITECTURE 8.1, 11.7 |
 | Background indexing with a visible status | **Approved** (Phase 2) | ARCHITECTURE 5, 6 |
 | Search by what is seen, said or written on screen | **Approved** (Phase 3) | ARCHITECTURE 7.1, 7.2 |
 | Jump from a search result to its timestamp | **Approved** (Phase 3, minimal demo player) | ARCHITECTURE 8.2, 8.3 |
@@ -64,7 +64,8 @@ The system should understand the content itself. It should not depend on file na
 | Delete a video | **Future**. The endpoint appears in the target API (ARCHITECTURE 11.1), but no phase includes it. | ARCHITECTURE 10.1 |
 | Transcript view | **Future** | ARCHITECTURE 17.3 |
 | Summary, topics and chapters | **Future** | ARCHITECTURE 17.3 |
-| Web application: library and video workspace | **Future** | Section 4; ARCHITECTURE 17.6 |
+| Web application: library, upload and playback | **Approved** (Phase 1, step 1.11) | FRONTEND |
+| Web application: the workspace tools of Section 4.3 | **Future** | Section 4; ARCHITECTURE 17.6 |
 | Accounts, login and per-user access | **Future**. Required before public exposure. | Section 8; ARCHITECTURE 17.7 |
 | Hebrew and cross-language support | **Deferred** until the English pipeline is built and measured | Section 6; ARCHITECTURE 17.2 |
 | Knowledge assessment (quiz) and adaptive practice | **Deferred** until retrieval and evidence grounding are validated | Section 5.5; ARCHITECTURE 17.4 |
@@ -73,9 +74,9 @@ The system should understand the content itself. It should not depend on file na
 
 ## 4. User experience
 
-**Status: Future.** Nothing in this section is built, and no phase includes it. It describes the intended experience.
+**Status: partly Approved, not built.** The library, uploading and the player are approved as Phase 1, step 1.11, within the limits of [FRONTEND.md, Section 1](FRONTEND.md#1-scope-of-step-111). Everything else here is **Future** and describes the intended experience.
 
-The product would be a web application with two main places: a personal video library, and a workspace for each video. The screen layouts, navigation, visual design and frontend technology are not chosen yet.
+The product would be a web application with two main places: a personal video library, and a workspace for each video. The frontend technology is chosen ([FRONTEND.md](FRONTEND.md)); the screen layouts, navigation and visual design are not.
 
 ### 4.1 Personal video library
 
@@ -141,7 +142,7 @@ A use case labelled Approved is approved as far as its phase goes. Some scenario
 
 ### 5.2 Library and upload
 
-#### UC-02: Upload a supported video file — **Implemented** as an API; the interface is **Future**
+#### UC-02: Upload a supported video file — **Implemented** as an API; the interface is **Approved** (Phase 1, step 1.11)
 
 - **Objective:** add a video to the library so that it can be watched and indexed.
 - **Trigger:** the user chooses a file and a title and submits them.
@@ -151,7 +152,7 @@ A use case labelled Approved is approved as far as its phase goes. Some scenario
 - **Outcome:** the video exists with status `UPLOADED`, and a `PENDING` indexing job exists.
 - **Depends on:** nothing. Today there are no accounts, so the API must stay on a trusted network (Section 8).
 
-#### UC-03: View the personal video library — **Implemented** as an API; the interface is **Future**
+#### UC-03: View the personal video library — **Implemented** as an API; the interface is **Approved** (Phase 1, step 1.11)
 
 - **Objective:** see which videos exist and open one.
 - **Trigger:** the user opens the library.
@@ -183,7 +184,7 @@ A use case labelled Approved is approved as far as its phase goes. Some scenario
 
 ### 5.3 Watching and finding
 
-#### UC-05: Watch a video and navigate its timeline — **Implemented** as an API (content endpoint); the workspace player is **Future**
+#### UC-05: Watch a video and navigate its timeline — **Implemented** as an API (content endpoint); the player is **Approved** (Phase 1, step 1.11)
 
 - **Objective:** watch a video and move freely to any point in it.
 - **Trigger:** the user opens a video.

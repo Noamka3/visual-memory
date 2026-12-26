@@ -147,7 +147,8 @@ The full summary, decisions and lessons are written when the phase ends. This lo
 | [1.7 Upload API](#17-upload-api) | done (`4436a6b`) |
 | [1.8 Catalog API](#18-catalog-api) | done (`614e256`) |
 | [1.9 Content API](#19-content-api) | done (`52f078e`) |
-| [1.10 Verification and closure](#110-verification-and-closure) | implemented, not yet committed |
+| [1.10 Verification and closure](#110-verification-and-closure) | done (`434214a` to `280cdc2`, 23 commits) |
+| [1.11 Web frontend](#111-web-frontend) | approved, not started |
 
 #### 1.1 Flyway migrations
 
@@ -225,6 +226,19 @@ A verification step: no new feature, dependency or migration. A read-only review
   - **Not changed:** the Maven Wrapper checksum waits for the developer's decision, because one checksum cannot fit both archives the wrapper may download and the documented Linux images have no `unzip` (E2); a factory method for two tests (R4-20) is the developer's call; one raw HTTP test client, invisible characters in titles and speculative changes for possibly flaky tests stay deferred; `checkLiveness()` stays until Phase 2 is planned; the two dormant last-resort error paths are documented in ARCHITECTURE 11.7.
   - **Checks on the final code:** all suites pass on macOS and in Ubuntu 24.04 containers: the backend's 1404 tests with 0 failures and 1 skipped (the opt-in network test), the ai-service's 141 (in the container 140 and one skipped, because root can read every file), and the 13 end-to-end tests. On the code before the final review's fixes, the review's 166 deliberate defects ran again: 158 were caught for their own reason, five survived as expected (each recorded as not covered, or as checked by reading), and three were caught once run correctly (two that the runner had given to the wrong suites, one that had run without its jar). On the final code the security sets and every defect whose tests the last fixes touched ran again, and all were caught. The five mutations that survived the first review are caught. Every finding of the review, of the widened review and of the final review has an outcome, fixed, rejected or deferred, with its reason.
 - **Publishing:** by the developer's decision the step is not pushed until a code quality, readability and simplicity review has been done. The review is done and waits for the developer's approval. The changes are kept locally, with a recoverable copy of each part outside the repository (A: verification, B: end-to-end digests, C: request identifier and logs, then one stage for each change set of the review). Metrics, tracing and cross-service correlation stay deferred. What is still open at the end of Phase 1 is listed in ARCHITECTURE 15 ("Status of Phase 1") and 11.7.
+
+- **Published (note added 2026-12-26):** approved, committed as 23 separate commits and pushed on 2026-12-24. All three CI jobs passed.
+
+#### 1.11 Web frontend
+
+Added to Phase 1 and approved on 2026-12-26, after a planning report. No code yet. The design is in [FRONTEND.md](FRONTEND.md).
+
+- **A document of its own:** ARCHITECTURE.md already has more than 1,600 lines, and the frontend's rules are read by whoever works on the frontend.
+- **`fetch` for requests, Axios for the upload only,** by the developer's decision. The upload needs progress and cancellation, which Axios offers through a simple interface; the other requests need no library. The cost is two ways to send a request, so both are kept inside `api/`.
+- **React Dropzone, Redux and a player library were left out:** the browser and React already do what this step needs.
+- **TypeScript 6, not 7:** the lint tools do not support 7 yet.
+- **Browser tests in Python,** to reuse the isolation of the existing end-to-end harness.
+- **Decided separately:** an endpoint for the upload limit is a backend change of its own. Whether the frontend replaces the demo player is decided when Phase 3 is planned.
 
 **Work outside the numbered steps:**
 

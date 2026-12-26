@@ -5,10 +5,11 @@
 > Changing an approved decision requires approval.
 > Open decisions are listed in [Section 16](#16-open-decisions). [Section 17](#17-long-term-direction) is long-term direction, not part of the approved implementation plan.
 >
-> **Implementation status (as of 2026-12-22).** The step-by-step record is in [PROCESS.md](PROCESS.md).
+> **Implementation status (as of 2026-12-26).** The step-by-step record is in [PROCESS.md](PROCESS.md).
 > - **Phase 0: complete**, committed and green in GitHub Actions.
 > - **Phase 1, steps 1.1 to 1.9: complete**, committed and green in GitHub Actions (latest commit `52f078e`): the `core` schema migrations, the domain model, persistence, local file storage, upload validation, the upload service, the upload endpoint (Section 11.5), the catalog endpoints `GET /api/v1/videos` and `GET /api/v1/videos/{id}` (Section 11.6) and the content endpoint `GET` and `HEAD /api/v1/videos/{id}/content` with HTTP Range (Sections 8.1 and 11.7).
-> - **Phase 1, step 1.10 (final verification, plus the backend's JSON logs and `X-Request-ID`, Section 14.2): implemented, not yet committed.** Phase 1 stays in progress until this step is committed and green; what was verified and what remains open is in [PROCESS.md](PROCESS.md).
+> - **Phase 1, step 1.10: complete**, committed and green in GitHub Actions (latest commit `280cdc2`): the final verification, plus the backend's JSON logs and `X-Request-ID` (Section 14.2).
+> - **Phase 1, step 1.11 (web frontend): approved on 2026-12-26, not started.** Its design is in [FRONTEND.md](FRONTEND.md). Phase 1 stays in progress until it is done.
 > - **Phases 2 to 7: not started**, except the ai-service skeleton and health checks that Phase 0 delivered early. Everything else this document says about them is design.
 
 ## Table of Contents
@@ -49,6 +50,8 @@
 **Non-goals (for now):** user accounts and auth beyond a basic placeholder, multi-tenant isolation, horizontal scaling, live streaming, adaptive bitrate (HLS/DASH), transcoding, and a production UI. A **minimal demo player** is in scope (Section 8).
 
 **Long-term direction:** the product is meant to grow beyond these phases, and some of the constraints and non-goals above would change later. That direction is recorded in [Section 17](#17-long-term-direction) and in [PRODUCT.md](PRODUCT.md). It does not change the goal, the constraints or the non-goals of the approved phases.
+
+**Exception approved on 2026-12-26:** a web frontend for the capabilities the backend already has (Phase 1, step 1.11). It runs locally, like the rest of the system. The other non-goals stay.
 
 ---
 
@@ -1435,6 +1438,8 @@ Each phase is a set of small steps, each approved before implementation.
 
 **Status of Phase 1 (note added 2026-12-22, step 1.10):** steps 1.1 to 1.9 are complete and step 1.10, the final verification, is being closed. The row above is the approved scope and exit criterion and is unchanged. Against that criterion: upload and listing are covered by the automated suites, and "seek-play a video in a browser" was verified once by an automated browser (Section 11.7), not by a person, because Phase 1 has no user interface; the minimal demo player belongs to Phase 3. Structured JSON logs with `X-Request-ID`, which the design placed in Phase 1, were added to the backend in step 1.10 (Section 14.2). Two other things the design placed in Phase 1 were not built in it: metrics, and correlation ID propagation between the services (both deferred). The system has no authentication, authorization or rate limiting and must stay in a trusted local environment until those protections exist (Section 17.7).
 
+**Step 1.11 added to Phase 1 (approved 2026-12-26):** a web frontend for upload, the library and playback, designed in [FRONTEND.md](FRONTEND.md). Step 1.10 is complete (`280cdc2`). The backend scope and the exit criterion of the row above are unchanged, no other phase changes, and Phase 1 closes after step 1.11.
+
 ---
 
 ## 16. Open Decisions
@@ -1468,7 +1473,7 @@ Added on 2026-12-22 with the long-term direction (Section 17). None of these cha
 13. **Video deletion.** `DELETE /api/v1/videos/{id}` is in the target API (Section 11.1), but no phase includes it, and the schema has no delete behaviour (Section 10.1). The approved semantics stay: `409` while processing (Sections 11.1, 14.1) and index removal through ai-service (Section 11.2). Open: the phase, the removal of future derived data (Sections 17.3 and 17.4), and whether a video can be renamed (no endpoint exists in Section 11.1).
 14. **Transcript, summary and chapter data and API** (Section 17.3): where they are stored, which service owns them, and their endpoints.
 15. **Authentication, authorization and ownership model** (Section 17.7), including how existing videos get an owner.
-16. **Product frontend technology** (Section 17.6). The demo player of Section 8.3 stays plain static HTML.
+16. **Product frontend technology** (Section 17.6). *Decided on 2026-12-26 for step 1.11: see [FRONTEND.md](FRONTEND.md).* The demo player of Section 8.3 stays plain static HTML; whether the frontend replaces it is decided when Phase 3 is planned.
 17. **Multilingual models and configuration** (Section 17.2). English first is decided (see above), so decisions 2, 3, 4 and 9 are first made and measured for English. Open: which models and which full-text configuration serve Hebrew and cross-language retrieval, chosen later by evaluation.
 18. **External source model** (Section 17.5): source types, their capabilities, and the SSRF rules for any server-side fetch.
 19. **Hosting target, storage backend and processing infrastructure** for a hosted deployment (Section 17.6).
@@ -1568,9 +1573,9 @@ A later design would describe each source by the levels it really supports, and 
 
 ### 17.6 From local development to a web application and a hosted deployment
 
-Direction: the product works locally first (Section 13), and a hosted deployment is considered only after that. Section 1 limits the approved phases to one developer machine with no paid cloud resources and no horizontal scaling; everything below is outside them (Section 17.10, row 3). No cloud provider, hosting platform or frontend technology is chosen.
+Direction: the product works locally first (Section 13), and a hosted deployment is considered only after that. Section 1 limits the approved phases to one developer machine with no paid cloud resources and no horizontal scaling; everything below is outside them (Section 17.10, row 3). No cloud provider or hosting platform is chosen.
 
-- **Web application.** The library and the video workspace of PRODUCT.md are a product frontend. It is separate from the demo player of Section 8.3, which stays a plain static page for Phase 3. The frontend talks only to the backend's public API (Section 11.1), as the demo player does.
+- **Web application.** The library and the video workspace of PRODUCT.md are a product frontend. Its first part, the library, upload and playback, is approved as step 1.11 ([FRONTEND.md](FRONTEND.md)); the rest has no phase. It is separate from the demo player of Section 8.3, which stays a plain static page for Phase 3. The frontend talks only to the backend's public API (Section 11.1), as the demo player does.
 - **Storage.** A hosted deployment would move video files to object storage behind the existing `VideoFileStorage` port (Section 10.2), and playback might need signed URLs or a CDN in place of the backend streaming bytes (Section 8.1).
 - **Processing.** Indexing is the expensive part. A hosted deployment needs a decision about where models run (CPU, GPU, or a hosted API), and separately scaled GPU workers are one of the triggers of Section 12 for introducing a broker.
 - **Constraint that stays:** no paid cloud resource is provisioned without explicit instruction (AGENTS.md).
@@ -1641,7 +1646,7 @@ Each line names a place where this direction and an earlier section do not fully
 | 1 | Section 9.3 and Phase 6: the custom model is a moment-retrieval / re-ranking model. The same is stated in Section 2.1, the AGENTS.md project goal and the README. | The task should follow from failure analysis | Phase 6 and Section 9.3 stay as planned. The alternative is recorded as open decision 12 and evaluated before Phase 6 is implemented |
 | 2 | Phase 5 and Section 7.3: "Agentic RAG with LangGraph", used when the client requests an answer. Agentic RAG is also in the AGENTS.md project goal and the README. | Agents only with a measurable benefit | Phase 5 and Section 7.3 stay as planned. The alternative is recorded as open decision 11 and evaluated before Phase 5 is implemented |
 | 3 | Section 1: constraint "single developer machine, no paid cloud resources"; non-goals: accounts, multi-tenant isolation, horizontal scaling, production UI | A hosted product needs all of them changed | No change. They stay in force for the approved phases. Public exposure and hosting need their own approval (17.6, 17.7) |
-| 4 | Section 8.3: the player is a plain static page | A full web application | No change. The demo player stays; the product frontend is separate and future (17.6) |
+| 4 | Section 8.3: the player is a plain static page | A full web application | The demo player stays in the plan. The first part of the product frontend was approved on 2026-12-26 as step 1.11 (17.6) |
 | 5 | Sections 11.1, 11.2, 7.4 and 14.1 define deletion (`409` while processing, index removal); Section 10.1 says it is not part of Phase 1; no phase includes it. No rename endpoint exists. | Users manage, rename and remove their content | Keep the approved semantics; decide the phase, future derived data and renaming (decision 13) |
 | 6 | Sections 6.2 and 10.1 store transcript text per segment for search | A readable transcript, summaries and chapters | Future design (decision 14) |
 | 7 | AGENTS.md: do not fetch user-supplied URLs | External sources | The rule stays. Revisit it explicitly if a source integration is ever approved (decision 18) |
