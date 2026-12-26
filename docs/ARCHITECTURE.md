@@ -131,7 +131,7 @@ flowchart TB
 
 ### 3.2 Build tool
 
-**Maven, via the Maven Wrapper** (`./mvnw`). The wrapper script and `.mvn/wrapper/maven-wrapper.properties` are committed, so everyone builds with the same Maven version without installing it. Dependency versions are managed by the Spring Boot parent BOM; plugin versions are pinned explicitly. *Status after Phase 1:* `pom.xml` declares no plugin version; the Spring Boot parent's plugin management pins them.
+**Maven, via the Maven Wrapper** (`./mvnw`). The wrapper script and `.mvn/wrapper/maven-wrapper.properties` are committed, so everyone builds with the same Maven version without installing it. The properties file also pins the SHA-256 of the Maven `.zip`, which the wrapper checks when it downloads Maven; a Maven already in `~/.m2/wrapper` is not checked again. Dependency versions are managed by the Spring Boot parent BOM; plugin versions are pinned explicitly. *Status after Phase 1:* `pom.xml` declares no plugin version; the Spring Boot parent's plugin management pins them.
 
 ### 3.3 Proposed package layout
 
@@ -837,7 +837,7 @@ The database repeats the application's validation as a last line of defence, so 
   - text (`title`, `last_error`) must be valid Unicode: PostgreSQL rejects NUL, and the JDBC driver silently stores an unpaired surrogate as `?`. Both behaviours were verified against the database; code that records a remote error message sanitizes it first.
 
   The domain is therefore never looser than the database. `DomainSchemaAlignmentTest` checks both directions. The control characters the title rule rejects (U+0000–U+001F, U+007F–U+009F) are exactly those `[[:cntrl:]]` matches in the database's `en_US.utf8` locale; `CoreSchemaMigrationTest` pins this, so a different locale would be noticed.
-- **Titles and remote error text stay out of `toString()`.** `VideoTitle.toString()` returns `VideoTitle[hidden]`, so a `Video`, or anything that holds one, never prints a title, and `IngestionJob.toString()` leaves out `lastError`. No code logs these objects today; the rule keeps user text out of any log line or exception message that prints one later. `ValidatedVideoUpload` already left the title out.
+- **Titles and remote error text stay out of `toString()`.** `VideoTitle.toString()` returns `VideoTitle[hidden]`, so a `Video`, or anything that holds one, never prints a title, and `IngestionJob.toString()` leaves out `lastError`. No code logs these objects today; the rule keeps user text out of any log line or exception message that prints one later. `ValidatedVideoUpload` already left the title out, and `UploadRequestParts`, which holds the title as the client sent it, does the same.
 - **Persistence mapping (backend).** Each table has a JPA entity in `infrastructure`, separate from the domain record, and a mapper between them:
   - **Enums as text:** entities keep `status` and `content_type` as their stored text, and the mapper converts them. An unknown stored value is a data error.
   - **Microsecond timestamps:** the mapper truncates timestamps to microseconds (`timestamptz` precision), so what is stored is exactly what reads back. Services take `now` from a clock that ticks in microseconds (Phase 1 step 1.6), so the objects they create equal what they later read.

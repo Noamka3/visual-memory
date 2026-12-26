@@ -228,6 +228,9 @@ A verification step: no new feature, dependency or migration. A read-only review
 
 **Work outside the numbered steps:**
 
+- **2026-12-26, the two follow-ups approved with step 1.10.** Kept out of its commits, by the developer's decision.
+  - **Maven Wrapper checksum (E2):** `distributionSha256Sum` pins the Maven `.zip`. The file's SHA-512 equals the one Apache publishes, in Maven Central and in the Apache archive. The local Linux image `ci-linux-e2e` now has `unzip`, and the documented backend commands use it. Checked with fresh downloads on macOS and in that image: the right checksum passes and a changed one stops the wrapper. In the plain Temurin image, without `unzip`, the wrapper stops too, as TESTING.md says.
+  - **`UploadRequestParts.toString()`** no longer shows the title. `UploadRequestPartsTest` failed first, with the title in the output.
 - **2026-12-22, readability refactor of step 1.6 (`5080383`).** Done between steps 1.6 and 1.7, after a review of how the recent code reads. No behaviour change: one private method of `UploadVideoService` was renamed (`beginAndWriteRows`) and its comments shortened; the test fixtures that several upload tests repeated moved into one `TestVideoContent`. Seven files, committed separately from step 1.7 so that each commit has one purpose.
 
 ### Development database

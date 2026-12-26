@@ -53,6 +53,12 @@ record UploadRequestParts(String title, Part file) {
         return new UploadRequestParts(request.getParameter(TITLE), filePart);
     }
 
+    /** Never shows the title: an upload must not put user text into logs by accident. */
+    @Override
+    public String toString() {
+        return "UploadRequestParts[title=hidden]";
+    }
+
     private static Part onlyOne(Part found, Part part) {
         if (found != null) {
             throw new InvalidUploadRequestException(DUPLICATE_FIELD);
