@@ -9,6 +9,7 @@ All test suites are self-contained. They never use the development database or t
 | Docker (daemon running, reachable by the current user) | backend integration tests, ai-service integration and E2E tests | Testcontainers pulls the pinned image on first use |
 | Java 21 | backend tests, E2E | Maven itself comes from the wrapper (`./mvnw`) |
 | `unzip` | the first `./mvnw` run on a machine | Without it the wrapper downloads the `.tar.gz`, which does not match the pinned checksum of the `.zip`, and stops with "Failed to validate Maven distribution SHA-256". macOS and the CI runner have it |
+| Node.js 26 | frontend | The version is in `frontend/.nvmrc`; another major version is refused by `npm` |
 | [uv](https://docs.astral.sh/uv/) | ai-service tests, E2E | installs Python 3.11 and the locked dependencies (`uv.lock`) |
 
 ## Commands
@@ -28,9 +29,23 @@ Run from the repository root:
 # ai-service: unit tests only (no Docker). A -m given here replaces the default -m 'not e2e', so it repeats it.
 (cd ai-service && uv run pytest -m "not integration and not e2e")
 
+# Frontend: install the locked packages once, then types, lint, tests and build
+(cd frontend && npm ci)
+(cd frontend && npm run typecheck && npm run lint && npm test && npm run build)
+
 # End-to-end: build the backend jar, then run the E2E tests
 (cd backend && ./mvnw -q -DskipTests package)
 (cd ai-service && uv run pytest -m e2e)
+```
+
+To see the frontend in a browser, run `npm run dev` in `frontend/` and open `http://127.0.0.1:5173`. It forwards `/api` to `http://127.0.0.1:8080`; for a backend on another port, set `BACKEND_URL`, for example `BACKEND_URL=http://127.0.0.1:8091 npm run dev`.
+
+The frontend checks also run on Linux, with nothing written to the checkout:
+
+```bash
+REPO="$(git rev-parse --show-toplevel)"
+docker run --rm -v "${REPO}/frontend:/repo:ro" node:26-bookworm-slim \
+  bash -c 'mkdir /work && cd /repo && tar --exclude=./node_modules --exclude=./dist -cf - . | tar -xf - -C /work && cd /work && npm ci && npm run typecheck && npm run lint && npm test && npm run build'
 ```
 
 ## Video storage in tests

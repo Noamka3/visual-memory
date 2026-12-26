@@ -6,12 +6,13 @@ A multimodal video search engine: agentic RAG over video content and a custom-tr
 |--------|----------|
 | `backend/` | Java 21, Spring Boot (Maven Wrapper) |
 | `ai-service/` | Python 3.11, FastAPI (uv) |
+| `frontend/` | TypeScript, React, Vite (npm) |
 | `infra/` | Docker Compose for local PostgreSQL + pgvector |
 | `docs/` | Technical documentation |
 
 ## Running the tests locally
 
-Requirements: Docker (running), Java 21 and [uv](https://docs.astral.sh/uv/). No secrets and no development database are needed: every suite starts its own throwaway database. Details are in [docs/TESTING.md](docs/TESTING.md).
+Requirements: Docker (running), Java 21, Node.js 26 and [uv](https://docs.astral.sh/uv/). No secrets and no development database are needed: every suite starts its own throwaway database. Details are in [docs/TESTING.md](docs/TESTING.md).
 
 These are the same commands the CI jobs run:
 
@@ -22,24 +23,30 @@ These are the same commands the CI jobs run:
 # ai-service job: unit + integration (E2E excluded)
 (cd ai-service && uv sync --locked && uv run --locked pytest -m "not e2e")
 
+# frontend job
+(cd frontend && npm ci && npm run typecheck && npm run lint && npm test && npm run build)
+
 # e2e job: needs the jar from the backend step above
 (cd ai-service && uv run --locked pytest -m e2e)
 ```
 
 ## Continuous integration
 
-[.github/workflows/ci.yml](.github/workflows/ci.yml) runs on every pull request and on pushes to `main`. It uses one workflow with three jobs on `ubuntu-24.04`:
+[.github/workflows/ci.yml](.github/workflows/ci.yml) runs on every pull request and on pushes to `main`. It uses one workflow with four jobs on `ubuntu-24.04`:
 
 ```
 backend ──────┐
               ├──► e2e
 ai-service ───┘
+
+frontend
 ```
 
 | Job | What it does |
 |-----|--------------|
 | `backend` | Temurin Java 21, Maven cache. `./mvnw verify` runs the tests once and builds the executable jar, which is uploaded as the `backend-jar` artifact (with its SHA-256 as a job output). |
 | `ai-service` | uv 0.13.16; Python from `ai-service/.python-version`. `uv sync --locked`, then unit and integration tests. E2E tests are excluded. |
+| `frontend` | Node.js from `frontend/.nvmrc`. `npm ci`, then type check, lint, tests and build. |
 | `e2e` | Runs after both jobs. Downloads `backend-jar` from the same run and verifies its SHA-256 against the backend job's output. Then runs `pytest -m e2e`: the backend jar, the ai-service and an isolated database, including a database that hangs mid-query. |
 
 - **Versions:**
@@ -51,7 +58,7 @@ ai-service ───┘
   - No secrets.
   - Checkout without persisted credentials.
   - Every action pinned to a full commit SHA, with its version in a comment.
-- **Limits:** a timeout per job (20/15/20 min). Superseded pull request runs are cancelled; runs on `main` always complete.
+- **Limits:** a timeout per job (20/15/10/20 min). Superseded pull request runs are cancelled; runs on `main` always complete.
 - **Artifacts:**
   - `backend-jar` is always uploaded.
   - Test reports and E2E service logs are uploaded only when a job fails, and kept for 7 days.

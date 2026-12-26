@@ -148,7 +148,7 @@ The full summary, decisions and lessons are written when the phase ends. This lo
 | [1.8 Catalog API](#18-catalog-api) | done (`614e256`) |
 | [1.9 Content API](#19-content-api) | done (`52f078e`) |
 | [1.10 Verification and closure](#110-verification-and-closure) | done (`434214a` to `280cdc2`, 23 commits) |
-| [1.11 Web frontend](#111-web-frontend) | approved, not started |
+| [1.11 Web frontend](#111-web-frontend) | in progress: step 1 of 6 implemented |
 
 #### 1.1 Flyway migrations
 
@@ -231,7 +231,7 @@ A verification step: no new feature, dependency or migration. A read-only review
 
 #### 1.11 Web frontend
 
-Added to Phase 1 and approved on 2026-12-26, after a planning report. No code yet. The design is in [FRONTEND.md](FRONTEND.md).
+Added to Phase 1 and approved on 2026-12-26, after a planning report. The design, the steps and their state are in [FRONTEND.md](FRONTEND.md).
 
 - **A document of its own:** ARCHITECTURE.md already has more than 1,600 lines, and the frontend's rules are read by whoever works on the frontend.
 - **`fetch` for requests, Axios for the upload only,** by the developer's decision. The upload needs progress and cancellation, which Axios offers through a simple interface; the other requests need no library. The cost is two ways to send a request, so both are kept inside `api/`.

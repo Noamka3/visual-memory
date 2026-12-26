@@ -11,7 +11,7 @@ Monorepo with independent services, introduced gradually — add a service only 
 | Area | Technology |
 |------|------------|
 | Core backend (`backend/`) | Java 21, Spring Boot |
-| Web frontend (`frontend/`, approved, not built yet) | TypeScript, React, Vite |
+| Web frontend (`frontend/`) | TypeScript, React, Vite |
 | AI service (`ai-service/`) | Python 3.11, FastAPI, PyTorch, LangGraph |
 | Storage and retrieval | PostgreSQL with pgvector |
 | Infrastructure (`infra/`) | Docker |

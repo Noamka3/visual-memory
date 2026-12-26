@@ -9,7 +9,7 @@
 > - **Phase 0: complete**, committed and green in GitHub Actions.
 > - **Phase 1, steps 1.1 to 1.9: complete**, committed and green in GitHub Actions (latest commit `52f078e`): the `core` schema migrations, the domain model, persistence, local file storage, upload validation, the upload service, the upload endpoint (Section 11.5), the catalog endpoints `GET /api/v1/videos` and `GET /api/v1/videos/{id}` (Section 11.6) and the content endpoint `GET` and `HEAD /api/v1/videos/{id}/content` with HTTP Range (Sections 8.1 and 11.7).
 > - **Phase 1, step 1.10: complete**, committed and green in GitHub Actions (latest commit `280cdc2`): the final verification, plus the backend's JSON logs and `X-Request-ID` (Section 14.2).
-> - **Phase 1, step 1.11 (web frontend): approved on 2026-12-26, not started.** Its design is in [FRONTEND.md](FRONTEND.md). Phase 1 stays in progress until it is done.
+> - **Phase 1, step 1.11 (web frontend): approved on 2026-12-26, in progress.** Its design is in [FRONTEND.md](FRONTEND.md). Phase 1 stays in progress until it is done.
 > - **Phases 2 to 7: not started**, except the ai-service skeleton and health checks that Phase 0 delivered early. Everything else this document says about them is design.
 
 ## Table of Contents
