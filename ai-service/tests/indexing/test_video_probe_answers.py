@@ -128,7 +128,7 @@ def test_the_limits_of_the_picture_size(
 def test_without_a_usable_stated_duration_the_packets_are_scanned(
     video: Path, tmp_path: Path, unusable: str | None
 ) -> None:
-    probe = probe_that_answers(answer(unusable, duration=unusable), tmp_path, packets="0,5.0,1.0\n0,7.0,1.0\n")
+    probe = probe_that_answers(answer(unusable, duration=unusable), tmp_path, packets="0,0.0,1.0\n0,2.0,1.0\n")
 
     assert probe.read(video, Event()).duration_ms == 3000
 

@@ -17,7 +17,11 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.db.models import ThumbnailRow
 from app.indexing import pipeline as pipeline_module
+from app.indexing.evidence_files import EvidenceFiles
+from app.indexing.evidence_step import EvidenceLimits, EvidenceStep
 from app.indexing.external_program import RequiredProgramMissingError, find_required_program
+from app.indexing.frame_extractor import FrameExtractor
+from app.indexing.frame_selection import SelectionRule
 from app.indexing.pipeline import IndexingPipeline
 from app.indexing.thumbnail_maker import ThumbnailMaker, is_acceptable_jpeg
 from app.indexing.video_files import FILE_MISSING, VideoFiles
@@ -61,10 +65,28 @@ def finished(client: TestClient, address: str) -> dict:
     return client.get(address).json()
 
 
-def pipeline(sessions: sessionmaker[Session], storage: Path, ffmpeg: str | None = None) -> IndexingPipeline:
-    probe = VideoProbe(find_required_program("ffprobe"), 30, 300)
-    thumbnail_maker = ThumbnailMaker(ffmpeg or find_required_program("ffmpeg"), 20, 60)
-    return IndexingPipeline(sessions, VideoFiles(storage), probe, thumbnail_maker, 10_000, 2000)
+PROBE = VideoProbe(find_required_program("ffprobe"), 30, 300)
+
+
+def pipeline(
+    sessions: sessionmaker[Session], storage: Path, thumbnail_maker: ThumbnailMaker | None = None
+) -> IndexingPipeline:
+    real_ffmpeg = find_required_program("ffmpeg")
+    evidence_step = EvidenceStep(
+        sessions,
+        EvidenceFiles(evidence_dir(storage)),
+        FrameExtractor(real_ffmpeg, 500, 1280),
+        PROBE,
+        SelectionRule(),
+        EvidenceLimits(min_free_disk_bytes=0),
+        60,
+    )
+    maker = thumbnail_maker or ThumbnailMaker(real_ffmpeg, 20, 60)
+    return IndexingPipeline(sessions, VideoFiles(storage), PROBE, maker, evidence_step, 10_000, 2000)
+
+
+def evidence_dir(storage: Path) -> Path:
+    return storage.parent / "evidence"
 
 
 def thumbnail_of(sessions: sessionmaker[Session], job: IndexJob) -> bytes | None:
@@ -174,8 +196,7 @@ def test_duration_and_step_can_be_seen_while_the_thumbnail_is_made(
         def make(self, *_: object) -> None:
             seen.append(stored(sessions, job))
 
-    probe = VideoProbe(find_required_program("ffprobe"), 30, 300)
-    looking = IndexingPipeline(sessions, VideoFiles(storage), probe, LookingMaker("ffmpeg", 20, 60), 10_000, 2000)
+    looking = pipeline(sessions, storage, LookingMaker("ffmpeg", 20, 60))
     IndexJobWorker(sessions, looking).run_once()
 
     assert [(now.status, now.current_step, now.duration_ms) for now in seen] == [("RUNNING", "thumbnail", 2000)]
@@ -184,7 +205,7 @@ def test_duration_and_step_can_be_seen_while_the_thumbnail_is_made(
 def test_a_failing_ffmpeg_does_not_fail_the_video(
     sessions: sessionmaker[Session], storage: Path, job: IndexJob
 ) -> None:
-    IndexJobWorker(sessions, pipeline(sessions, storage, ffmpeg="/usr/bin/false")).run_once()
+    IndexJobWorker(sessions, pipeline(sessions, storage, ThumbnailMaker("/usr/bin/false", 20, 60))).run_once()
 
     assert stored(sessions, job).status == JobStatus.SUCCEEDED
     assert stored(sessions, job).duration_ms == 2000
@@ -218,7 +239,7 @@ def test_a_later_attempt_without_a_picture_keeps_the_thumbnail_of_an_earlier_one
     first_thumbnail = thumbnail_of(sessions, job)
     assert is_acceptable_jpeg(first_thumbnail)
 
-    IndexJobWorker(sessions, pipeline(sessions, storage, ffmpeg="/usr/bin/false")).run_once()
+    IndexJobWorker(sessions, pipeline(sessions, storage, ThumbnailMaker("/usr/bin/false", 20, 60))).run_once()
 
     assert (stored(sessions, job).status, stored(sessions, job).attempts) == (JobStatus.SUCCEEDED, 2)
     assert thumbnail_of(sessions, job) == first_thumbnail
@@ -249,7 +270,9 @@ def test_a_shutdown_while_the_thumbnail_is_made_puts_the_job_back(
     slow_ffmpeg = tmp_path / "slow-ffmpeg"
     slow_ffmpeg.write_text(f"#!/bin/sh\ntouch {started}\nexec /bin/sleep 60\n")
     slow_ffmpeg.chmod(0o755)
-    worker = IndexJobWorker(sessions, pipeline(sessions, storage, ffmpeg=str(slow_ffmpeg)), idle_seconds=SHORT_WAIT)
+    worker = IndexJobWorker(
+        sessions, pipeline(sessions, storage, ThumbnailMaker(str(slow_ffmpeg), 20, 60)), idle_seconds=SHORT_WAIT
+    )
 
     worker.start()
     wait_until(started.exists)
@@ -287,3 +310,33 @@ def test_the_video_is_divided_without_touching_its_file(
     assert "divided into 3 segments" in caplog.text
     assert (video.read_bytes(), video.stat().st_mtime_ns) == (content_before, changed_before)
     assert list(video.parent.iterdir()) == [video]
+
+
+# --- Visual evidence -------------------------------------------------------------------------------
+
+
+def test_the_service_collects_the_evidence(
+    migrated_database: IsolatedDatabase, sessions: sessionmaker[Session], storage: Path, tmp_path: Path
+) -> None:
+    with running_service(migrated_database, storage, worker_enabled=False) as client:
+        address, storage_key = send_job(client)
+    make_silent_video(storage / storage_key)
+
+    with running_service(migrated_database, storage, evidence_dir=tmp_path / "evidence") as client:
+        assert finished(client, address)["status"] == "SUCCEEDED"
+
+    job_id = address.rsplit("/", 1)[1]
+    assert (tmp_path / "evidence" / job_id / "0.jpg").is_file()
+
+
+def test_a_video_that_fails_in_a_late_step_says_which(
+    sessions: sessionmaker[Session], storage: Path, job: IndexJob
+) -> None:
+    indexing = pipeline(sessions, storage)
+    indexing._evidence_step._limits = EvidenceLimits(picture_bytes=10, min_free_disk_bytes=0)
+
+    IndexJobWorker(sessions, indexing).run_once()
+
+    failed = stored(sessions, job)
+    assert (failed.status, failed.current_step) == (JobStatus.FAILED, "visual evidence")
+    assert failed.duration_ms == 2000

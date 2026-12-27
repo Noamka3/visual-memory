@@ -9,7 +9,11 @@ from app.api.problems import install_error_handlers
 from app.core.config import Settings
 from app.db.engine import create_application_engine
 from app.db.health import create_database_health_check
+from app.indexing.evidence_files import EvidenceFiles
+from app.indexing.evidence_step import EvidenceLimits, EvidenceStep
 from app.indexing.external_program import find_required_program
+from app.indexing.frame_extractor import FrameExtractor
+from app.indexing.frame_selection import SelectionRule
 from app.indexing.pipeline import IndexingPipeline
 from app.indexing.thumbnail_maker import ThumbnailMaker
 from app.indexing.video_files import VideoFiles
@@ -72,10 +76,16 @@ def _create_worker(settings: Settings, sessions: sessionmaker[Session]) -> Index
         settings.ffprobe_timeout_seconds,
         settings.ffprobe_scan_max_seconds,
     )
-    thumbnail_maker = ThumbnailMaker(
-        find_required_program(settings.ffmpeg_program),
-        settings.ffmpeg_timeout_seconds,
-        settings.thumbnail_max_seconds,
+    ffmpeg = find_required_program(settings.ffmpeg_program)
+    thumbnail_maker = ThumbnailMaker(ffmpeg, settings.ffmpeg_timeout_seconds, settings.thumbnail_max_seconds)
+    evidence_step = EvidenceStep(
+        sessions,
+        EvidenceFiles(settings.evidence_dir),
+        FrameExtractor(ffmpeg, settings.evidence_look_ms, settings.evidence_max_side),
+        probe,
+        SelectionRule(still_ms=settings.evidence_still_ms, moving_ms=settings.evidence_moving_ms),
+        EvidenceLimits(min_free_disk_bytes=settings.evidence_min_free_disk_bytes),
+        settings.evidence_part_timeout_seconds,
     )
     return IndexJobWorker(
         sessions,
@@ -84,6 +94,7 @@ def _create_worker(settings: Settings, sessions: sessionmaker[Session]) -> Index
             VideoFiles(settings.video_storage_dir),
             probe,
             thumbnail_maker,
+            evidence_step,
             settings.segment_length_ms,
             settings.segment_overlap_ms,
         ),

@@ -54,6 +54,11 @@ class IndexJob:
     error_message: str | None = None
     duration_ms: int | None = None
     retry_at: datetime | None = None
+    # How the visual evidence is made, and up to which time of the video it is saved.
+    evidence_settings: str | None = None
+    evidence_until_ms: int | None = None
+    # Seconds of the video in which nothing could be seen. That something is not found there proves nothing.
+    evidence_missing_seconds: tuple[int, ...] = ()
 
     @classmethod
     def queued(cls, job_id: UUID, video_id: UUID, storage_key: str, now: datetime) -> Self:

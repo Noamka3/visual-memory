@@ -76,4 +76,7 @@ def _to_job(row: IndexJobRow) -> IndexJob:
         error_message=row.error_message,
         duration_ms=row.duration_ms,
         retry_at=row.retry_at,
+        evidence_settings=row.evidence_settings,
+        evidence_until_ms=row.evidence_until_ms,
+        evidence_missing_seconds=tuple(row.evidence_missing_seconds),
     )

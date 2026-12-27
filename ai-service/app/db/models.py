@@ -9,8 +9,8 @@ from typing import Any
 from uuid import UUID
 
 from pgvector.sqlalchemy import Vector
-from sqlalchemy import BigInteger, Computed, DateTime, ForeignKey, Identity, Index, Text, UniqueConstraint
-from sqlalchemy.dialects.postgresql import JSONB, TSVECTOR
+from sqlalchemy import BigInteger, Computed, DateTime, ForeignKey, Identity, Index, Integer, Text, UniqueConstraint
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB, TSVECTOR
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base
@@ -33,6 +33,9 @@ class IndexJobRow(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     duration_ms: Mapped[int | None]
     retry_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    evidence_settings: Mapped[str | None] = mapped_column(Text)
+    evidence_until_ms: Mapped[int | None]
+    evidence_missing_seconds: Mapped[list[int]] = mapped_column(ARRAY(Integer), server_default="{}")
 
 
 class ThumbnailRow(Base):
@@ -44,6 +47,21 @@ class ThumbnailRow(Base):
         ForeignKey("retrieval.index_jobs.id", name="thumbnails_job_id_fkey", ondelete="CASCADE"), primary_key=True
     )
     jpeg: Mapped[bytes]
+
+
+class VisualEvidenceRow(Base):
+    """One kept picture of a job's video. The picture itself is a file."""
+
+    __tablename__ = "visual_evidence"
+
+    job_id: Mapped[UUID] = mapped_column(
+        ForeignKey("retrieval.index_jobs.id", name="visual_evidence_job_id_fkey", ondelete="CASCADE"), primary_key=True
+    )
+    time_ms: Mapped[int] = mapped_column(primary_key=True)
+    observed_until_ms: Mapped[int]
+    width: Mapped[int]
+    height: Mapped[int]
+    size_bytes: Mapped[int]
 
 
 class SegmentRow(Base):

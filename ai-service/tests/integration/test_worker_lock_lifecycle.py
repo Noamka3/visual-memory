@@ -46,6 +46,7 @@ def start_service(database: IsolatedDatabase, port: int) -> subprocess.Popen:
         "DB_NAME": DATABASE_NAME,
         "AI_DB_PASSWORD": database.ai_password,
         "WORKER_LOCK_DIR": str(database.lock_dir),
+        "EVIDENCE_DIR": str(database.lock_dir / "evidence"),
     }
     command = [sys.executable, "-m", "uvicorn", "app.main:create_app", "--factory", "--port", str(port)]
     return subprocess.Popen(

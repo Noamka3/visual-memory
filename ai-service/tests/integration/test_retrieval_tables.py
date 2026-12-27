@@ -231,7 +231,51 @@ def test_a_thumbnail_belongs_to_a_job_and_goes_with_it(connection: Connection) -
     assert connection.execute(text("SELECT count(*) FROM thumbnails")).scalar_one() == 0
 
 
-@pytest.mark.parametrize("table", ["index_jobs", "segments", "thumbnails"])
+INSERT_EVIDENCE = text("""
+    INSERT INTO visual_evidence (job_id, time_ms, observed_until_ms, width, height, size_bytes)
+    VALUES (:job_id, :time_ms, :observed_until_ms, :width, :height, :size_bytes)
+""")
+
+
+@pytest.mark.parametrize(
+    ("changes", "constraint"),
+    [
+        ({"time_ms": -1}, "visual_evidence_time_check"),
+        ({"observed_until_ms": 500}, "visual_evidence_time_check"),
+        ({"width": 0}, "visual_evidence_size_check"),
+        ({"size_bytes": 0}, "visual_evidence_size_check"),
+        ({"job_id": uuid4()}, "visual_evidence_job_id_fkey"),
+    ],
+)
+def test_invalid_evidence_is_rejected(connection: Connection, changes: dict[str, object], constraint: str) -> None:
+    its_job = job()
+    connection.execute(INSERT_JOB, its_job)
+    valid = {
+        "job_id": its_job["id"],
+        "time_ms": 500,
+        "observed_until_ms": 900,
+        "width": 1,
+        "height": 1,
+        "size_bytes": 1,
+    }
+    connection.execute(INSERT_EVIDENCE, {**valid, "time_ms": 0})
+
+    with pytest.raises(IntegrityError) as failure:
+        connection.execute(INSERT_EVIDENCE, {**valid, **changes})
+
+    assert violated_constraint(failure.value) == constraint
+
+
+def test_the_progress_of_the_evidence_needs_its_settings(connection: Connection) -> None:
+    connection.execute(INSERT_JOB, job())
+
+    with pytest.raises(IntegrityError) as failure:
+        connection.execute(text("UPDATE index_jobs SET evidence_until_ms = 5"))
+
+    assert violated_constraint(failure.value) == "index_jobs_evidence_check"
+
+
+@pytest.mark.parametrize("table", ["index_jobs", "segments", "thumbnails", "visual_evidence"])
 def test_the_backend_role_cannot_read_the_tables(migrated_database: IsolatedDatabase, table: str) -> None:
     backend_url = URL.create(
         "postgresql+psycopg",

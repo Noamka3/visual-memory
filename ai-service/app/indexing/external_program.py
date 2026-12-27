@@ -5,6 +5,7 @@ the limit passes, the service stops, or the output is refused, the program is en
 everything it has started.
 """
 
+import contextlib
 import logging
 import os
 import select
@@ -68,13 +69,22 @@ def find_required_program(name: str) -> str:
     return os.path.abspath(path)
 
 
+def no_check() -> None:
+    pass
+
+
 def run_program(
-    command: list[str], timeout_seconds: float, handle_output: Callable[[bytes], None], stop_requested: Event
+    command: list[str],
+    timeout_seconds: float,
+    handle_output: Callable[[bytes], None],
+    stop_requested: Event,
+    check_resources: Callable[[], None] = no_check,
 ) -> int:
     """Runs the command and returns its exit code, which is negative if a signal ended it.
 
     The output is handed over in pieces of at most READ_SIZE bytes and never collected here. An
     exception from handle_output ends the program too. Raises OSError if the program cannot start.
+    check_resources is called about five times a second, and ends the program with an exception.
     """
     deadline = time.monotonic() + timeout_seconds
     process = subprocess.Popen(
@@ -89,18 +99,24 @@ def run_program(
         # A group of its own, so that everything the program starts can be ended with it.
         start_new_session=True,
     )
+
+    def check() -> None:
+        if stop_requested.is_set():
+            raise ProcessingStoppedError
+        if time.monotonic() >= deadline:
+            raise ProgramTimeoutError
+        check_resources()
+
     try:
-        _read_output(process, deadline, handle_output, stop_requested)
-        return _wait_for_exit(process, deadline, stop_requested)
+        _read_output(process, handle_output, check)
+        return _wait_for_exit(process, check)
     finally:
         _end(process)
 
 
-def _read_output(
-    process: subprocess.Popen, deadline: float, handle_output: Callable[[bytes], None], stop_requested: Event
-) -> None:
+def _read_output(process: subprocess.Popen, handle_output: Callable[[bytes], None], check: Callable[[], None]) -> None:
     while True:
-        _check_whether_to_go_on(deadline, stop_requested)
+        check()
         # Waits only briefly, so the limits also hold while the program prints nothing.
         has_output, _, _ = select.select([process.stdout], [], [], CHECK_INTERVAL_SECONDS)
         if not has_output:
@@ -111,26 +127,22 @@ def _read_output(
         handle_output(piece)
 
 
-def _wait_for_exit(process: subprocess.Popen, deadline: float, stop_requested: Event) -> int:
+def _wait_for_exit(process: subprocess.Popen, check: Callable[[], None]) -> int:
     while True:
-        _check_whether_to_go_on(deadline, stop_requested)
+        check()
         try:
             return process.wait(CHECK_INTERVAL_SECONDS)
         except subprocess.TimeoutExpired:
             continue
 
 
-def _check_whether_to_go_on(deadline: float, stop_requested: Event) -> None:
-    if stop_requested.is_set():
-        raise ProcessingStoppedError
-    if time.monotonic() >= deadline:
-        raise ProgramTimeoutError
-
-
 def _end(process: subprocess.Popen) -> None:
     has_ended_by_itself = process.returncode is not None
     if not has_ended_by_itself:
-        os.killpg(process.pid, signal.SIGKILL)
+        # It can have ended a moment ago. macOS then refuses the signal, and that error must not hide
+        # the reason why the program was to be ended.
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(process.pid, signal.SIGKILL)
         try:
             process.wait(MAX_SECONDS_TO_END)
         except subprocess.TimeoutExpired:

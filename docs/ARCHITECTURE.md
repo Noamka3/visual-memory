@@ -561,7 +561,7 @@ Each step is a small class/function with a clear input/output, so it can be unit
 
 *What it does not prove.* ffprobe reads descriptions, not pictures. A video that is damaged in the middle passes this step and fails, if at all, when its pictures are decoded.
 
-*Duration.* The file's own value, else that of its longest picture or sound stream, else a scan of all packets: latest end minus earliest start, so a recording that starts at one hour is not an hour too long. Packets without a usable time, or before zero, do not count.
+*Duration.* The file's own value, else that of its longest picture or sound stream, else a scan of all packets for the latest end. All times are on the file's own clock (Section 6.3). Packets without a usable time, or before zero, do not count.
 
 | Limit | Value | Setting |
 |-------|-------|---------|
@@ -614,7 +614,7 @@ Each step is a small class/function with a clear input/output, so it can be unit
 
 ### 6.3 Evidence, segments and topics
 
-> **Status: approved on 2026-12-27.** The separation is binding. Of the three, only the segments are built (step 2.9).
+> **Status: approved on 2026-12-27.** The separation is binding. The segments (step 2.9) and the visual evidence (step 2.10) are built.
 
 Three things have a time in the video, and are easily mixed up. Each has its own purpose, and none decides the size of another:
 
@@ -631,8 +631,6 @@ Rules:
 - **Each frame is decoded and each second of sound is transcribed once**, however much the segments overlap.
 - **Other segments or topics can be made from the same evidence**, without the video. Comparing segment lengths in Phase 4 depends on this: otherwise every comparison would run all models again.
 
-*Open, for steps 2.10 to 2.12:* where evidence is stored. Today `retrieval.segments` has only the texts and vectors of a segment, and `ocr_lines` would hold a line twice in an overlap. Evidence that is to be regrouped later has to be saved on its own; this needs a migration and an approval.
-
 **What research does.** Read in the papers themselves on 2026-12-27. The numbers are the choices of other systems for other tasks; none of them was measured on this system.
 
 | Source | What it uses | What it means here |
@@ -644,11 +642,107 @@ Rules:
 
 Another paper is called [VideoRAG](https://arxiv.org/abs/2501.05874) too (Jeong et al., 2025, about finding whole videos); it is not the one meant here.
 
-**To be evaluated in step 2.10, not decided:**
+#### The clock
 
-- One frame every 2 s along the video, as a setting. For 12 hours that is 21,600 frames, and for one hour 1,800.
-- Cheap comparison of neighbouring frames: skip one that shows the same as the last one kept, and notice a change of the picture. A slide that stays for five minutes then costs one frame for the models and not 150. The time for which the kept frame is valid must be saved, or the segments in between would seem to have no picture.
-- What that costs in decoding time, and how a small change, such as one new line on a slide, is not lost.
+All times in the system are those of the **file's own clock**: duration, segments, evidence, later the transcript, and seeking in the player. It normally starts at 0, but some recordings start later.
+
+*Checked on 2026-12-27* by asking Chrome which picture it shows at which time, for ten made-up files whose pictures tell their own number: MP4 and WebM, starting at 0 and at 7.3 s, with the picture or the sound one second later, with a negative start, fragmented, and without a stated duration. In every one, Chrome's time was the time that ffmpeg reads with `-copyts`. A file that starts at 7.3 s shows its first picture at 7.3 and not at 0. Safari and Firefox were not checked: that is required before the player uses these times (step 2.19).
+
+- `duration_ms` is the **end** on that clock, which is the length of the player's timeline. *Changed in step 2.10:* step 2.7 counted from the first packet to the last, so a WebM without a stated duration that starts at 7.3 s and has 6 s of content had 6 s and not 13.3. The limit of 12 hours counts on the same clock.
+- For a file that starts later than 0.1 s, the stated duration is not used: ffprobe gives sometimes the end and sometimes the time from start to end. The packets are scanned instead.
+- Uneven picture times are kept as they are. Reading a video in parts gives the same times as reading it at once.
+
+#### Visual evidence as built (step 2.10)
+
+ffmpeg reads the video once, in parts of ten minutes:
+
+1. **Look** at the first picture of every half second (`EVIDENCE_LOOK_MS`), with its own time.
+2. **Different or not:** `mpdecimate` compares it with the last different one, in squares of 8 x 8 points. It differs if one square differs by 14 or more for each point, on average. An unchanged picture is repeated every 30 s.
+3. **Choose** (`frame_selection.py`): the first and the last of the part; each that stays for a second (`EVIDENCE_STILL_MS`); one every two seconds while things move (`EVIDENCE_MOVING_MS`); and one right after a cut.
+4. **Keep** as JPEG, at most 1280 points on each side (`EVIDENCE_MAX_SIDE`).
+
+Pictures are not refused for being dark or blurred, unlike thumbnails: they can still show something.
+
+*Storage.* The picture is a file, `<EVIDENCE_DIR>/<job id>/<time in ms>.jpg` (default `data/evidence`, written only by the ai-service). `retrieval.visual_evidence` (migration `0005`) has job and time, which identify the picture, `observed_until_ms`, width, height and size. A segment finds its evidence by time; there is no table of links.
+
+`observed_until_ms` is the time of the next look that differed. It is **inferred** from looks half a second apart, and is no proof that nothing changed in between.
+
+*Order of saving, and crashes.* Files get their final name by a rename, then one transaction saves the rows together with `index_jobs.evidence_until_ms`, the time up to which the evidence is complete.
+
+| The service ends | What is left | At the next attempt |
+|---|---|---|
+| before or while files get their names | files without a row | removed; the part is done again |
+| before the commit | the same | the same |
+| after the commit, also if the answer was lost | rows and their files | goes on with the next part |
+
+Only the database decides which files belong to a job, and it is read anew before anything is removed. `index_jobs.evidence_settings` keeps the settings and `ALGORITHM_VERSION`. If they differ from the present ones, or a file is missing, all evidence of the job is removed, rows first, and made anew: one job never mixes two settings. *Guaranteed* for a crash of the service. *Not guaranteed* for a loss of power: files are handed to the disk with `fsync`, but on macOS and some disks that does not mean that they are written.
+
+*Never incomplete without saying so.* The step returns only when the evidence is complete to the end. ffmpeg cannot be asked whether it decoded everything: for the same damaged MP4, version 9.1 fails and 6.1.1 reports a success with three quarters of the pictures missing, and for a damaged WebM both report a success. So ffprobe first lists in which seconds the file has pictures, and every part is compared with the seconds in which ffmpeg saw one.
+
+What counts as missing:
+
+| | Counted as missing |
+|---|---|
+| A picture was seen, and not kept because it showed nothing new | no |
+| The file has no picture in this second, as in some screen recordings | no |
+| The file has pictures in this second, and none of them could be decoded | **yes** |
+| Some pictures of the second were decoded and others not, or one was decoded with visible errors | no: this is not noticed |
+
+A job fails, and its evidence is removed, if
+
+- **more than five seconds in a row** are missing, also across the border of two parts and after a restart;
+- more than 5% of the seconds of one part are missing, and one more;
+- the file ends more than five seconds before the end it states, or, in a short video, more than 5% and one second: it was cut off;
+- a time limit (`EVIDENCE_PART_TIMEOUT_SECONDS`) or a storage limit is passed.
+
+ffmpeg takes a disk that fails for the end of the video, so the whole file is read once at the end; if that fails, the evidence is removed and the job is tried again.
+
+**Missing evidence proves nothing.** A job that succeeds can miss a few seconds. They are saved in `index_jobs.evidence_missing_seconds`. And between two looks, half a second apart, or between two kept pictures while things move, something can have happened that no picture shows. So a later step, a model or an answer may say "it was not found in the evidence", and never "it did not happen". Steps 2.11 and 2.12 and the answers of Phase 5 have to respect this, and use the missing seconds.
+
+| Limit | Measured | Enforced | When passed |
+|---|---|---|---|
+| One picture | up to 228 KB | 2 MB | the job fails |
+| Files of one part before the choice | 90 MB (`test1`) | 500 MB | the job fails |
+| Kept pictures | 168 MB for an hour (`test1`); about 100 KB each in seven other videos | 500 MB for each hour, at least 500 MB | the job fails |
+| Free disk space | | 5 GB must stay free (`EVIDENCE_MIN_FREE_DISK_BYTES`) | tried again later |
+| Memory of ffmpeg | up to 225 MB | not limited (Section 6.2) | |
+
+The first, second and fourth are checked about five times a second while ffmpeg writes. Between two checks it can write more: about 10 MB, estimated from the fastest speed that was measured. The space of other programs is not reserved.
+
+*Cost, measured on the developer's Mac:* 0.5 to 5.7 s for two minutes of video. *Estimated* from that: 3 to 35 minutes for 12 hours, and up to 2.4 GB.
+
+#### Why this way: the experiments of 2026-12-27
+
+*Finding small changes.* Ten made-up changes (a new line, an exponent from 2 to 3, one stroke on a board, pale text), each compressed normally and strongly:
+
+| Method | Found | |
+|---|---|---|
+| Squares of 8 x 8 (`mpdecimate`) | 10, 10 | also reports a moved mouse and a shaken camera |
+| SSIM at its worst place | 10, 10 | needs code or a library |
+| pHash | 6, 5 | make the whole picture tiny, |
+| dHash | 4, 8 | so details vanish |
+| Histogram | 6, 3 | sees colours and not places |
+| Average difference | 0, 4 | one line vanishes in the average |
+
+*Against one picture every 2 s.* Ten videos; an object is shown for one second at random times:
+
+| Video | Kept in an hour | Object seen |
+|---|---|---|
+| Still picture, clean slides, writing on a board (made up) | 1800 → 120, 300, 1200 | 47% → 100% |
+| Screen recording | 1800 → 2040 | 52% → 62% |
+| Lecture with the speaker's camera, film, sport, interview, documentary | nearly the same | nearly the same |
+
+So the gain is shown only for quiet videos; for the others it is neither better nor worse. Keeping a picture right after a cut raised the number by 13% in a film (400 s, 88 shots) and found both shots shorter than a second, which were missed before.
+
+*How often to look.* In a real lecture, 100% of the words that were on the screen for two seconds or more were in the pictures taken every 2 s, 91% every 5 s and 74% every 10 s.
+
+*Size.* Letters 12 points high on a 1920 x 1080 screen: 97% of the words could still be read at 1280, 52% at 960. At 10 points: 38% at 1280, 87% at 1600.
+
+*Tried and refused:* ignoring areas that move all the time, such as a speaker in a corner. It saved 17% in one lecture and nothing in films, for much more code.
+
+**Limits of these experiments:** one or two videos of each kind; no real lecture with a board; the still picture, the slides and the board were drawn. The thresholds are starting values. The text reader of macOS was used only to measure.
+
+**Known limits of the method:** an event shorter than two seconds in a moving video is missed about every second time. A speaker who moves in a corner makes every picture look new. Very pale changes stay below the threshold. Evidence of failed or deleted videos is removed in step 2.18.
 
 **Evaluation plan for Phase 4** (on the evaluation set of Section 9, with the metrics of Section 9.2):
 
@@ -868,7 +962,7 @@ flowchart LR
 | Schema | Owner (only writer) | Tables (initial) | Migrations |
 |--------|---------------------|------------------|-----------|
 | `core` | backend | `videos`, `ingestion_jobs` | Flyway (in backend) |
-| `retrieval` | ai-service | `index_jobs`, `segments`, `thumbnails` | Alembic (in ai-service) |
+| `retrieval` | ai-service | `index_jobs`, `segments`, `thumbnails`, `visual_evidence` | Alembic (in ai-service) |
 
 - Each service connects with its **own DB user** that has write access only to its schema.
 - **No cross-schema joins or foreign keys.** Services refer to each other's data only by `video_id` / `job_id` (UUIDs), and talk through REST.

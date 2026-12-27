@@ -464,7 +464,7 @@ The decisions approved with the plan are in ARCHITECTURE.md, Section 5.7. The pl
 | [2.7](#27-reading-the-videos-facts) | Processing a video | Reading the video's facts with FFprobe: duration, resolution, frame rate, sound; a time limit for every external program | implemented |
 | [2.8](#28-choosing-the-thumbnail) | Processing a video | Choosing and keeping the thumbnail | implemented |
 | [2.9](#29-dividing-the-video-into-segments) | Processing a video | Dividing the video into segments | implemented |
-| 2.10 | Processing a video | Sampling frames along the video, independent of the segments (ARCHITECTURE §6.3). To be evaluated first: one every 2 s, and skipping frames that show nothing new | not started |
+| [2.10](#210-visual-evidence) | Processing a video | Sampling frames along the video, independent of the segments (ARCHITECTURE §6.3). One every 2 s, and skipping frames that show nothing new | implemented |
 | 2.11 | Processing a video | Pipeline with stand-ins for ASR, OCR and embeddings. **First decide** whether long videos need saving in the middle (checkpoints) | not started |
 | 2.12 | Processing a video | Saving the results in PostgreSQL, **with the segment settings and a version of the method** | not started |
 | 2.13 | Connecting the backend | New calls from the backend to the ai-service, including fetching and storing the thumbnail | not started |
@@ -473,7 +473,7 @@ The decisions approved with the plan are in ARCHITECTURE.md, Section 5.7. The pl
 | 2.16 | Connecting the backend | Poller that follows the progress | not started |
 | 2.17 | Connecting the backend | Keeping video and job status in step; processing a failed video again | not started |
 | 2.18 | What the user sees | Deleting a video together with everything derived from it | not started |
-| 2.19 | What the user sees | Status, duration and thumbnail in the interface; "Try again" and "Processed" | not started |
+| 2.19 | What the user sees | Status, duration and thumbnail in the interface; "Try again" and "Processed". **Must include** a check that Safari and Firefox count the time of a video as Chrome does, also for files that start late (ARCHITECTURE §6.3) | not started |
 | 2.20 | Closing | Logs: following one job through both services | not started |
 | 2.21 | Closing | Tests of the whole system for crashes, concurrency, duplicates and recovery. **Must include** killing the real ai-service in the middle of a video, starting it again, and finding the job finished with one set of results. **Must also include** an external program that outlives the killed service and runs next to the restarted worker: decide whether it must be ended, on macOS and Linux, and show that it cannot damage results | not started |
 | 2.22 | Closing | End-to-end tests, review, documentation and CI | not started |
@@ -563,6 +563,18 @@ The design is in ARCHITECTURE §11.9. `picture_quality.py` measures, `thumbnail_
 - **Decided with the developer:** 10 s with 2 s of overlap as a first baseline, a shorter last segment instead of one moved backwards, and no saving before step 2.12.
 - The settings are in milliseconds and not in seconds, so no fraction is ever converted.
 - **Added after the developer's review of the research:** evidence, retrieval segments and topics are three separate things (ARCHITECTURE §6.3, with the papers and the evaluation plan). The earlier design took "N frames per segment", which would have tied the sampling to the segment length and decoded every overlap twice; it was changed. The code of this step did not have to change: it uses only the duration.
+
+#### 2.10 Visual evidence
+
+The clock, the design, the limits and the experiments are in ARCHITECTURE §6.3. `frame_extractor.py` runs ffmpeg, `frame_selection.py` chooses, `evidence_files.py` keeps the files, `evidence_step.py` goes from part to part and recovers. Migration `0005_create_visual_evidence.py` (not applied to the development database yet).
+
+- **The first idea did not survive real videos.** Comparing squares found every small change in made-up pictures, but kept 600 of 600 pictures of a real lecture, because the speaker's camera moves in a corner. The advantage over a fixed interval is real only in quiet videos.
+- **An experiment of our own was wrong at first:** the short events began at regular times, which favoured some methods. With random times the advantage in moving videos disappeared.
+- **Checked before writing code:** whether the player's time is the file's time. It is, also for files that start late, and this uncovered that the duration of step 2.7 was too short for such files.
+- **Found by a test of the disk limit, a mistake from step 2.7:** if a program ended by itself in the moment it was to be stopped, macOS refused the signal and that error hid the real reason. A shutdown could have been taken for a disk problem. Fixed.
+- **Found only on Linux:** its older ffmpeg reports a success for a damaged video with most pictures missing. The step now compares what the file contains with what was seen, and does not ask ffmpeg.
+- **Found in the last review:** a limit of 5% alone would have accepted 31 missing seconds in a row, or 36 minutes cut off a video of twelve hours. A limit for a row of seconds was added, and the missing seconds are now saved.
+- **Lesson:** a new setting with a path needs a value of its own in the tests from the first run. One run wrote two test pictures to `data/evidence`, a directory that did not exist before; they were removed. Now a test that points there fails at once, and at the end of every run the whole `data` directory is compared with its state at the start (`tests/conftest.py`).
 
 #### Upload security review
 

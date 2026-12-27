@@ -11,6 +11,8 @@ from app.indexing.external_program import (
     ProgramTimeoutError,
     run_program,
 )
+from app.indexing.jpeg import is_complete_jpeg
+from app.indexing.picture_filters import fit_into
 from app.indexing.picture_quality import GreyPicture, is_usable, sharpness
 from app.indexing.video_facts import VideoFacts
 
@@ -26,23 +28,6 @@ JPEG_QUALITIES = (3, 8, 15)
 
 # Enough for a picture of 320 x 320 with its header.
 MAX_GREY_BYTES = 320 * 320 + 100
-
-
-def fit_into(max_width: int, max_height: int) -> str:
-    """An ffmpeg filter that makes the picture small enough, keeps its proportions and never enlarges it.
-
-    Some videos have points that are not square: "sar" says how much wider than high they are, and is
-    taken into account. It is only a claim of the file, so one beyond 10 to 1 is taken for a mistake.
-    The size is calculated and applied in a single step. Stretching the picture first and making it
-    smaller afterwards would let a file with a false "sar" use more than a gigabyte of memory.
-    """
-    point_shape = "if(between(sar,0.1,10),sar,1)"
-    full_width = f"iw*{point_shape}"
-    proportions = f"({full_width}/ih)"
-    width = f"max(1,round(min(min({max_width},{full_width}),{max_height}*{proportions})))"
-    height = f"max(1,round(min(min({max_height},ih),{max_width}/{proportions})))"
-    return f"scale=w='{width}':h='{height}':flags=area:out_range=full,setsar=1"
-
 
 GREY_FILTER = f"{fit_into(320, 320)},format=gray"
 JPEG_FILTER = f"{fit_into(640, 1280)},format=yuvj420p"
@@ -75,7 +60,8 @@ class ThumbnailMaker:
         deadline_for_candidates = deadline - self._run_timeout_seconds
         options = ["-vf", GREY_FILTER, "-c:v", "pgm"]
         best_position_ms, best_sharpness = None, -1.0
-        for position_ms in candidate_positions_ms(facts.duration_ms):
+        # ffmpeg counts the position from the first picture or sound, also in a file that starts late.
+        for position_ms in candidate_positions_ms(facts.duration_ms - facts.start_ms):
             content = self._extract(
                 video, facts, position_ms, options, MAX_GREY_BYTES, deadline_for_candidates, stop_requested
             )
@@ -130,6 +116,4 @@ def candidate_positions_ms(duration_ms: int) -> list[int]:
 
 
 def is_acceptable_jpeg(content: bytes) -> bool:
-    """Every JPEG begins and ends with these bytes, so one that was cut off is noticed."""
-    is_complete = content.startswith(b"\xff\xd8\xff") and content.endswith(b"\xff\xd9")
-    return is_complete and len(content) <= MAX_JPEG_BYTES
+    return is_complete_jpeg(content) and len(content) <= MAX_JPEG_BYTES

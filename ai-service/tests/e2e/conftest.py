@@ -387,6 +387,7 @@ def ai_service(
         "AI_DB_PASSWORD": database.ai_password,
         # These tests check only the health answers. The worker has a database connection of its own.
         "WORKER_ENABLED": "false",
+        "EVIDENCE_DIR": str(log_path.parent / "evidence"),
     }
     command = [
         sys.executable,

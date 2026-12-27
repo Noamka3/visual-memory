@@ -1,10 +1,12 @@
 import socket
 from collections.abc import Iterator
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
 from app.core.config import Settings
+from app.indexing.evidence_files import EvidenceFiles
 from app.main import create_app
 
 # Variables that could point tests at the development database or leak its credentials.
@@ -33,6 +35,37 @@ def isolate_from_development_environment() -> Iterator[None]:
         patch.delenv(name, raising=False)
     yield
     patch.undo()
+
+
+REPOSITORY_DATA_DIR = Path(__file__).resolve().parents[2] / "data"
+
+
+def content_of(directory: Path) -> dict[Path, tuple[int, int]]:
+    """Every file with its size and the time of its last change."""
+    files = [path for path in directory.rglob("*") if path.is_file()]
+    return {file: (file.stat().st_size, file.stat().st_mtime_ns) for file in files}
+
+
+@pytest.fixture(autouse=True, scope="session")
+def keep_away_from_development_data() -> Iterator[None]:
+    """No test may write to the repository's data directory, which holds the developer's own data.
+
+    A test that points EvidenceFiles there fails at once. The comparison at the end also covers
+    services that run as a process of their own.
+    """
+    original = EvidenceFiles.__init__
+
+    def refuse_development_data(files: EvidenceFiles, root: Path) -> None:
+        if root.resolve().is_relative_to(REPOSITORY_DATA_DIR):
+            pytest.fail("A test tried to use the development data directory for evidence.")
+        original(files, root)
+
+    before = content_of(REPOSITORY_DATA_DIR)
+    patch = pytest.MonkeyPatch()
+    patch.setattr(EvidenceFiles, "__init__", refuse_development_data)
+    yield
+    patch.undo()
+    assert content_of(REPOSITORY_DATA_DIR) == before, "a test changed the development data directory"
 
 
 def leaked_secrets(text: str, secrets: tuple[str, ...]) -> list[int]:

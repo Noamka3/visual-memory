@@ -5,6 +5,7 @@ from threading import Event
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
+from app.indexing.evidence_step import EvidenceStep
 from app.indexing.segmentation import split_into_segments
 from app.indexing.thumbnail_maker import ThumbnailMaker
 from app.indexing.video_files import VideoFiles
@@ -17,10 +18,12 @@ from app.repositories.thumbnail_repository import ThumbnailRepository
 logger = logging.getLogger(__name__)
 
 THUMBNAIL_STEP = "thumbnail"
+EVIDENCE_STEP = "visual evidence"
+NOT_SAVED = "The results could not be saved."
 
 
 class IndexingPipeline:
-    """Everything that is done with a video. The next steps are added in Phase 2, steps 2.10 to 2.12.
+    """Everything that is done with a video. The next steps are added in Phase 2, steps 2.11 and 2.12.
 
     What a step has found is saved at once, in a short transaction, so the backend does not have to
     wait for the slow steps. Every save can be repeated by a later attempt without harm.
@@ -32,6 +35,7 @@ class IndexingPipeline:
         files: VideoFiles,
         probe: VideoProbe,
         thumbnail_maker: ThumbnailMaker,
+        evidence_step: EvidenceStep,
         segment_length_ms: int,
         segment_overlap_ms: int,
     ) -> None:
@@ -39,6 +43,7 @@ class IndexingPipeline:
         self._files = files
         self._probe = probe
         self._thumbnail_maker = thumbnail_maker
+        self._evidence_step = evidence_step
         self._segment_length_ms = segment_length_ms
         self._segment_overlap_ms = segment_overlap_ms
 
@@ -56,6 +61,13 @@ class IndexingPipeline:
         else:
             self._save(job, jpeg)
 
+        job = replace(job, current_step=EVIDENCE_STEP)
+        self._save(job, jpeg=None)
+        try:
+            job = self._evidence_step.run(job, video, facts, stop_requested)
+        except SQLAlchemyError as error:
+            raise TemporaryProcessingError(NOT_SAVED) from error
+
         # Not saved yet: the same video and settings always give the same segments.
         segments = split_into_segments(facts.duration_ms, self._segment_length_ms, self._segment_overlap_ms)
         logger.info("Job %s: divided into %s segments", job.id, len(segments))
@@ -69,4 +81,4 @@ class IndexingPipeline:
                     ThumbnailRepository(session).save(job.id, jpeg)
         except SQLAlchemyError as error:
             # The database is the problem and not the video.
-            raise TemporaryProcessingError("The results could not be saved.") from error
+            raise TemporaryProcessingError(NOT_SAVED) from error

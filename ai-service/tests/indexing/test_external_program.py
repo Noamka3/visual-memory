@@ -131,6 +131,28 @@ def test_the_program_and_its_children_are_ended(reason: str) -> None:
     assert_ends(pids)
 
 
+def test_the_reason_to_stop_is_not_lost_if_the_program_ends_at_the_same_moment() -> None:
+    def refuse_after_the_end(_: bytes) -> None:
+        time.sleep(0.5)  # by then the program has ended by itself
+        raise ValueError("the real reason")
+
+    with pytest.raises(ValueError, match="the real reason"):
+        run_script("print('done')", handle_output=refuse_after_the_end)
+
+
+def test_resources_are_checked_while_the_program_runs() -> None:
+    checks = []
+
+    def refuse_the_third_time() -> None:
+        checks.append(1)
+        if len(checks) == 3:
+            raise ValueError("too much")
+
+    command = [sys.executable, "-c", "import time; time.sleep(60)"]
+    with pytest.raises(ValueError, match="too much"):
+        run_program(command, ENOUGH_SECONDS, ignore_output, Event(), refuse_the_third_time)
+
+
 def test_a_program_that_cannot_be_killed_does_not_block_the_service(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:

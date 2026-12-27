@@ -32,10 +32,12 @@ CAT = "/bin/cat"
 
 MAX_ANSWER_BYTES = 1_000_000
 SCAN_BASE_SECONDS = 30
+# Below this, the late start is only the small padding of the sound.
+LATE_START_MS = 100
 SCAN_BYTES_PER_EXTRA_SECOND = 10_000_000
 
 FACTS = (
-    "format=duration"
+    "format=start_time,duration"
     ":stream=index,codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate,channels,duration"
     ":stream_disposition=attached_pic:stream_side_data=rotation:stream_tags=language"
 )
@@ -62,7 +64,7 @@ class VideoProbe:
         try:
             return self._read_facts(video, stop_requested)
         except _SuspectedDamageError:
-            self._check_that_the_disk_works(video, stop_requested)
+            self.check_that_the_disk_works(video, stop_requested)
             raise
 
     def _read_facts(self, video: Path, stop_requested: Event) -> VideoFacts:
@@ -80,16 +82,24 @@ class VideoProbe:
             raise _SuspectedDamageError(DAMAGED)
         check_picture_size(width, height)
 
+        start_ms = _start_ms(answer)
         duration_ms = _stated_duration_ms(answer, [picture, *sounds])
-        if duration_ms is None:
+        # For a file that starts late, some files state the end and others the time between start and end.
+        is_unclear = duration_ms is None or start_ms > LATE_START_MS
+        if is_unclear:
             stream_indexes = {stream["index"] for stream in [picture, *sounds]}
-            duration_ms = self._scan_duration_ms(video, stream_indexes, stop_requested)
+            packets = self._scan(video, stream_indexes, picture["index"], stop_requested)
+            # After a disk error in the middle, ffprobe ends as if the video were over: the end is too early.
+            self.check_that_the_disk_works(video, stop_requested)
+            duration_ms = packets.end_ms()
 
         rotation = _rotation(picture)
         is_on_its_side = rotation in (90, 270)
         return VideoFacts(
+            start_ms=start_ms,
             duration_ms=duration_ms,
             stream_index=picture["index"],
+            stream_indexes=tuple(stream["index"] for stream in [picture, *sounds]),
             width=height if is_on_its_side else width,
             height=width if is_on_its_side else height,
             rotation=rotation,
@@ -127,19 +137,21 @@ class VideoProbe:
             raise TemporaryProcessingError(NOT_READABLE_NOW) if is_temporary else _SuspectedDamageError(DAMAGED)
         return facts
 
-    def _scan_duration_ms(self, video: Path, stream_indexes: set[int], stop_requested: Event) -> int:
-        """Reads the whole file, for example a recording that was written while it was streamed."""
-        timeline = PacketTimeline(stream_indexes)
+    def scan_packets(self, video: Path, facts: VideoFacts, stop_requested: Event) -> PacketTimeline:
+        """What the file really contains. Reads all of it, but decodes nothing."""
+        return self._scan(video, set(facts.stream_indexes), facts.stream_index, stop_requested)
+
+    def _scan(self, video: Path, stream_indexes: set[int], picture_index: int, stop_requested: Event) -> PacketTimeline:
+        timeline = PacketTimeline(stream_indexes, picture_index)
         options = ["-show_entries", PACKET_TIMES, "-of", "csv=p=0"]
         timeout_seconds = self._time_to_read_all(video)
         exit_code = self._run_ffprobe(options, video, timeout_seconds, timeline.add_output, stop_requested)
         if exit_code != 0:
             raise _SuspectedDamageError(DAMAGED)
-        # After a disk error in the middle, ffprobe ends as if the video were over, and the result is too short.
-        self._check_that_the_disk_works(video, stop_requested)
-        return timeline.duration_ms()
+        timeline.finish()
+        return timeline
 
-    def _check_that_the_disk_works(self, video: Path, stop_requested: Event) -> None:
+    def check_that_the_disk_works(self, video: Path, stop_requested: Event) -> None:
         """Reads the whole file once. ffprobe calls a file damaged when the disk fails in the middle of it.
 
         A program of its own does the reading, so a disk that hangs cannot block the service. What it
@@ -203,6 +215,11 @@ def _stated_duration_ms(answer: dict, streams: list[dict]) -> int | None:
     of_the_streams = [parse_seconds(stream.get("duration")) for stream in streams]
     usable = [seconds for seconds in of_the_streams if seconds is not None and seconds > 0]
     return checked_duration_ms(max(usable)) if usable else None
+
+
+def _start_ms(answer: dict) -> int:
+    start = parse_seconds(answer.get("format", {}).get("start_time"))
+    return round(start * 1000) if start is not None and start > 0 else 0
 
 
 def _is_type(stream: dict, codec_type: str) -> bool:

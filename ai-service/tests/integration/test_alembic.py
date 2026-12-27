@@ -66,7 +66,8 @@ def test_the_migrations_create_their_tables_inside_retrieval_only(admin_engine: 
             text("SELECT schemaname, tablename FROM pg_tables WHERE tableowner = 'ai_app' ORDER BY tablename")
         ).all()
 
-    assert tables == [(DB_SCHEMA, table) for table in ("alembic_version", "index_jobs", "segments", "thumbnails")]
+    expected_tables = ("alembic_version", "index_jobs", "segments", "thumbnails", "visual_evidence")
+    assert tables == [(DB_SCHEMA, table) for table in expected_tables]
 
 
 def test_the_migrations_can_be_reverted_and_applied_again(migration_engine: Engine) -> None:
@@ -80,7 +81,7 @@ def test_the_migrations_can_be_reverted_and_applied_again(migration_engine: Engi
         transaction.rollback()
 
     assert tables_after_revert == {"alembic_version"}
-    assert tables_after_upgrade == {"alembic_version", "index_jobs", "segments", "thumbnails"}
+    assert tables_after_upgrade == {"alembic_version", "index_jobs", "segments", "thumbnails", "visual_evidence"}
 
 
 def test_an_upgrade_keeps_the_jobs_that_exist_already(migration_engine: Engine) -> None:

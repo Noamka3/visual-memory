@@ -1,8 +1,8 @@
-"""Finds the duration of a video that does not state it, from the times of its packets.
+"""Finds the end of a video from the times of its packets, when the file does not state it reliably.
 
 A packet is a small piece of picture or sound with a start time and, usually, a length. ffprobe
 prints one line for each: stream index, start, length. A long video has millions of them, so only the
-earliest start and the latest end are remembered.
+latest end is remembered, and in which seconds there are pictures.
 """
 
 import math
@@ -15,12 +15,14 @@ MAX_LINE_BYTES = 200
 
 
 class PacketTimeline:
-    def __init__(self, stream_indexes: set[int]) -> None:
+    def __init__(self, stream_indexes: set[int], picture_index: int) -> None:
         """Only the packets of these streams count: the picture and the sound, not subtitles or a cover."""
         self._stream_indexes = stream_indexes
+        self._picture_index = picture_index
+        # The whole seconds in which the file has pictures: at most 43,200, for twelve hours.
+        self.seconds_with_pictures: set[int] = set()
         self._incomplete_line = b""
-        self._earliest_start = math.inf
-        self._latest_end = -math.inf
+        self._latest_end = 0.0
 
     def add_output(self, piece: bytes) -> None:
         """Takes the next piece of ffprobe's output, which can end in the middle of a line."""
@@ -30,13 +32,17 @@ class PacketTimeline:
             self._add_line(line)
         _check_length(self._incomplete_line)
 
-    def duration_ms(self) -> int:
-        """Call it once, after the last piece."""
+    def finish(self) -> None:
+        """Call it after the last piece, which may have no line break at its end."""
         self._add_line(self._incomplete_line)
-        has_no_usable_packet = self._latest_end <= self._earliest_start
+        self._incomplete_line = b""
+
+    def end_ms(self) -> int:
+        """The end on the file's own clock."""
+        has_no_usable_packet = self._latest_end == 0
         if has_no_usable_packet:
             raise ProcessingError("The length of the video could not be found.")
-        return checked_duration_ms(self._latest_end - self._earliest_start)
+        return checked_duration_ms(self._latest_end)
 
     def _add_line(self, line: bytes) -> None:
         _check_length(line)
@@ -52,11 +58,11 @@ class PacketTimeline:
         if length is None or length < 0:
             length = 0
 
-        # A recording can begin at a late time, so the start matters as much as the end.
-        self._earliest_start = min(self._earliest_start, start)
         self._latest_end = max(self._latest_end, start + length)
+        if int(fields[0]) == self._picture_index:
+            self.seconds_with_pictures.add(int(start))
         # Ends the scan as soon as the video is known to be too long.
-        checked_duration_ms(self._latest_end - self._earliest_start)
+        checked_duration_ms(self._latest_end)
 
 
 def parse_seconds(value: object) -> float | None:

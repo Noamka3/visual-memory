@@ -30,9 +30,15 @@ class VideoFacts:
     These are the file's own claims. They do not prove that the whole video can be decoded.
     """
 
+    # All times are those of the file's own clock, which is also the clock of the browser's player. It
+    # normally starts at 0, but the first picture or sound of a recording can have a later time.
+    start_ms: int
+    # The end on that clock, and so the length of the player's timeline.
     duration_ms: int
     # Which stream of the file is the picture: the file can hold sound and a cover picture too.
     stream_index: int
+    # The picture and all sounds.
+    stream_indexes: tuple[int, ...]
     # The size as the viewer sees it, after the rotation.
     width: int
     height: int

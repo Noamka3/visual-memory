@@ -78,6 +78,18 @@ class Settings(BaseSettings):
     segment_length_ms: int = 10_000
     segment_overlap_ms: int = 2000
 
+    # The pictures kept as evidence. Changing one of these settings makes a job that is not finished
+    # start its evidence anew.
+    evidence_dir: Path = Path("../data/evidence")
+    # Only these fit exactly into a second, which is the unit in which missing pictures are counted.
+    evidence_look_ms: Literal[250, 500, 1000] = 500
+    evidence_moving_ms: int = Field(default=2000, ge=500, le=30_000)
+    evidence_still_ms: int = Field(default=1000, ge=250, le=30_000)
+    evidence_max_side: int = Field(default=1280, ge=320, le=3840)
+    # For a part of ten minutes of video: slower than real time means that something is wrong.
+    evidence_part_timeout_seconds: float = Field(default=660, ge=10, le=3600)
+    evidence_min_free_disk_bytes: int = Field(default=5_000_000_000, ge=0)
+
     # Readiness budget: the whole probe must finish well before the backend's read timeout (5 s).
     db_readiness_timeout_seconds: float = Field(default=3.0, gt=0, le=30)
     db_readiness_statement_timeout_ms: int = Field(default=1000, ge=1, le=30000)

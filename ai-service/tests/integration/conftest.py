@@ -54,6 +54,8 @@ class IsolatedDatabase:
             "ai_db_password": self.ai_password,
             "worker_enabled": False,  # a test that needs the worker asks for it
             "worker_lock_dir": self.lock_dir,
+            "evidence_dir": self.lock_dir / "evidence",  # never the development directory
+            "evidence_min_free_disk_bytes": 0,
         }
         values.update(overrides)
         return Settings(**values)
