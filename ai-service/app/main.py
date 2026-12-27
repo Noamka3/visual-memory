@@ -9,7 +9,10 @@ from app.api.problems import install_error_handlers
 from app.core.config import Settings
 from app.db.engine import create_application_engine
 from app.db.health import create_database_health_check
+from app.indexing.pipeline import IndexingPipeline
 from app.jobs.intake import IndexJobIntake
+from app.jobs.single_worker_lock import create_single_worker_lock
+from app.jobs.worker import IndexJobWorker
 
 # The largest request is a job of about 200 bytes.
 MAX_REQUEST_BODY_BYTES = 16 * 1024
@@ -24,21 +27,36 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     """
     resolved_settings = settings or Settings()
     engine = create_application_engine(resolved_settings)
+    sessions = sessionmaker(engine)
+    worker = IndexJobWorker(
+        sessions, IndexingPipeline(), resolved_settings.worker_max_attempts, resolved_settings.worker_idle_seconds
+    )
+    single_worker_lock = create_single_worker_lock(resolved_settings)
 
     @asynccontextmanager
-    async def close_database_connections_at_shutdown(_: FastAPI) -> AsyncIterator[None]:
+    async def run_worker_while_the_service_runs(_: FastAPI) -> AsyncIterator[None]:
+        if resolved_settings.worker_enabled:
+            single_worker_lock.acquire()
+            worker.start()
         yield
+        if resolved_settings.worker_enabled:
+            has_stopped = worker.stop()
+            # While the last job still runs, the lock is kept until the process ends.
+            if has_stopped:
+                single_worker_lock.release()
         engine.dispose()
 
     application = FastAPI(
         title="Visual Memory AI Service",
         version="0.1.0",
-        lifespan=close_database_connections_at_shutdown,
+        lifespan=run_worker_while_the_service_runs,
         max_body_size=MAX_REQUEST_BODY_BYTES,
     )
     application.state.settings = resolved_settings
     application.state.database_health_check = create_database_health_check(resolved_settings)
-    application.state.index_job_intake = IndexJobIntake(sessionmaker(engine))
+    # Kept with the application, because the lock ends with this object.
+    application.state.single_worker_lock = single_worker_lock
+    application.state.index_job_intake = IndexJobIntake(sessions)
     install_error_handlers(application)
     application.include_router(health.router)
     application.include_router(index_jobs.router)

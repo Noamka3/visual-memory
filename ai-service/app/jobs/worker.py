@@ -1,0 +1,147 @@
+"""The background worker: takes waiting jobs one after the other (docs/ARCHITECTURE.md, Section 5.5).
+
+Exactly one worker may run at a time: one ai-service process, started with one Uvicorn worker.
+SingleWorkerLock enforces this on one computer.
+"""
+
+import logging
+import traceback
+from datetime import UTC, datetime
+from threading import Event, Thread
+from typing import Protocol
+
+from sqlalchemy.exc import DataError, IntegrityError, SQLAlchemyError
+from sqlalchemy.orm import Session, sessionmaker
+
+from app.jobs.index_job import IndexJob
+from app.repositories.index_job_repository import IndexJobRepository
+
+logger = logging.getLogger(__name__)
+
+UNEXPECTED_FAILURE = "The video could not be processed."
+
+
+class ProcessingError(Exception):
+    """A failure with a known reason. Its text is saved with the job, so it must be safe to show."""
+
+
+class VideoProcessor(Protocol):
+    """What the worker does with a job."""
+
+    def process(self, job: IndexJob) -> None: ...
+
+
+class IndexJobWorker:
+    """Everything here runs in one thread, one thing after the other.
+
+    So recovery can never touch a job that is being processed: it runs only between two jobs.
+    """
+
+    def __init__(
+        self,
+        sessions: sessionmaker[Session],
+        processor: VideoProcessor,
+        max_attempts: int = 3,
+        idle_seconds: float = 1,
+    ) -> None:
+        self._sessions = sessions
+        self._processor = processor
+        self._max_attempts = max_attempts
+        self._idle_seconds = idle_seconds
+        self._stop_requested = Event()
+        # A daemon thread does not keep the process alive when a job takes longer than the shutdown.
+        self._thread = Thread(target=self._run_until_stopped, name="index-job-worker", daemon=True)
+
+        # Jobs may be left over from an earlier process, or from a database failure.
+        self._must_recover = True
+        self._database_is_available = True
+        # A job that was processed, until the database has confirmed that its outcome is saved.
+        self._finished_job: IndexJob | None = None
+
+    def start(self) -> None:
+        self._thread.start()
+
+    def stop(self, timeout_seconds: float = 5) -> bool:
+        """Takes no more jobs. Returns False if the current job needs longer; it ends with the process."""
+        self._stop_requested.set()
+        self._thread.join(timeout_seconds)
+        return not self._thread.is_alive()
+
+    def run_once(self) -> bool:
+        """Processes the next job, after settling what an earlier failure left open.
+
+        Returns False when the worker should rest: no job is waiting, or the database failed.
+        """
+        try:
+            self._save_finished_job()
+            if self._must_recover:
+                self.recover_interrupted_jobs()
+                self._must_recover = False
+            found_a_job = self._run_next_job()
+        except SQLAlchemyError as error:
+            self._handle_database_failure(error)
+            return False
+
+        if not self._database_is_available:
+            logger.info("The worker can use the database again")
+            self._database_is_available = True
+        return found_a_job
+
+    def recover_interrupted_jobs(self) -> None:
+        """Every job that is marked as running was interrupted, because this worker is not running one."""
+        with self._sessions.begin() as session:
+            repository = IndexJobRepository(session)
+            for job in repository.find_running():
+                recovered_job = job.recover(self._max_attempts)
+                repository.save_if_running(recovered_job)
+                logger.warning("Job %s was interrupted in attempt %s: %s", job.id, job.attempts, recovered_job.status)
+
+    def _run_until_stopped(self) -> None:
+        while not self._stop_requested.is_set():
+            found_a_job = self.run_once()
+            if not found_a_job:
+                self._stop_requested.wait(self._idle_seconds)
+
+    def _run_next_job(self) -> bool:
+        with self._sessions.begin() as session:
+            job = IndexJobRepository(session).claim_next(datetime.now(UTC))
+        if job is None:
+            return False
+
+        # No transaction is open here, and no database connection is in use: a video can take minutes.
+        logger.info("Job %s started, attempt %s", job.id, job.attempts)
+        self._finished_job = self._process(job)
+        self._save_finished_job()
+        return True
+
+    def _process(self, job: IndexJob) -> IndexJob:
+        try:
+            self._processor.process(job)
+        except ProcessingError as failure:
+            return job.fail(str(failure))
+        except Exception as error:  # noqa: BLE001 - one bad video must not stop the worker
+            # Only the type and the place: the text of an unknown error may quote private content.
+            place = "".join(traceback.format_tb(error.__traceback__))
+            logger.error("Job %s failed: %s\n%s", job.id, type(error).__name__, place)
+            return job.fail(UNEXPECTED_FAILURE)
+        return job.succeed()
+
+    def _save_finished_job(self) -> None:
+        """Can be repeated: if an earlier try did save the outcome, the job no longer runs and stays as it is."""
+        if self._finished_job is None:
+            return
+        with self._sessions.begin() as session:
+            IndexJobRepository(session).save_if_running(self._finished_job)
+        logger.info("Job %s ended: %s", self._finished_job.id, self._finished_job.status)
+        self._finished_job = None
+
+    def _handle_database_failure(self, error: SQLAlchemyError) -> None:
+        if self._database_is_available:
+            logger.error("The worker cannot use the database: %s", type(error).__name__)
+        self._database_is_available = False
+        self._must_recover = True
+
+        is_refused_for_good = isinstance(error, DataError | IntegrityError)
+        if is_refused_for_good:
+            # The same outcome would be refused again and block the queue. Recovery limits the attempts.
+            self._finished_job = None

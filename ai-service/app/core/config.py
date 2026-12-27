@@ -1,3 +1,4 @@
+from pathlib import Path
 from typing import Literal, Self
 
 from pydantic import Field, SecretStr, field_validator, model_validator
@@ -45,6 +46,14 @@ class Settings(BaseSettings):
 
     # PostgreSQL stops an application query, or its wait for a lock, after this time. Migrations have no limit.
     db_statement_timeout_ms: int = Field(default=5000, ge=1, le=60000)
+
+    # The background worker: how often a job may be started before it fails for good, and how long
+    # the worker waits before it looks again when no job is waiting.
+    worker_enabled: bool = True
+    worker_max_attempts: int = Field(default=3, ge=1, le=10)
+    worker_idle_seconds: float = Field(default=1.0, gt=0, le=60)
+    # Not a temporary directory: the system cleans those, and a deleted file no longer locks anything.
+    worker_lock_dir: Path = Path.home() / ".local" / "state" / "visual-memory"
 
     # Readiness budget: the whole probe must finish well before the backend's read timeout (5 s).
     db_readiness_timeout_seconds: float = Field(default=3.0, gt=0, le=30)

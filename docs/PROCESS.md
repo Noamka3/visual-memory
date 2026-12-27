@@ -446,9 +446,9 @@ The decisions approved with the plan are in ARCHITECTURE.md, Section 5.7. The pl
 | [2.2](#22-the-processing-job) | Accepting jobs | The processing job and its allowed status changes | implemented |
 | [2.3](#23-repository-for-the-jobs) | Accepting jobs | Repository for the processing jobs | implemented |
 | [2.4](#24-the-job-api) | Accepting jobs | Internal API that accepts a job once, however often it is sent | implemented |
-| 2.5 | Running jobs | Worker that takes jobs from the queue and runs them in the background | not started |
-| 2.6 | Running jobs | Recovery of jobs cut off by a crash or a restart | not started |
-| 2.7 | Processing a video | Reading the video's facts with FFprobe: duration, resolution, frame rate, sound | not started |
+| [2.5](#25-the-worker) | Running jobs | Worker that takes jobs from the queue and runs them in the background | implemented |
+| [2.6](#26-recovery) | Running jobs | Recovery of jobs cut off by a crash or a restart | implemented |
+| 2.7 | Processing a video | Reading the video's facts with FFprobe: duration, resolution, frame rate, sound; a time limit for every external program | not started |
 | 2.8 | Processing a video | Taking the thumbnail | not started |
 | 2.9 | Processing a video | Dividing the video into segments | not started |
 | 2.10 | Processing a video | Taking keyframes from the segments | not started |
@@ -462,7 +462,7 @@ The decisions approved with the plan are in ARCHITECTURE.md, Section 5.7. The pl
 | 2.18 | What the user sees | Deleting a video together with everything derived from it | not started |
 | 2.19 | What the user sees | Status, duration and thumbnail in the interface; "Try again" and "Processed" | not started |
 | 2.20 | Closing | Logs: following one job through both services | not started |
-| 2.21 | Closing | Tests of the whole system for crashes, concurrency, duplicates and recovery | not started |
+| 2.21 | Closing | Tests of the whole system for crashes, concurrency, duplicates and recovery. **Must include** killing the real ai-service in the middle of a video, starting it again, and finding the job finished with one set of results | not started |
 | 2.22 | Closing | End-to-end tests, review, documentation and CI | not started |
 
 **Deferred items of Phase 0 handled here:** the query deadline of the pooled engine (M4), with step 2.3; the repeated warning on every failed health check (L1), with step 2.20; a linter for Python (Ruff), with step 2.1.
@@ -473,7 +473,7 @@ The decisions approved with the plan are in ARCHITECTURE.md, Section 5.7. The pl
 
 - **Decided with the developer:** vector columns without a fixed size, and `simple` for the word search.
 - **Ruff 0.17.8**, checked in CI: its default rules, lines up to 120 characters. Formatting changed existing test files, without changing what they test.
-- **Not applied to the development database yet.**
+- **Applied to the development database** on 2026-12-27, after a backup. The existing tables were not touched.
 
 #### 2.2 The processing job
 
@@ -496,6 +496,23 @@ The decisions approved with the plan are in ARCHITECTURE.md, Section 5.7. The pl
 - **Only the video's own file:** `storageKey` must be exactly `videos/<videoId>.mp4` or `.webm`.
 - **Requests from a web page to the local service:** FastAPI reads a body as JSON only when its content type says so, which a page cannot send to another origin without permission. The tests cover a text body and a body without a content type; the second was added after a deliberate defect was not caught.
 - **Known limits, unchanged:** the internal API has no authentication and the connection to PostgreSQL is not encrypted. Both are acceptable only while everything runs on one computer (ARCHITECTURE §11.3 and §17.7). Known vulnerabilities in the installed packages were not checked.
+
+#### 2.5 The worker
+
+`app/jobs/worker.py`: `IndexJobWorker`, one background thread that the service starts and stops. It claims a job, commits, processes the video with no transaction open, and saves the outcome in a second transaction. When no job is waiting it looks again after a second (`WORKER_IDLE_SECONDS`); `WORKER_ENABLED=false` runs the service without it. What is done with a video is behind the `VideoProcessor` protocol; `IndexingPipeline` is still empty, so a job succeeds without any result until steps 2.7 to 2.12 fill it. The backend sends no jobs before step 2.14.
+
+- **Failures:** `ProcessingError` has a text that is safe to show and is saved with the job. Any other error is saved as a fixed text; the log gets its type and place, not its message.
+- **Database outage:** the worker goes on trying and logs only the beginning and the end of the outage.
+- **Known limit (M4):** if the network to the database is cut without notice in the middle of a query, the worker waits until the operating system gives up on the connection. The end-to-end test with a stalled network showed it. Unlikely while the database is on the same computer; to be handled before they are separated.
+- **Shutdown:** waits up to 5 s for the current job. A job that is cut off stays `RUNNING`, and so does one whose outcome could not be saved during an outage. Step 2.6 returns them to the queue.
+
+#### 2.6 Recovery
+
+The rules are in ARCHITECTURE §5.5, "As built in step 2.6". `IndexJob.recover` decides between another attempt and a failure, `IndexJobWorker` decides when, and `SingleWorkerLock` (`app/jobs/single_worker_lock.py`) makes sure there is one worker.
+
+- **Tested:** a restart, used-up attempts, a connection that breaks around each of the worker's commits with and without the change being saved, a real outage in the middle of a job, and a killed process that held the lock.
+- **Found while reviewing the lock:** its file was first in the temporary directory. A test showed that a second worker could start once the file was deleted, and systems clean that directory. It is now in a directory that is not cleaned. The lock's whole life is tested with real processes: a normal stop, a kill, a second service, and a job that outlives the shutdown.
+- **Not tested yet, and an acceptance requirement of step 2.21:** killing the whole service in the middle of a video. It becomes possible when the pipeline does something.
 
 #### Upload security review
 

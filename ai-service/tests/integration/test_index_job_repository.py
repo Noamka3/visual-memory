@@ -1,17 +1,15 @@
 """IndexJobRepository against a real PostgreSQL."""
 
-from collections.abc import Iterator
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import delete, text
+from sqlalchemy import text
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.db.engine import create_application_engine
-from app.db.models import IndexJobRow
 from app.jobs.index_job import IndexJob, JobStatus
 from app.repositories.index_job_repository import IndexJobRepository
 from tests.integration.conftest import IsolatedDatabase
@@ -20,17 +18,6 @@ pytestmark = pytest.mark.integration
 
 NOON = datetime(2026, 1, 1, 12, 0, tzinfo=UTC)
 LATER = NOON + timedelta(minutes=5)
-
-
-@pytest.fixture
-def sessions(migrated_database: IsolatedDatabase) -> Iterator[sessionmaker[Session]]:
-    """Opens sessions whose changes are really saved; the jobs are removed after each test."""
-    engine = create_application_engine(migrated_database.ai_settings())
-    session_factory = sessionmaker(engine)
-    yield session_factory
-    with session_factory.begin() as session:
-        session.execute(delete(IndexJobRow))
-    engine.dispose()
 
 
 def waiting_job(created_at: datetime = NOON) -> IndexJob:

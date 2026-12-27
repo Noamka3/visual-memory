@@ -292,7 +292,7 @@ Reliability is delivered in two levels:
 | Retries never duplicate effects | `jobId` (UUID created by backend) is the **idempotency key** end to end: primary key of `core.ingestion_jobs` and of `retrieval.index_jobs`; intake uses `ON CONFLICT DO NOTHING`; state updates are conditional on the expected current state; the result step **replaces** the video's segments in one transaction. |
 | No lost jobs on the ai-service side | ai-service **commits** the job row before returning `202 Accepted`. If the commit fails, it returns an error and backend retries. |
 | Recovery after restarts | Backend: a `PENDING` job whose claim timed out becomes due again; `SUBMITTED`/`PROCESSING` jobs are polled again. ai-service: on startup, jobs left `RUNNING` by the previous process are reset to `QUEUED`. |
-| No duplicate processing | Exactly **one** worker loop runs (one ai-service process); claims are persisted atomically. If a crash causes a job to be processed again, idempotent output makes the rerun harmless. |
+| No parallel processing of a job, and no duplicate results | Exactly **one** worker loop runs (one ai-service process); claims are persisted atomically. If a crash causes a job to be processed again, idempotent output makes the rerun harmless. |
 
 ### 5.1 Core rule: short transactions, persisted claims
 
@@ -395,7 +395,13 @@ ON CONFLICT (id) DO NOTHING;
 
 ### 5.5 ai-service worker (MVP: single worker)
 
-**Constraint:** exactly one worker loop in exactly one ai-service process (one Uvicorn worker). This is a documented, configured constraint — the startup recovery below is only correct under it.
+*Built in Phase 2, steps 2.5 and 2.6 (`app/jobs/worker.py`); the pipeline is still empty.*
+
+**Constraint:** exactly one worker loop in exactly one ai-service process (one Uvicorn worker). This is a documented, configured constraint — the startup recovery below is only correct under it. `SingleWorkerLock` enforces it **on one host only; it is not a distributed lock**:
+
+- The service locks a file named after its database before the worker starts, and a second service with a worker does not start. It keeps the lock until the worker has stopped, or, if a job outlives the shutdown, until the process ends. The operating system releases it then, also after a crash.
+- The file is in `WORKER_LOCK_DIR` (default `~/.local/state/visual-memory`), not in a temporary directory: the system cleans those, and once the file is deleted a second worker can start.
+- It does not see a worker on another computer, in another container, or of another user or setting of `WORKER_LOCK_DIR`. More than one host needs the leases of Section 5.6.
 
 **TX1 — claim and persist the claim:**
 
@@ -424,6 +430,14 @@ RETURNING *;
 - `RUNNING` jobs with `attempts >= max` → `FAILED` (protects against a video that always crashes the worker).
 
 Safe because, with a single worker, any job still `RUNNING` at startup must be orphaned.
+
+*As built in step 2.6:*
+
+- **When.** Before the first job, and again after every database failure. Recovery runs in the worker's own thread, between two jobs, so it can never touch a job that is being processed.
+- **Attempts.** `WORKER_MAX_ATTEMPTS`, 3 by default. Only a claim counts, never a recovery or a failed connection. If the connection breaks while a claim is committed and the claim was saved, it counts although nothing was processed. This is a known limitation: in the worst case a job fails with fewer real attempts than allowed. The other choice, not counting, could repeat a job without end.
+- **An outcome that may not have been saved** is kept in memory and saved again when the database is back, so the video is not processed twice and a permanent failure is not tried again. The save is conditional on `RUNNING`, so repeating it changes nothing if the first try succeeded. If the process ends before that, the outcome is lost and the job is processed again.
+- **At least once, not exactly once.** The processing of a video can run more than once: after a crash, or when the process ends before an outcome is saved. What is exactly one is the *result*: each transaction is conditional on the job's status, and results replace the earlier ones of the same video (idempotent persistence). So a step of the pipeline must have no lasting effect outside that transaction, or one that is safe to repeat.
+- **An outcome that the database refuses for good** (invalid data, a violated constraint) is dropped, because it would block the queue. The job is recovered, and fails when its attempts are used up.
 
 **Idempotent output:** results replace all segments of the `video_id` atomically, so processing the same job twice yields the same rows, never duplicates.
 
@@ -538,6 +552,8 @@ sequenceDiagram
 | 8 | **Persist** | rows in `retrieval.segments` | single transaction per video; re-indexing replaces rows for that `video_id` |
 
 Each step is a small class/function with a clear input/output, so it can be unit-tested and replaced independently. The job record stores the **current step**, so failures are diagnosable ("failed at OCR"). A step that fails fails the job; partial indexes are never written.
+
+**Time limits (approved on 2026-12-27, built from step 2.7 on).** Every run of `ffprobe` or `ffmpeg` has its own configurable time limit; expensive operations get a limit that grows with the video's duration. When it passes, the program is ended, its resources are released and the job fails with a clear reason. There is no single limit for a whole job, because it would fail long but valid videos. Limits for the models are decided in Phase 3, after measuring them.
 
 **OCR cost note:** OCR on every keyframe can be the slowest step. It reuses the keyframes from step 3 (no extra decoding), and the sampling rate for OCR is configurable separately if needed — tuned by measurement.
 
@@ -1601,7 +1617,7 @@ Still open (each needs approval before or during the relevant phase):
 5. **LLM provider** for agentic mode (hosted API vs local model).
 6. **Evaluation data:** which public benchmark(s) — license must permit use — and/or a self-labelled set.
 7. **Segment length, overlap, and keyframe / OCR sampling rate.**
-8. **Job timing defaults:** dispatch interval, claim timeout, backoff cap, max submit attempts, max processing attempts (lease length and heartbeat interval once leases are added).
+8. **Job timing defaults:** dispatch interval, claim timeout, backoff cap, max submit attempts, max processing attempts (lease length and heartbeat interval once leases are added). *Decided on 2026-12-27: at most 3 processing attempts.*
 9. **Full-text search language configuration** (e.g. `simple` vs language-specific). *`simple` was chosen on 2026-12-27 for Phase 2; it is reviewed by measurement in Phase 3.*
 10. **Type checker / linter** for Python, and static analysis for Java. *Decided on 2026-12-27: Ruff is the linter and formatter for Python. The type checker, and Java, stay open.*
 

@@ -76,6 +76,8 @@ def test_settings_reject_a_blank_database_password(monkeypatch: pytest.MonkeyPat
         pytest.param("DB_READINESS_STATEMENT_TIMEOUT_MS", "30001", id="statement timeout above the 30 s cap"),
         pytest.param("DB_STATEMENT_TIMEOUT_MS", "0", id="query limit of zero, which PostgreSQL reads as no limit"),
         pytest.param("DB_STATEMENT_TIMEOUT_MS", "60001", id="query limit above the 60 s cap"),
+        pytest.param("WORKER_MAX_ATTEMPTS", "0", id="worker that never tries"),
+        pytest.param("WORKER_IDLE_SECONDS", "0", id="worker that never rests"),
         pytest.param("DB_READINESS_MAX_CONCURRENCY", "0", id="no readiness probe allowed"),
         pytest.param("DB_POOL_TIMEOUT_SECONDS", "0", id="pool timeout of zero"),
         pytest.param("DB_POOL_TIMEOUT_SECONDS", "31", id="pool timeout above the 30 s cap"),

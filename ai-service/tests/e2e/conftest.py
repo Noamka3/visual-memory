@@ -385,6 +385,8 @@ def ai_service(
         "DB_HOST": db_host,
         "DB_PORT": str(db_port),
         "AI_DB_PASSWORD": database.ai_password,
+        # These tests check only the health answers. The worker has a database connection of its own.
+        "WORKER_ENABLED": "false",
     }
     command = [
         sys.executable,

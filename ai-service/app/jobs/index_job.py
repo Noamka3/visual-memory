@@ -12,6 +12,8 @@ from uuid import UUID
 # The same limit as the database's index_jobs_error_message_check.
 MAX_ERROR_LENGTH = 2000
 
+INTERRUPTED_TOO_OFTEN = "The processing was interrupted too many times."
+
 
 class JobStatus(StrEnum):
     QUEUED = "QUEUED"
@@ -67,6 +69,12 @@ class IndexJob:
     def requeue(self) -> Self:
         """The service stopped in the middle of the job. The attempts stay, so they can be limited."""
         return self._move_to(JobStatus.QUEUED, current_step=None, started_at=None)
+
+    def recover(self, max_attempts: int) -> Self:
+        """What becomes of a job whose processing was interrupted: another attempt, if one is left."""
+        if self.attempts >= max_attempts:
+            return self.fail(INTERRUPTED_TOO_OFTEN)
+        return self.requeue()
 
     def _move_to(self, target: JobStatus, **changes: object) -> Self:
         """The only place where a status changes, so no action can skip the rules."""

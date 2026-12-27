@@ -5,7 +5,7 @@ from uuid import uuid4
 
 import pytest
 
-from app.jobs.index_job import MAX_ERROR_LENGTH, IndexJob, InvalidJobTransitionError, JobStatus
+from app.jobs.index_job import INTERRUPTED_TOO_OFTEN, MAX_ERROR_LENGTH, IndexJob, InvalidJobTransitionError, JobStatus
 
 CREATED_AT = datetime(2026, 1, 1, 10, 0, tzinfo=UTC)
 STARTED_AT = CREATED_AT + timedelta(minutes=5)
@@ -76,6 +76,25 @@ def test_an_interrupted_job_waits_again_and_its_attempts_are_remembered() -> Non
     assert job.started_at is None
     assert job.attempts == 1
     assert job.start(STARTED_AT).attempts == 2
+
+
+def test_an_interrupted_job_is_recovered_until_its_attempts_are_used_up() -> None:
+    first_attempt = queued_job().start(STARTED_AT)
+    second_attempt = first_attempt.requeue().start(STARTED_AT)
+
+    after_the_first = first_attempt.recover(max_attempts=2)
+    after_the_second = second_attempt.recover(max_attempts=2)
+
+    assert after_the_first.status == JobStatus.QUEUED
+    assert after_the_second.status == JobStatus.FAILED
+    assert after_the_second.error_message == INTERRUPTED_TOO_OFTEN
+
+
+@pytest.mark.parametrize("job", [queued_job(), succeeded_job(), failed_job()], ids=lambda job: job.status)
+def test_only_a_running_job_can_be_recovered(job: IndexJob) -> None:
+    for max_attempts in (1, 3):
+        with pytest.raises(InvalidJobTransitionError):
+            job.recover(max_attempts)
 
 
 @pytest.mark.parametrize(

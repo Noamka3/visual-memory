@@ -68,6 +68,7 @@ def settings() -> Settings:
         db_host="127.0.0.1",
         db_port=unused_local_port(),
         ai_db_password=UNIT_TEST_PASSWORD,
+        worker_enabled=False,
     )
 
 

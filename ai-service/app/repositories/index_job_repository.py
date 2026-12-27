@@ -30,6 +30,10 @@ class IndexJobRepository:
         row = self._session.scalar(select(IndexJobRow).where(IndexJobRow.id == job_id))
         return _to_job(row) if row else None
 
+    def find_running(self) -> list[IndexJob]:
+        rows = self._session.scalars(select(IndexJobRow).where(IndexJobRow.status == JobStatus.RUNNING))
+        return [_to_job(row) for row in rows]
+
     def claim_next(self, now: datetime) -> IndexJob | None:
         """Marks the oldest waiting job as running and returns it, or None when no job is waiting."""
         oldest_waiting = (

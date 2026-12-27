@@ -11,16 +11,20 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
+from shutil import rmtree
+from tempfile import mkdtemp
 
 import pytest
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import URL, Connection, Engine, create_engine
+from sqlalchemy import URL, Connection, Engine, create_engine, delete
+from sqlalchemy.orm import Session, sessionmaker
 from testcontainers.community.postgres import PostgresContainer
 
 from app.core.config import Settings
-from app.db.engine import create_db_engine
+from app.db.engine import create_application_engine, create_db_engine
 from app.db.migrations import MIGRATION_SEARCH_PATH
+from app.db.models import IndexJobRow
 
 POSTGRES_IMAGE = "pgvector/pgvector:0.8.2-pg17"
 DATABASE_NAME = "visual_memory"
@@ -39,6 +43,7 @@ class IsolatedDatabase:
     ai_password: str = field(repr=False)
     backend_password: str = field(repr=False)
     container: PostgresContainer = field(repr=False, compare=False)
+    lock_dir: Path
 
     def ai_settings(self, **overrides: object) -> Settings:
         values: dict[str, object] = {
@@ -47,6 +52,8 @@ class IsolatedDatabase:
             "db_port": self.port,
             "db_name": DATABASE_NAME,
             "ai_db_password": self.ai_password,
+            "worker_enabled": False,  # a test that needs the worker asks for it
+            "worker_lock_dir": self.lock_dir,
         }
         values.update(overrides)
         return Settings(**values)
@@ -127,6 +134,7 @@ def started_database() -> Iterator[IsolatedDatabase]:
         .with_volume_mapping(str(INFRA_POSTGRES / "bootstrap"), "/bootstrap", "ro")
     )
     start(container)
+    lock_dir = mkdtemp(prefix="visual-memory-test-locks-")
     try:
         run_bootstrap(container, admin_user)
         yield IsolatedDatabase(
@@ -137,9 +145,11 @@ def started_database() -> Iterator[IsolatedDatabase]:
             ai_password=ai_password,
             backend_password=backend_password,
             container=container,
+            lock_dir=Path(lock_dir),
         )
     finally:
         container.stop()
+        rmtree(lock_dir)
 
 
 @pytest.fixture(scope="session")
@@ -178,3 +188,14 @@ def migrated_database(isolated_database: IsolatedDatabase, migration_engine: Eng
     with migration_engine.begin() as connection:
         command.upgrade(alembic_config(connection), "head")
     return isolated_database
+
+
+@pytest.fixture
+def sessions(migrated_database: IsolatedDatabase) -> Iterator[sessionmaker[Session]]:
+    """Opens sessions whose changes are really saved; the jobs are removed after each test."""
+    engine = create_application_engine(migrated_database.ai_settings())
+    session_factory = sessionmaker(engine)
+    yield session_factory
+    with session_factory.begin() as session:
+        session.execute(delete(IndexJobRow))
+    engine.dispose()
