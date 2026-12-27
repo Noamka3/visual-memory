@@ -45,7 +45,7 @@ frontend
 | Job | What it does |
 |-----|--------------|
 | `backend` | Temurin Java 21, Maven cache. `./mvnw verify` runs the tests once and builds the executable jar, which is uploaded as the `backend-jar` artifact (with its SHA-256 as a job output). |
-| `ai-service` | uv 0.13.16; Python from `ai-service/.python-version`. `uv sync --locked`, then unit and integration tests. E2E tests are excluded. |
+| `ai-service` | uv 0.13.16; Python from `ai-service/.python-version`. `uv sync --locked`, Ruff (lint and formatting), then unit and integration tests. E2E tests are excluded. |
 | `frontend` | Node.js from `frontend/.nvmrc`. `npm ci`, then type check, lint, tests and build. |
 | `e2e` | Runs after both jobs. Downloads `backend-jar` from the same run and verifies its SHA-256 against the backend job's output. Then runs `pytest -m e2e`: the backend jar, the ai-service and an isolated database, including a database that hangs mid-query, and the frontend in a headless Chromium. |
 

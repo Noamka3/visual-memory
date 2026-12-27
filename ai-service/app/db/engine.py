@@ -50,13 +50,21 @@ def readiness_connection_parameters(settings: Settings) -> dict[str, Any]:
     }
 
 
-def create_db_engine(settings: Settings, *, search_path: str = APPLICATION_SEARCH_PATH) -> Engine:
-    """Creates a synchronous pooled engine (used by Alembic). No connection is opened until first use."""
+def create_application_engine(settings: Settings) -> Engine:
+    """The engine of the running service: like every pooled engine, but its queries are limited in time."""
+    return create_db_engine(settings, statement_timeout_ms=settings.db_statement_timeout_ms)
+
+
+def create_db_engine(
+    settings: Settings, *, search_path: str = APPLICATION_SEARCH_PATH, statement_timeout_ms: int | None = None
+) -> Engine:
+    """Creates a synchronous pooled engine. No connection is opened until first use."""
     return create_engine(
         build_database_url(settings),
         pool_pre_ping=True,
         pool_size=settings.db_pool_size,
         max_overflow=settings.db_pool_max_overflow,
         pool_timeout=settings.db_pool_timeout_seconds,
-        connect_args=session_options(settings, search_path=search_path),
+        hide_parameters=True,  # keeps the values of a failed query out of the error's text, and so out of logs
+        connect_args=session_options(settings, search_path=search_path, statement_timeout_ms=statement_timeout_ms),
     )

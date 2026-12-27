@@ -23,7 +23,10 @@ def test_a_secret_in_the_log_fails_the_test_and_the_log_is_redacted_all_the_same
     with (
         pytest.raises(pytest.fail.Exception, match=r"service\.log held secrets") as failure,
         running(
-            [sys.executable, "-c", script], cwd=tmp_path, env={}, log_path=log_path,
+            [sys.executable, "-c", script],
+            cwd=tmp_path,
+            env={},
+            log_path=log_path,
             secrets=(FIRST_SECRET, SECOND_SECRET),
         ) as process,
     ):
@@ -40,7 +43,10 @@ def test_a_log_without_secrets_passes_and_stays_as_written(tmp_path: Path) -> No
     log_path = tmp_path / "service.log"
 
     with running(
-        [sys.executable, "-c", "print('nothing to hide', flush=True)"], cwd=tmp_path, env={}, log_path=log_path,
+        [sys.executable, "-c", "print('nothing to hide', flush=True)"],
+        cwd=tmp_path,
+        env={},
+        log_path=log_path,
         secrets=(FIRST_SECRET, SECOND_SECRET),
     ) as process:
         process.wait(timeout=10)

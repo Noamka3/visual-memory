@@ -16,7 +16,7 @@ CREDENTIAL_LIKE = [
     pytest.param("password=Tk3Wq8Zr5Lm2", id="a key and its value"),
     pytest.param('api_key: "Tk3Wq8Zr5Lm2Xv9"', id="a quoted key and value"),
     pytest.param("postgresql://made_up_user:Tk3Wq8Zr5Lm2@db.example:5432/made_up", id="a password in a URL"),
-    pytest.param("postgresql://made_up_user:**Tk3Wq8@db.example:5432/made_up", id="a password that starts with asterisks"),
+    pytest.param("postgresql://made_up_user:**Tk3Wq8@db.example:5432/made_up", id="a password starting with asterisks"),
     pytest.param("-----BEGIN OPENSSH PRIVATE KEY-----", id="a private key"),
     pytest.param("ghp_" + "A" * 36, id="a GitHub token"),
     pytest.param("github_pat_" + "B" * 22, id="a fine-grained GitHub token"),
@@ -26,7 +26,7 @@ HARMLESS = [
     pytest.param("password=***", id="a masked value"),
     pytest.param("password: [REDACTED]", id="a redacted value"),
     pytest.param("secret=${DB_SECRET}", id="a placeholder"),
-    pytest.param("Engine(postgresql+psycopg://made_up_user:***@127.0.0.1:1/made_up)", id="a URL with a masked password"),
+    pytest.param("Engine(postgresql+psycopg://made_up_user:***@127.0.0.1:1/made_up)", id="a URL, password masked"),
     pytest.param("http://127.0.0.1:8000/health/ready", id="a URL without credentials"),
     pytest.param("('Tk3Wq8Zr5Lm2', 'Xv9Tb4Kc7Nh3')", id="plain strings"),
 ]

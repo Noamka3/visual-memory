@@ -52,7 +52,12 @@ def run_script(tmp_path: Path, dotenv: str | None, **environment: str) -> subpro
     docker.chmod(0o755)
     path = f"{docker.parent}{os.pathsep}{os.environ['PATH']}"
     return subprocess.run(
-        ["bash", str(script)], env={"PATH": path, **environment}, capture_output=True, text=True, timeout=30, check=False
+        ["bash", str(script)],
+        env={"PATH": path, **environment},
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
     )
 
 

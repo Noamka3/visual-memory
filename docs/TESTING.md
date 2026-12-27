@@ -24,6 +24,8 @@ Run from the repository root:
 
 # ai-service: install the locked environment once
 (cd ai-service && uv sync --locked)
+# ai-service: lint and formatting (`uv run ruff format .` fixes the formatting)
+(cd ai-service && uv run ruff check . && uv run ruff format --check .)
 # ai-service: unit + integration (default selection; E2E is excluded)
 (cd ai-service && uv run pytest)
 # ai-service: unit tests only (no Docker). A -m given here replaces the default -m 'not e2e', so it repeats it.

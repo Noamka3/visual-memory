@@ -67,13 +67,15 @@ def test_settings_reject_a_blank_database_password(monkeypatch: pytest.MonkeyPat
 @pytest.mark.parametrize(
     ("variable", "value"),
     [
-        pytest.param("DB_CONNECT_TIMEOUT_SECONDS", "0", id="connect timeout of zero, which psycopg reads as no timeout"),
+        pytest.param("DB_CONNECT_TIMEOUT_SECONDS", "0", id="connect timeout of 0, which psycopg reads as no timeout"),
         pytest.param("DB_CONNECT_TIMEOUT_SECONDS", "1", id="connect timeout of 1 s, which psycopg raises to 2 s"),
         pytest.param("DB_CONNECT_TIMEOUT_SECONDS", "31", id="connect timeout above the 30 s cap"),
         pytest.param("DB_READINESS_TIMEOUT_SECONDS", "0", id="readiness budget of zero"),
         pytest.param("DB_READINESS_TIMEOUT_SECONDS", "31", id="readiness budget above the 30 s cap"),
         pytest.param("DB_READINESS_STATEMENT_TIMEOUT_MS", "0", id="statement timeout of zero"),
         pytest.param("DB_READINESS_STATEMENT_TIMEOUT_MS", "30001", id="statement timeout above the 30 s cap"),
+        pytest.param("DB_STATEMENT_TIMEOUT_MS", "0", id="query limit of zero, which PostgreSQL reads as no limit"),
+        pytest.param("DB_STATEMENT_TIMEOUT_MS", "60001", id="query limit above the 60 s cap"),
         pytest.param("DB_READINESS_MAX_CONCURRENCY", "0", id="no readiness probe allowed"),
         pytest.param("DB_POOL_TIMEOUT_SECONDS", "0", id="pool timeout of zero"),
         pytest.param("DB_POOL_TIMEOUT_SECONDS", "31", id="pool timeout above the 30 s cap"),

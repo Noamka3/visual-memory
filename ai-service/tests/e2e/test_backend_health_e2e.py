@@ -64,9 +64,7 @@ def test_hanging_database_is_reported_as_not_ready_within_budget(
     log_offset = len(backend.log())
     with (
         stalling_proxy(isolated_database.host, isolated_database.port) as proxy,
-        ai_service(
-            ai_service_port, "127.0.0.1", proxy.port, isolated_database, tmp_path / "ai-service.log"
-        ) as ai,
+        ai_service(ai_service_port, "127.0.0.1", proxy.port, isolated_database, tmp_path / "ai-service.log") as ai,
     ):
         python_ready = http_get(f"{ai.base_url}/health/ready")
         ai_group = http_get(f"{backend.base_url}/actuator/health/ai-service")
@@ -76,7 +74,10 @@ def test_hanging_database_is_reported_as_not_ready_within_budget(
     budget = AI_READINESS_BUDGET_SECONDS + MARGIN_SECONDS
     assert (python_ready.status, python_ready.body) == (503, {"status": "DOWN", "checks": {"database": "DOWN"}})
     assert python_ready.elapsed < budget
-    assert (ai_group.status, ai_group.body) == (503, {"status": "DOWN", "components": {"aiService": {"status": "DOWN"}}})
+    assert (ai_group.status, ai_group.body) == (
+        503,
+        {"status": "DOWN", "components": {"aiService": {"status": "DOWN"}}},
+    )
     assert ai_group.elapsed < budget
     assert liveness.status == 200 and liveness.elapsed < MARGIN_SECONDS
     assert clients_released

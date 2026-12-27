@@ -9,7 +9,7 @@ from urllib.parse import urlsplit
 BOUNDARY = "e2e-boundary-3d8a"
 # First bytes of an MP4 written by ffmpeg (ftyp isom); the rest is padding. The backend checks
 # the container signature only; it does not decode the video in Phase 1.
-MP4_HEADER = bytes.fromhex("00000020667479706973" "6f6d0000020069736f6d69736f32617663316d703431")
+MP4_HEADER = bytes.fromhex("00000020667479706973 6f6d0000020069736f6d69736f32617663316d703431")
 
 
 def multipart(title: str, filename: str, content_type: str, content: bytes) -> bytes:
@@ -26,7 +26,7 @@ def multipart(title: str, filename: str, content_type: str, content: bytes) -> b
 
 
 def upload(base_url: str, body: bytes) -> tuple[int, dict[str, str], dict[str, object]]:
-    request = urllib.request.Request(  # noqa: S310 (fixed local URL)
+    request = urllib.request.Request(
         f"{base_url}/api/v1/videos",
         data=body,
         method="POST",
@@ -36,7 +36,7 @@ def upload(base_url: str, body: bytes) -> tuple[int, dict[str, str], dict[str, o
 
 
 def get(base_url: str, path: str) -> tuple[int, dict[str, str], dict[str, object]]:
-    request = urllib.request.Request(f"{base_url}{path}", method="GET")  # noqa: S310 (fixed local URL)
+    request = urllib.request.Request(f"{base_url}{path}", method="GET")
     return _json_response(request)
 
 
@@ -55,7 +55,7 @@ def fetch(
 
 def _json_response(request: urllib.request.Request) -> tuple[int, dict[str, str], dict[str, object]]:
     try:
-        with urllib.request.urlopen(request, timeout=30) as response:  # noqa: S310
+        with urllib.request.urlopen(request, timeout=30) as response:
             return response.status, dict(response.headers), json.loads(response.read())
     except urllib.error.HTTPError as error:
         return error.code, dict(error.headers), json.loads(error.read())

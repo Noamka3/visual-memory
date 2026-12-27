@@ -10,9 +10,7 @@ FORBIDDEN_CALLS = ("create_all(", "drop_all(")
 
 
 def source_files() -> list[Path]:
-    return sorted(
-        path for directory in SOURCE_DIRECTORIES for path in (SERVICE_ROOT / directory).rglob("*.py")
-    )
+    return sorted(path for directory in SOURCE_DIRECTORIES for path in (SERVICE_ROOT / directory).rglob("*.py"))
 
 
 def test_source_files_are_found() -> None:

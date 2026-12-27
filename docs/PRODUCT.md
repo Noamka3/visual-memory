@@ -107,7 +107,7 @@ The interface describes progress in user terms. These are **not** new backend st
 | Uploaded | The upload answered `201`: the video is `UPLOADED` and its job exists. |
 | Awaiting processing | The same server state as Uploaded, shown once the confirmation has passed: the video is `UPLOADED` and its job is `PENDING` or `SUBMITTED`. |
 | Processing | The video is `PROCESSING`. |
-| Ready | The video is `INDEXED`. |
+| Ready | The video is `INDEXED`. Until Phase 3 it says "Processed", because nothing can be searched yet. |
 | Failed | The video is `FAILED`. The interface explains the reason in user terms and offers the available next step. |
 
 The exact mapping is confirmed when the status API is designed. Changing the backend state machine needs an explicit architectural decision.
@@ -172,7 +172,7 @@ A use case labelled Approved is approved as far as its phase goes. Some scenario
 - **Trigger:** the user looks at a video in the library after uploading it.
 - **Preconditions:** the video was uploaded (UC-02).
 - **Main scenario:** the system shows the current state in the user terms of Section 4.2, and updates it as indexing progresses.
-- **Alternatives and failures:** when processing fails, the user sees a safe explanation and the recovery options that exist. Which options exist (for example a retry) is an open product decision.
+- **Alternatives and failures:** when processing fails, the user sees a safe explanation and the recovery options that exist. The option is "Try again", which processes the video once more (approved on 2026-12-27, ARCHITECTURE 5.7).
 - **Outcome:** the user knows when the video can be searched.
 - **Depends on:** the job lifecycle (ARCHITECTURE 5 and 6).
 

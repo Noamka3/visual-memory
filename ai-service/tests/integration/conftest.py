@@ -13,14 +13,19 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import pytest
-from sqlalchemy import URL, Engine, create_engine
+from alembic import command
+from alembic.config import Config
+from sqlalchemy import URL, Connection, Engine, create_engine
 from testcontainers.community.postgres import PostgresContainer
 
 from app.core.config import Settings
+from app.db.engine import create_db_engine
+from app.db.migrations import MIGRATION_SEARCH_PATH
 
 POSTGRES_IMAGE = "pgvector/pgvector:0.8.2-pg17"
 DATABASE_NAME = "visual_memory"
 DEVELOPMENT_PORT = 5434
+SERVICE_ROOT = Path(__file__).resolve().parents[2]
 INFRA_POSTGRES = Path(__file__).resolve().parents[3] / "infra" / "postgres"
 BOOTSTRAP_SCRIPT = "/bootstrap/01-roles-and-schemas.sql"
 
@@ -64,8 +69,18 @@ def random_password() -> str:
 def run_bootstrap(container: PostgresContainer, admin_user: str) -> None:
     result = container.exec(
         [
-            "psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", "--single-transaction",
-            "-U", admin_user, "-d", DATABASE_NAME, "-f", BOOTSTRAP_SCRIPT,
+            "psql",
+            "-X",
+            "-q",
+            "-v",
+            "ON_ERROR_STOP=1",
+            "--single-transaction",
+            "-U",
+            admin_user,
+            "-d",
+            DATABASE_NAME,
+            "-f",
+            BOOTSTRAP_SCRIPT,
         ]
     )
     if result.exit_code != 0:
@@ -84,7 +99,7 @@ def start(container: PostgresContainer) -> None:
     failed = False
     try:
         container.start()
-    except Exception:
+    except Exception:  # noqa: BLE001 - whatever failed, its text must not be printed
         failed = True
     if failed:
         container.stop()
@@ -139,3 +154,27 @@ def admin_engine(isolated_database: IsolatedDatabase) -> Iterator[Engine]:
     engine = create_engine(isolated_database.admin_url())
     yield engine
     engine.dispose()
+
+
+def alembic_config(connection: Connection) -> Config:
+    """Alembic's configuration, using the given connection instead of the environment's settings."""
+    config = Config(str(SERVICE_ROOT / "alembic.ini"))
+    config.attributes["connection"] = connection
+    config.attributes["configure_logger"] = False
+    return config
+
+
+@pytest.fixture(scope="session")
+def migration_engine(isolated_database: IsolatedDatabase) -> Iterator[Engine]:
+    """Connects as ai_app, the way the migrations do."""
+    engine = create_db_engine(isolated_database.ai_settings(), search_path=MIGRATION_SEARCH_PATH)
+    yield engine
+    engine.dispose()
+
+
+@pytest.fixture(scope="session")
+def migrated_database(isolated_database: IsolatedDatabase, migration_engine: Engine) -> IsolatedDatabase:
+    """The isolated database with every migration applied."""
+    with migration_engine.begin() as connection:
+        command.upgrade(alembic_config(connection), "head")
+    return isolated_database

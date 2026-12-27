@@ -10,7 +10,8 @@
 > - **Phase 1, steps 1.1 to 1.9: complete**, committed and green in GitHub Actions (latest commit `52f078e`): the `core` schema migrations, the domain model, persistence, local file storage, upload validation, the upload service, the upload endpoint (Section 11.5), the catalog endpoints `GET /api/v1/videos` and `GET /api/v1/videos/{id}` (Section 11.6) and the content endpoint `GET` and `HEAD /api/v1/videos/{id}/content` with HTTP Range (Sections 8.1 and 11.7).
 > - **Phase 1, step 1.10: complete**, committed and green in GitHub Actions (latest commit `280cdc2`): the final verification, plus the backend's JSON logs and `X-Request-ID` (Section 14.2).
 > - **Phase 1, step 1.11 (web frontend): approved on 2026-12-26, implemented.** Its design is in [FRONTEND.md](FRONTEND.md). Steps 1.12 and 1.13 (Sections 11.8, 11.10 and 11.11) followed. Committed and green in GitHub Actions (`23220d2`). **Phase 1 is complete.**
-> - **Phases 2 to 7: not started**, except the ai-service skeleton and health checks that Phase 0 delivered early. Everything else this document says about them is design.
+> - **Phase 2: in progress** (plan approved on 2026-12-27). Its 22 steps are in [PROCESS.md](PROCESS.md#phase-2--background-processing-and-indexing); the decisions made with it are in Section 5.7.
+> - **Phases 3 to 7: not started.** The ai-service skeleton and its health checks were delivered early, in Phase 0. Everything else this document says about them is design.
 
 ## Table of Contents
 
@@ -245,7 +246,7 @@ ai-service/
 │   ├── main.py              FastAPI app factory (later: lifespan to load models and start the worker)
 │   ├── api/                 routers + Pydantic request/response schemas
 │   ├── core/                settings (pydantic-settings), logging, error types
-│   ├── db/                  engine factory, declarative base (schema 'retrieval'), readiness probe, Alembic options
+│   ├── db/                  engine factory, declarative base and tables (schema 'retrieval'), readiness probe, Alembic options
 │   ├── jobs/                intake service, worker loop, startup recovery
 │   ├── indexing/            pipeline orchestration + one module per step
 │   ├── retrieval/           query encoding, vector search, full-text search, fusion
@@ -264,7 +265,7 @@ ai-service/
 - **Dependency injection** via FastAPI `Depends` and explicit constructor arguments — no global singletons other than the app-scoped model registry created in `lifespan`.
 - **The worker loop runs inside the ai-service process** (started in `lifespan`), executing heavy model work in a thread pool so the API stays responsive. Exactly one worker in the MVP (Section 5.5); leases allow more later (Section 5.6).
 - **Full type hints**, checked with a type checker in CI (tool TBD).
-- **Synchronous database access** (SQLAlchemy 2 + psycopg 3, connection pool with bounded connect, acquisition and statement timeouts). The work is CPU/GPU-bound, FastAPI runs `def` endpoints in a thread pool, and Alembic is synchronous; psycopg 3 leaves room for async later if a real need appears. The pooled engine is created only by code that needs it: today only Alembic. The application gets one when its first repository is added. Readiness never uses the pool (Section 11.4). *Status after Phase 1:* the only pool, Alembic's, has connect and acquisition timeouts but no statement timeout; the application's pool gets one when it is added (Section 11.4, and M4 in PROCESS.md).
+- **Synchronous database access** (SQLAlchemy 2 + psycopg 3, connection pool with bounded connect, acquisition and statement timeouts). The work is CPU/GPU-bound, FastAPI runs `def` endpoints in a thread pool, and Alembic is synchronous; psycopg 3 leaves room for async later if a real need appears. The pooled engine is created only by code that needs it: today only Alembic. The application gets one when its first repository is added. Readiness never uses the pool (Section 11.4). *Status after Phase 1:* the only pool, Alembic's, has connect and acquisition timeouts but no statement timeout; the application's pool gets one when it is added (Section 11.4, and M4 in PROCESS.md). *Phase 2, step 2.3:* the application's engine (`create_application_engine`) has a statement timeout, `DB_STATEMENT_TIMEOUT_MS`, 5 s by default; migrations have none.
 - **Schema changes only through explicit Alembic migrations**, run as a separate command — never on application startup and never via SQLAlchemy `create_all`. Migrations connect with `search_path=public` so autogenerate always sees `retrieval` by its explicit name and reflects no other schema.
 - **Run command:** `uvicorn app.main:create_app --factory` — importing the app module never reads the environment.
 - **Serving code never imports training code.** Training may import shared feature-extraction code from `app/ml`, so features at training and inference time are computed identically.
@@ -340,7 +341,7 @@ stateDiagram-v2
 - **Retryable** submission errors: connection errors, timeouts, `5xx`, `503`. **Non-retryable**: `4xx` validation errors (`400`, `409` payload mismatch) → `FAILED` immediately with the error recorded.
 - **Backoff:** exponential with jitter and a cap (values configurable; defaults decided at implementation).
 - A temporarily unreachable ai-service during **polling** does not change job state; the poller tries again next cycle.
-- The video's status mirrors its latest job (`PROCESSING` → `INDEXED` / `FAILED`). Allowed video transitions: `UPLOADED → PROCESSING`, `UPLOADED → FAILED` (the job failed before processing started: a non-retryable submission error or no attempts left), `PROCESSING → INDEXED`, `PROCESSING → FAILED`. `INDEXED` and `FAILED` are final until re-indexing is designed.
+- The video's status mirrors its latest job (`PROCESSING` → `INDEXED` / `FAILED`). Allowed video transitions: `UPLOADED → PROCESSING`, `UPLOADED → FAILED` (the job failed before processing started: a non-retryable submission error or no attempts left), `PROCESSING → INDEXED`, `PROCESSING → FAILED`. `INDEXED` and `FAILED` are final until re-indexing is designed. *Approved on 2026-12-27, not built: processing a video again, Section 5.7.*
 - In code, `JobStatus` and `VideoStatus` hold these transition tables. The job operations (claim, submit, retry, fail) are written in Phase 2 with the dispatcher and the retry policy, and must go through `JobStatus`.
 
 ### 5.3 Dispatcher
@@ -467,6 +468,19 @@ WHERE id = (
 )
 RETURNING *;
 ```
+
+### 5.7 Decisions approved with the Phase 2 plan
+
+> **Status: approved on 2026-12-27. Not built.** The details are settled in the step that builds each one. Where this section differs from Sections 5.2, 5.3 or 11.10, this section applies.
+
+| Decision | Why |
+|----------|-----|
+| **A failed video can be processed again.** The user asks for it, the backend creates a **new** job for the video, and the video goes from `FAILED` back to `UPLOADED`. The states of a job do not change: `SUCCEEDED` and `FAILED` stay final. Phase 3 uses the same mechanism for videos that are already `INDEXED`. | Otherwise a failure is permanent, and videos processed with stand-ins could never get real results |
+| **An ai-service that is switched off does not use up attempts.** When no connection can be made, the job stays `PENDING` and is tried again after a pause. Other retryable errors (a timeout, a `5xx`) still count towards the maximum. | Otherwise leaving the ai-service off for a while marks every waiting video as failed |
+| **A job may finish between two polls.** The poller then sees `SUCCEEDED` or `FAILED` while the job is still `SUBMITTED`. It records both transitions, through `PROCESSING`, in one transaction. | The transition table stays as it is, and no job gets stuck |
+| **Deleting a video does not wait for the ai-service.** The rows and the files are deleted as in Section 11.10. In the same transaction the backend records, in a small table, that the ai-service still has data of this video to remove, and repeats the request until it succeeds. | Deleting works while the ai-service is off, and no derived data is forgotten |
+| **Stand-in results are not called "Ready".** Until Phase 3 the interface shows an `INDEXED` video as "Processed". | Nothing can be searched yet |
+| **`ffmpeg` and `ffprobe` are system requirements** of the ai-service and of CI. | The Probe step, the thumbnail and the keyframes need a media decoder |
 
 ---
 
@@ -803,7 +817,7 @@ erDiagram
 - `core.ingestion_jobs (status, next_attempt_at)` — dispatcher scan.
 - `core.ingestion_jobs (video_id, created_at DESC)` — a video's latest job, and the foreign key (PostgreSQL does not index referencing columns automatically).
 - `retrieval.index_jobs (status, created_at)` — worker claim.
-- `retrieval.segments (video_id)` — replace-on-reindex and filtering.
+- `retrieval.segments (video_id, start_ms, end_ms)`, unique — replace-on-reindex and filtering; it starts with `video_id`, so a separate index is not needed.
 - GIN indexes on `transcript_tsv` and `ocr_tsv` — full-text search.
 
 **`core` constraints (Flyway `V1__create_videos.sql`, `V2__create_ingestion_jobs.sql`):**
@@ -851,6 +865,15 @@ The database repeats the application's validation as a last line of defence, so 
   - **Bounded listing:** a page holds at most `VideoRepository.MAX_PAGE_SIZE` (100) videos; the repository rejects a larger limit, and the listing API uses the same constant.
   - **Ordering:** video listing is `created_at DESC, id ASC`, and a video's latest job is chosen the same way. PostgreSQL orders UUIDs by unsigned bytes (like their text form), unlike Java's signed `UUID.compareTo`.
 - No index for listing videos yet. One will be added when listing is measurably slow.
+
+**`retrieval` constraints (Alembic `0001_create_index_jobs.py`, `0002_create_segments.py`, Phase 2 step 2.1):**
+
+- `index_jobs`: the primary key is the backend's job id. `storage_key` follows the same format rule as `core.videos`; `status` is one of the four known values; `attempts >= 0`; a `RUNNING` job has a `started_at`; `error_message` has at most 2000 characters.
+- `segments`: `start_ms >= 0` and `end_ms > start_ms`; a video cannot have the same time range twice, while ranges may overlap; `model_version` is required, so results of stand-ins can be told from real ones.
+- The three `vector` columns have no fixed size, because it depends on the models chosen in Phase 3 (decided 2026-12-27). pgvector can build an index only over vectors of one size, so the size is fixed when the models are chosen.
+- The two `tsvector` columns are generated by PostgreSQL with the `simple` configuration: words are kept as they are, in any language, so "rotation" does not find "rotations". It is reviewed by measurement in Phase 3.
+- `REVOKE ALL ... FROM PUBLIC` on both tables; `backend_app` has no `USAGE` on schema `retrieval`.
+- The CHECK rules are written only in the migrations. `app/db/models.py` describes the columns, indexes and unique constraints for SQLAlchemy, and a test fails if the two disagree.
 
 **Notes:**
 
@@ -993,7 +1016,7 @@ upload(title, contentType, stream)
 
 | Method | Path | Purpose | Success |
 |--------|------|---------|---------|
-| `POST` | `/v1/index-jobs` | Persist job, then accept. Idempotent by `jobId`. | `202` `{jobId, status}`; `409` on same `jobId` with different payload |
+| `POST` | `/v1/index-jobs` | Persist job, then accept. Idempotent by `jobId`. The `storageKey` must be the file of that `videoId`. | `202` `{jobId, status, currentStep, error}`; `409` on same `jobId` with different payload |
 | `GET` | `/v1/index-jobs/{jobId}` | Job status, current step, error | `200`; `404` if unknown (backend resubmits) |
 | `DELETE` | `/v1/videos/{videoId}/segments` | Remove a video's index (idempotent) | `204` |
 | `POST` | `/v1/search` | Run baseline or agentic search | `200` `{moments[videoId, startMs, endMs, score, matchedModalities], answer?}` |
@@ -1006,6 +1029,7 @@ upload(title, contentType, stream)
 - **Versioning:** URL prefix (`/api/v1`, `/v1`). Breaking changes require a new version.
 - **Field naming:** `camelCase` in JSON on both services; times as integer milliseconds (`startMs`, `endMs`); IDs as UUID strings.
 - **Errors:** both services return **RFC 9457 Problem Details** (`application/problem+json`) with a stable `code` field. *Status after Phase 1:* the backend does; the ai-service has only its health endpoints and no error handler yet, so its other errors, such as an unknown route, get FastAPI's default JSON body.
+  *Phase 2, step 2.4:* the ai-service does too (`app/api/problems.py`): `title`, `status`, `detail` and `code`, without `instance`. The health answers keep their own form, and a body above 16 KiB gets the framework's own short `413` text, because it is refused before the application's code runs. The codes of the job API are `INVALID_REQUEST` (400), `JOB_NOT_FOUND` (404), `JOB_CONFLICT` (409), `DATABASE_UNAVAILABLE` (503) and `INTERNAL_ERROR` (500).
 - **Idempotency:** job submission uses the `jobId` in the body as the key (no separate header needed, since the ID is part of the resource).
 - **Correlation:** the backend gives every request it handles a new random UUID, returned in the `X-Request-ID` response header and attached to what the application logs while it handles the request (Section 14.2, with its limits). An `X-Request-ID` sent by a client is ignored: the design said "generated if absent", and on 2026-12-22 it was decided never to trust a client's value. *Planned, not implemented:* forwarding the identifier to the ai-service, the dispatcher using the `jobId` as correlation ID for background calls, and the ai-service logging it.
 - **HTTP client:** Spring **RestClient** (synchronous) over the JDK `HttpClient`, selected explicitly. One dedicated, pre-configured client per base URL (`AI_SERVICE_BASE_URL`, default `http://127.0.0.1:8000`); redirects are not followed. The base URL must be absolute `http(s)` with a host and without credentials, query or fragment; startup fails otherwise, without echoing the value.
@@ -1054,7 +1078,7 @@ An end-to-end run (backend jar + ai-service + isolated database + proxy) showed 
 - **Connect** is bounded by `DB_CONNECT_TIMEOUT_SECONDS` per resolved address. A host name that resolves to N unreachable addresses can take up to N × 2 s. The local default is therefore `127.0.0.1`, not `localhost`.
 - **DNS resolution** is bounded only by the operating system's resolver.
 - **Server side:** limiting probes in Python does not limit PostgreSQL. After a partition, the server keeps the backends of aborted connections until its own TCP stack notices, which was observed in experiments. If this becomes a problem, the remedy is server configuration (e.g. `tcp_keepalives_idle`/`interval`/`count`, `tcp_user_timeout`, `client_connection_check_interval`, `idle_session_timeout`). This is not configured yet and needs approval.
-- Pooled application connections (future repositories) are outside this budget. They get their own timeouts when introduced.
+- Pooled application connections (future repositories) are outside this budget. They get their own timeouts when introduced. *Phase 2, step 2.3:* PostgreSQL stops their queries after `DB_STATEMENT_TIMEOUT_MS`. This works only while the server is reachable: a query on a connection that the network cut off without notice is still not bounded on the client's side.
 
 ### 11.5 Upload endpoint (backend)
 
@@ -1401,7 +1425,7 @@ Database failures, the problem format and the logging rules are those of Section
 - **Order:** the rows first, then the file. One transaction locks the video, deletes its ingestion jobs and then the video itself. The file is deleted only after the commit succeeded. The other order could leave a video in the library whose file is gone.
 - **If deleting the file fails,** the video is already gone for the user, so the answer stays `204`. The file remains as an orphan that takes up space, and an error with its storage key is logged. This is the rule of Section 10.4: an orphan file is better than a row without a file.
 - **If the outcome of the commit is unknown,** the file is kept and the answer is an error.
-- **While the video is processed** (its job is `SUBMITTED` or `PROCESSING`) the answer is `409 VIDEO_IN_PROCESSING`. This cannot happen before Phase 2. From Phase 2 on, deleting must also remove the video's index, thumbnail and other derived data (Sections 11.1 and 11.2).
+- **While the video is processed** (its job is `SUBMITTED` or `PROCESSING`) the answer is `409 VIDEO_IN_PROCESSING`. This cannot happen before Phase 2. From Phase 2 on, deleting must also remove the video's index, thumbnail and other derived data (Sections 5.7, 11.1 and 11.2).
 - **No migration.** The service deletes the jobs itself. The foreign key without `ON DELETE` stays, so nothing else can delete a video by accident.
 - **Permanent.** There is no recycle bin. The interface therefore always asks first, and names the video.
 - An id that does not exist, or no longer does, is `404 VIDEO_NOT_FOUND`.
@@ -1552,6 +1576,8 @@ Each phase is a set of small steps, each approved before implementation.
 
 **Phase 1 is complete (note added 2026-12-26):** steps 1.12 (Section 11.8) and 1.13 (Sections 11.10 and 11.11) were added too. The summary is in PROCESS.md.
 
+**Phase 2 planned (note added 2026-12-27):** 22 steps, listed in [PROCESS.md](PROCESS.md#phase-2--background-processing-and-indexing). The row above and its exit criterion are unchanged. Added to it: the thumbnail and duration (Section 11.9), the decisions of Section 5.7, and showing the status in the web frontend.
+
 ---
 
 ## 16. Open Decisions
@@ -1575,8 +1601,8 @@ Still open (each needs approval before or during the relevant phase):
 6. **Evaluation data:** which public benchmark(s) — license must permit use — and/or a self-labelled set.
 7. **Segment length, overlap, and keyframe / OCR sampling rate.**
 8. **Job timing defaults:** dispatch interval, claim timeout, backoff cap, max submit attempts, max processing attempts (lease length and heartbeat interval once leases are added).
-9. **Full-text search language configuration** (e.g. `simple` vs language-specific).
-10. **Type checker / linter** for Python, and static analysis for Java.
+9. **Full-text search language configuration** (e.g. `simple` vs language-specific). *`simple` was chosen on 2026-12-27 for Phase 2; it is reviewed by measurement in Phase 3.*
+10. **Type checker / linter** for Python, and static analysis for Java. *Decided on 2026-12-27: Ruff is the linter and formatter for Python. The type checker, and Java, stay open.*
 
 Added on 2026-12-22 with the long-term direction (Section 17). None of these changes an approved phase. Decisions 11 and 12 record alternatives for Phases 5 and 6. Both phases stay as planned in Section 15, and whether a change is justified is evaluated before the implementation of each:
 
@@ -1593,7 +1619,7 @@ Added on 2026-12-22 with the long-term direction (Section 17). None of these cha
 21. **Training data sources and their licences** (Section 17.9).
 22. ~~Courses and folders~~ (Section 11.8): **approved on 2026-12-26** as Phase 1, step 1.12.
 23. ~~Thumbnail and duration from the server~~ (Section 11.9): **approved on 2026-12-26** as part of Phase 2.
-24. ~~Deleting a video and searching by title~~ (Section 11.10): **approved on 2026-12-26** as Phase 1, step 1.13. It settles the phase and the deletion of rows and files in decision 13; the derived data of Phase 2 stays open.
+24. ~~Deleting a video and searching by title~~ (Section 11.10): **approved on 2026-12-26** as Phase 1, step 1.13. It settles the phase and the deletion of rows and files in decision 13; the derived data of Phase 2 was settled on 2026-12-27 (Section 5.7).
 
 ---
 

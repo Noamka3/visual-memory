@@ -37,11 +37,14 @@ class Settings(BaseSettings):
     ai_db_password: SecretStr
 
     # Connection limits. The connect timeout applies to every connection, readiness probes
-    # included; the pool settings apply only to the pooled engine (Alembic migrations).
+    # included; the pool settings apply to the pooled engines (the application and Alembic).
     db_connect_timeout_seconds: int = Field(default=2, ge=MIN_CONNECT_TIMEOUT_SECONDS, le=30)
     db_pool_timeout_seconds: float = Field(default=5.0, gt=0, le=30)
     db_pool_size: int = Field(default=5, ge=1, le=50)
     db_pool_max_overflow: int = Field(default=5, ge=0, le=50)
+
+    # PostgreSQL stops an application query, or its wait for a lock, after this time. Migrations have no limit.
+    db_statement_timeout_ms: int = Field(default=5000, ge=1, le=60000)
 
     # Readiness budget: the whole probe must finish well before the backend's read timeout (5 s).
     db_readiness_timeout_seconds: float = Field(default=3.0, gt=0, le=30)

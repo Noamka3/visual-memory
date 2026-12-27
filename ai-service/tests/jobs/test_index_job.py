@@ -1,0 +1,113 @@
+from collections.abc import Callable
+from dataclasses import FrozenInstanceError, replace
+from datetime import UTC, datetime, timedelta
+from uuid import uuid4
+
+import pytest
+
+from app.jobs.index_job import MAX_ERROR_LENGTH, IndexJob, InvalidJobTransitionError, JobStatus
+
+CREATED_AT = datetime(2026, 1, 1, 10, 0, tzinfo=UTC)
+STARTED_AT = CREATED_AT + timedelta(minutes=5)
+
+
+def queued_job() -> IndexJob:
+    return IndexJob.queued(uuid4(), uuid4(), "videos/example.mp4", CREATED_AT)
+
+
+def running_job() -> IndexJob:
+    return queued_job().start(STARTED_AT)
+
+
+def succeeded_job() -> IndexJob:
+    return running_job().succeed()
+
+
+def failed_job() -> IndexJob:
+    return running_job().fail("The video file is damaged.")
+
+
+def test_a_new_job_waits_and_was_never_tried() -> None:
+    job = queued_job()
+
+    assert job.status == JobStatus.QUEUED
+    assert job.attempts == 0
+    assert job.started_at is None
+    assert job.created_at == CREATED_AT
+
+
+def test_starting_a_job_counts_the_attempt_and_keeps_the_time() -> None:
+    job = queued_job().start(STARTED_AT)
+
+    assert job.status == JobStatus.RUNNING
+    assert job.attempts == 1
+    assert job.started_at == STARTED_AT
+
+
+def test_a_running_job_can_succeed() -> None:
+    assert running_job().succeed().status == JobStatus.SUCCEEDED
+
+
+def test_a_failed_job_keeps_the_reason() -> None:
+    job = running_job().fail("The video file is damaged.")
+
+    assert job.status == JobStatus.FAILED
+    assert job.error_message == "The video file is damaged."
+
+
+def test_the_step_is_kept_after_a_failure_and_cleared_otherwise() -> None:
+    job = replace(running_job(), current_step="ocr")
+
+    assert job.fail("reason").current_step == "ocr"
+    assert job.succeed().current_step is None
+    assert job.requeue().current_step is None
+
+
+def test_a_long_reason_is_cut_to_what_the_database_accepts() -> None:
+    job = running_job().fail("x" * (MAX_ERROR_LENGTH + 1))
+
+    assert job.error_message == "x" * MAX_ERROR_LENGTH
+
+
+def test_an_interrupted_job_waits_again_and_its_attempts_are_remembered() -> None:
+    job = running_job().requeue()
+
+    assert job.status == JobStatus.QUEUED
+    assert job.started_at is None
+    assert job.attempts == 1
+    assert job.start(STARTED_AT).attempts == 2
+
+
+@pytest.mark.parametrize(
+    ("job", "change"),
+    [
+        pytest.param(queued_job(), IndexJob.succeed, id="a waiting job cannot succeed"),
+        pytest.param(queued_job(), lambda job: job.fail("reason"), id="a waiting job cannot fail"),
+        pytest.param(queued_job(), IndexJob.requeue, id="a waiting job cannot return to the queue"),
+        pytest.param(running_job(), lambda job: job.start(STARTED_AT), id="a running job cannot start again"),
+        pytest.param(succeeded_job(), lambda job: job.start(STARTED_AT), id="a succeeded job cannot start"),
+        pytest.param(succeeded_job(), lambda job: job.fail("reason"), id="a succeeded job cannot fail"),
+        pytest.param(succeeded_job(), IndexJob.requeue, id="a succeeded job cannot return to the queue"),
+        pytest.param(failed_job(), lambda job: job.start(STARTED_AT), id="a failed job cannot start"),
+        pytest.param(failed_job(), IndexJob.succeed, id="a failed job cannot succeed"),
+        pytest.param(failed_job(), IndexJob.requeue, id="a failed job cannot return to the queue"),
+    ],
+)
+def test_a_forbidden_change_is_refused(job: IndexJob, change: Callable[[IndexJob], IndexJob]) -> None:
+    with pytest.raises(InvalidJobTransitionError):
+        change(job)
+
+
+def test_the_error_names_both_statuses() -> None:
+    with pytest.raises(InvalidJobTransitionError, match="from FAILED to RUNNING"):
+        failed_job().start(STARTED_AT)
+
+
+def test_a_change_returns_a_new_job_and_leaves_the_old_one_as_it_was() -> None:
+    waiting = queued_job()
+
+    waiting.start(STARTED_AT)
+
+    assert waiting.status == JobStatus.QUEUED
+    with pytest.raises(FrozenInstanceError):
+        waiting.status = JobStatus.RUNNING

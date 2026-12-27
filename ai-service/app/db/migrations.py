@@ -11,7 +11,8 @@ Autogenerate and the version table are restricted to the retrieval schema:
 
 from typing import Any
 
-from app.db.base import DB_SCHEMA, Base
+from app.db.base import DB_SCHEMA
+from app.db.models import Base  # through models, so that every table is registered
 
 MIGRATION_SEARCH_PATH = "public"
 

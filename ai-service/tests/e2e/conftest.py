@@ -179,7 +179,7 @@ def http_get(url: str, timeout: float = 15, headers: dict[str, str] | None = Non
     started = time.monotonic()
     request = urllib.request.Request(url, headers=headers or {})
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310 (fixed local URLs)
+        with urllib.request.urlopen(request, timeout=timeout) as response:
             status, received, raw = response.status, response.headers, response.read()
     except urllib.error.HTTPError as error:
         status, received, raw = error.code, error.headers, error.read()
@@ -344,8 +344,12 @@ def backend_jar(
         "VIDEO_STORAGE_DIR": str(storage_dir),
     }
     command = [
-        find_java(), *jvm_options, "-jar", str(find_backend_jar()),
-        f"--server.port={port}", "--server.address=127.0.0.1",
+        find_java(),
+        *jvm_options,
+        "-jar",
+        str(find_backend_jar()),
+        f"--server.port={port}",
+        "--server.address=127.0.0.1",
         # Names this launch's database sessions, so that they can be told from those of any other jar.
         f"--spring.datasource.hikari.data-source-properties.ApplicationName={session_name}",
     ]
@@ -383,8 +387,15 @@ def ai_service(
         "AI_DB_PASSWORD": database.ai_password,
     }
     command = [
-        sys.executable, "-m", "uvicorn", "app.main:create_app", "--factory",
-        "--host", "127.0.0.1", "--port", str(port),
+        sys.executable,
+        "-m",
+        "uvicorn",
+        "app.main:create_app",
+        "--factory",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        str(port),
     ]
     with running(command, cwd=AI_SERVICE_DIR, env=env, log_path=log_path, secrets=secrets_of(database)) as process:
         base_url = f"http://127.0.0.1:{port}"

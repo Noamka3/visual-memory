@@ -18,12 +18,25 @@ dev = [
     "httpx2>=2.18.1",
     "playwright>=1.66.1",
     "pytest>=9.2.0",
+    "ruff>=0.17.8",
     "testcontainers[postgres]>=4.15.0",
 ]
 
 [tool.uv]
 # An application, not a library: no build/install step for the project itself.
 package = false
+
+[tool.ruff]
+line-length = 120
+
+[tool.ruff.lint]
+# On top of Ruff's default rules: E501 keeps the line length in strings and comments too,
+# which the formatter does not split.
+extend-select = ["E501"]
+
+[tool.ruff.lint.isort]
+# The library, not our own alembic/ directory of the same name.
+known-third-party = ["alembic"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

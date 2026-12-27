@@ -15,7 +15,10 @@ def test_database_url_uses_psycopg_and_settings(settings: Settings) -> None:
 
     assert url.drivername == "postgresql+psycopg"
     assert (url.host, url.port, url.database, url.username) == (
-        settings.db_host, settings.db_port, settings.db_name, "ai_app",
+        settings.db_host,
+        settings.db_port,
+        settings.db_name,
+        "ai_app",
     )
 
 

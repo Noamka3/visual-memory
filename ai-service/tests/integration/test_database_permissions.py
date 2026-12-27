@@ -112,9 +112,7 @@ def test_vector_type_and_operators_are_usable_from_sql(ai_connection: Connection
 def test_vector_type_round_trips_through_sqlalchemy(ai_connection: Connection) -> None:
     embedding = cast(literal([1.0, 2.0, 3.0], type_=Vector(3)), Vector(3))
 
-    value, distance = ai_connection.execute(
-        select(embedding, embedding.l2_distance([1.0, 2.0, 4.0]))
-    ).one()
+    value, distance = ai_connection.execute(select(embedding, embedding.l2_distance([1.0, 2.0, 4.0]))).one()
 
     assert list(value) == [1.0, 2.0, 3.0]
     assert distance == pytest.approx(1.0)
@@ -123,8 +121,20 @@ def test_vector_type_round_trips_through_sqlalchemy(ai_connection: Connection) -
 def psql(database: IsolatedDatabase, *arguments: str) -> str:
     """Runs psql inside the database's container as the administrator and returns what it printed."""
     exit_code, output = database.container.exec(
-        ["psql", "-X", "-q", "-t", "-A", "-v", "ON_ERROR_STOP=1",
-         "-U", database.admin_user, "-d", DATABASE_NAME, *arguments]
+        [
+            "psql",
+            "-X",
+            "-q",
+            "-t",
+            "-A",
+            "-v",
+            "ON_ERROR_STOP=1",
+            "-U",
+            database.admin_user,
+            "-d",
+            DATABASE_NAME,
+            *arguments,
+        ]
     )
     assert exit_code == 0
     return output.decode()

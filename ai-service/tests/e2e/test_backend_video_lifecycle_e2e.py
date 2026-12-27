@@ -34,7 +34,7 @@ from tests.integration.conftest import IsolatedDatabase, started_database
 pytestmark = pytest.mark.e2e
 
 # The smallest EBML header whose DocType is "webm"; the backend checks the container signature only.
-WEBM_HEADER = bytes.fromhex("1a45dfa3" "87" "4282" "84" "7765626d")
+WEBM_HEADER = bytes.fromhex("1a45dfa3 87 4282 84 7765626d")
 VIDEOS = "/api/v1/videos"
 MIGRATIONS_DIR = AI_SERVICE_DIR.parent / "backend" / "src" / "main" / "resources" / "db" / "migration"
 EMPTY_PAGE = {"items": [], "page": 0, "size": 20, "totalItems": 0, "totalPages": 0}
@@ -51,9 +51,7 @@ class Upload:
 
 # Sizes are not multiples of the storage buffer (64 KiB). Each video has its own random content,
 # so a response that carries the other video's bytes does not pass.
-FIRST = Upload(
-    "הרצאה ראשונה", "first.mp4", "video/mp4", "mp4", MP4_HEADER + random.Random(1).randbytes(300_001)
-)
+FIRST = Upload("הרצאה ראשונה", "first.mp4", "video/mp4", "mp4", MP4_HEADER + random.Random(1).randbytes(300_001))
 SECOND = Upload(
     "Second lecture", "second.webm", "video/webm", "webm", WEBM_HEADER + random.Random(2).randbytes(150_007)
 )
@@ -135,7 +133,12 @@ def assert_rows(admin: Engine, created: list[dict[str, object]]) -> None:
             "UPLOADED",
         )
         assert (job.id, job.video_id, job.status, job.submit_attempts, job.last_error, job.submitted_at) == (
-            uuid.UUID(str(ids["jobId"])), video_id, "PENDING", 0, None, None
+            uuid.UUID(str(ids["jobId"])),
+            video_id,
+            "PENDING",
+            0,
+            None,
+            None,
         )
         assert (job.next_attempt_at, job.created_at, job.updated_at) == (written_at, written_at, written_at)
 

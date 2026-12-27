@@ -428,6 +428,77 @@ The lessons of the interface and of folders are in the steps above. From the bro
 - **The deliberate-defect check found a missing test.** Removing `flush()` from the video adapter broke no test; the "error before commit" test existed only for jobs. A matching video test was added.
 - **The explicit flush is what makes a misuse fail loudly.** With the adapter's `flush()` removed, `add` inside a read-only transaction wrote nothing and reported success. Spring's default ("soft") read-only mode suppresses flushing (`HibernateJpaDialect.prepareFlushMode`) and marks the connection read-only. So without the explicit flush nothing is sent, and with it PostgreSQL refuses the insert. A test now pins the loud failure.
 
+## Phase 2 — Background processing and indexing
+
+**Status:** in progress. The plan was approved on 2026-12-27.
+
+**Goal:** an uploaded video is processed in the background, and no job is lost or done twice when a service stops. The duration, the thumbnail, the segments and the keyframes are real. Speech, on-screen text and embeddings come from stand-ins; the real models are Phase 3.
+
+**How we work:** one step at a time, together. Each step is explained first, built after approval, and tested in the same step. Every log line about a job carries its id from the start; step 2.20 completes and checks this. No monitoring system is added.
+
+The decisions approved with the plan are in ARCHITECTURE.md, Section 5.7. The plan is the developer's list of steps, with the additions agreed on.
+
+### Steps
+
+| Step | Group | What is built | Status |
+|------|-------|---------------|--------|
+| [2.1](#21-tables-for-jobs-and-segments) | Accepting jobs | Tables for the processing jobs and the segments, with Alembic | implemented |
+| [2.2](#22-the-processing-job) | Accepting jobs | The processing job and its allowed status changes | implemented |
+| [2.3](#23-repository-for-the-jobs) | Accepting jobs | Repository for the processing jobs | implemented |
+| [2.4](#24-the-job-api) | Accepting jobs | Internal API that accepts a job once, however often it is sent | implemented |
+| 2.5 | Running jobs | Worker that takes jobs from the queue and runs them in the background | not started |
+| 2.6 | Running jobs | Recovery of jobs cut off by a crash or a restart | not started |
+| 2.7 | Processing a video | Reading the video's facts with FFprobe: duration, resolution, frame rate, sound | not started |
+| 2.8 | Processing a video | Taking the thumbnail | not started |
+| 2.9 | Processing a video | Dividing the video into segments | not started |
+| 2.10 | Processing a video | Taking keyframes from the segments | not started |
+| 2.11 | Processing a video | Pipeline with stand-ins for ASR, OCR and embeddings | not started |
+| 2.12 | Processing a video | Saving the results in PostgreSQL | not started |
+| 2.13 | Connecting the backend | New calls from the backend to the ai-service, including fetching and storing the thumbnail | not started |
+| 2.14 | Connecting the backend | Dispatcher that sends waiting jobs | not started |
+| 2.15 | Connecting the backend | Retries with exponential backoff and jitter; built together with 2.14 | not started |
+| 2.16 | Connecting the backend | Poller that follows the progress | not started |
+| 2.17 | Connecting the backend | Keeping video and job status in step; processing a failed video again | not started |
+| 2.18 | What the user sees | Deleting a video together with everything derived from it | not started |
+| 2.19 | What the user sees | Status, duration and thumbnail in the interface; "Try again" and "Processed" | not started |
+| 2.20 | Closing | Logs: following one job through both services | not started |
+| 2.21 | Closing | Tests of the whole system for crashes, concurrency, duplicates and recovery | not started |
+| 2.22 | Closing | End-to-end tests, review, documentation and CI | not started |
+
+**Deferred items of Phase 0 handled here:** the query deadline of the pooled engine (M4), with step 2.3; the repeated warning on every failed health check (L1), with step 2.20; a linter for Python (Ruff), with step 2.1.
+
+#### 2.1 Tables for jobs and segments
+
+`0001_create_index_jobs.py` and `0002_create_segments.py`, the first migrations of the ai-service, and their description for SQLAlchemy in `app/db/models.py`. The rules are in ARCHITECTURE §10.1. Tables only: nothing writes to them yet.
+
+- **Decided with the developer:** vector columns without a fixed size, and `simple` for the word search.
+- **Ruff 0.17.8**, checked in CI: its default rules, lines up to 120 characters. Formatting changed existing test files, without changing what they test.
+- **Not applied to the development database yet.**
+
+#### 2.2 The processing job
+
+`app/jobs/index_job.py`: `JobStatus`, the table of allowed transitions, and `IndexJob`, an immutable object with one action per transition (`start`, `succeed`, `fail`, `requeue`). The rules are those of ARCHITECTURE §5.5. It uses neither the database nor HTTP; the repository of step 2.3 connects it to the table.
+
+#### 2.3 Repository for the jobs
+
+`app/repositories/index_job_repository.py`: `add_if_absent`, `find`, `claim_next` and `save_if_running`. It works inside the caller's transaction, so that a job's result and its segments can later be saved together. `claim_next` locks the oldest waiting job with `FOR UPDATE SKIP LOCKED` and applies `IndexJob.start`, so the rules stay in one place; the design's single `UPDATE` (ARCHITECTURE §5.5) has the same effect. `current_step` is not set by the claim but by the pipeline.
+
+- **M4, handled in part:** PostgreSQL stops an application query, or its wait for a lock, after 5 s (`DB_STATEMENT_TIMEOUT_MS`). A connection cut off without notice by the network is still not bounded (ARCHITECTURE §11.4).
+
+#### 2.4 The job API
+
+`POST /v1/index-jobs` and `GET /v1/index-jobs/{jobId}` (`app/api/index_jobs.py`), `IndexJobIntake` (`app/jobs/intake.py`), and one form for all errors (`app/api/problems.py`). A job is committed before the `202` is sent. The service now creates its pooled engine at start-up, without connecting, and closes it at shutdown.
+
+**Security review of steps 2.1 to 2.4, requested by the developer:**
+
+- **Found and fixed: values of a refused row in error texts.** PostgreSQL quotes the whole row in its message, and SQLAlchemy adds the parameters. Later that would be transcripts. The error handler logs only the error's class and SQLSTATE, and the engine hides the parameters. Code that handles a database error elsewhere must follow the same rule.
+- **Checked:** the database password is in no error text, with a wrong password and without a connection. All values are bound parameters.
+- **Only the video's own file:** `storageKey` must be exactly `videos/<videoId>.mp4` or `.webm`.
+- **Requests from a web page to the local service:** FastAPI reads a body as JSON only when its content type says so, which a page cannot send to another origin without permission. The tests cover a text body and a body without a content type; the second was added after a deliberate defect was not caught.
+- **Known limits, unchanged:** the internal API has no authentication and the connection to PostgreSQL is not encrypted. Both are acceptable only while everything runs on one computer (ARCHITECTURE §11.3 and §17.7). Known vulnerabilities in the installed packages were not checked.
+
+---
+
 ## Product direction (recorded 2026-12-22)
 
 A cross-phase entry, not a phase. The long-term product vision was written down so that later work has one agreed reference, and was approved as documentation on 2026-12-22. It was recorded while Phase 1 was in progress and **changed nothing in Phase 1**: no code, migration, dependency, API contract or configuration.
