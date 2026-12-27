@@ -5,6 +5,7 @@ from threading import Event
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
+from app.indexing.analysis_step import AnalysisStep
 from app.indexing.evidence_step import EvidenceStep
 from app.indexing.segmentation import split_into_segments
 from app.indexing.thumbnail_maker import ThumbnailMaker
@@ -23,7 +24,7 @@ NOT_SAVED = "The results could not be saved."
 
 
 class IndexingPipeline:
-    """Everything that is done with a video. The next steps are added in Phase 2, steps 2.11 and 2.12.
+    """Everything that is done with a video. Saving the segments is added in Phase 2, step 2.12.
 
     What a step has found is saved at once, in a short transaction, so the backend does not have to
     wait for the slow steps. Every save can be repeated by a later attempt without harm.
@@ -38,7 +39,9 @@ class IndexingPipeline:
         evidence_step: EvidenceStep,
         segment_length_ms: int,
         segment_overlap_ms: int,
+        analysis_step: AnalysisStep | None,
     ) -> None:
+        """analysis_step is None as long as no model exists: nothing is analysed then."""
         self._sessions = sessions
         self._files = files
         self._probe = probe
@@ -46,6 +49,7 @@ class IndexingPipeline:
         self._evidence_step = evidence_step
         self._segment_length_ms = segment_length_ms
         self._segment_overlap_ms = segment_overlap_ms
+        self._analysis_step = analysis_step
 
     def process(self, job: IndexJob, stop_requested: Event) -> IndexJob:
         """Returns the job with what was found out. Raises one of the errors in app.jobs.errors."""
@@ -65,6 +69,10 @@ class IndexingPipeline:
         self._save(job, jpeg=None)
         try:
             job = self._evidence_step.run(job, video, facts, stop_requested)
+            if self._analysis_step is None:
+                logger.info("Job %s: speech, text and pictures are not analysed: no model is configured", job.id)
+            else:
+                job = self._analysis_step.run(job, video, facts, stop_requested)
         except SQLAlchemyError as error:
             raise TemporaryProcessingError(NOT_SAVED) from error
 

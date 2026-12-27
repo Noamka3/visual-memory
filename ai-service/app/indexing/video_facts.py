@@ -55,6 +55,11 @@ class VideoFacts:
     def has_audio(self) -> bool:
         return len(self.audio_tracks) > 0
 
+    @property
+    def sound_index(self) -> int | None:
+        """Which stream of the file is the first sound."""
+        return self.stream_indexes[1] if self.has_audio else None
+
 
 def checked_duration_ms(seconds: float) -> int:
     """The only place that enforces the longest duration, whichever way a (finite) duration was found."""

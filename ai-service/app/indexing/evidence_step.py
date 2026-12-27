@@ -16,6 +16,7 @@ from app.indexing.evidence_files import EvidenceFiles
 from app.indexing.frame_extractor import ExtractionError, FrameExtractor
 from app.indexing.frame_selection import ChosenPicture, SelectionRule, choose_pictures
 from app.indexing.jpeg import read_jpeg_size
+from app.indexing.missing_seconds import MAX_MISSING_IN_A_ROW, MAX_MISSING_SHARE, is_too_much_missing
 from app.indexing.video_facts import VideoFacts
 from app.indexing.video_probe import VideoProbe
 from app.jobs.errors import ProcessingError, TemporaryProcessingError
@@ -28,11 +29,6 @@ logger = logging.getLogger(__name__)
 # To be raised whenever the same settings would give other pictures than before.
 ALGORITHM_VERSION = 1
 PART_MS = 10 * 60 * 1000
-# A second is missing if the file has a picture in it and ffmpeg did not decode one. A picture that was
-# seen and not kept, because it showed nothing new, is not missing. This share of a part may be missing,
-# and one more second for rounding, but never so many in a row, also across the border of two parts.
-MAX_MISSING_SHARE = 0.05
-MAX_MISSING_IN_A_ROW = 5
 
 NOT_DECODABLE = "Part of the video could not be read."
 TOO_LARGE = "The pictures of the video need too much storage."
@@ -163,8 +159,8 @@ class EvidenceStep:
         expected = {second for second in seconds_with_pictures if start_ms <= second * 1000 < end_ms}
         missing = expected - different.seconds_seen
         all_missing = tuple(sorted({*job.evidence_missing_seconds, *missing}))
-        is_too_much = len(missing) > 1 + MAX_MISSING_SHARE * len(expected)
-        if is_too_much or longest_run(all_missing) > MAX_MISSING_IN_A_ROW:
+        # A picture that was seen and not kept, because it showed nothing new, is not missing.
+        if is_too_much_missing(missing, expected, job.evidence_missing_seconds):
             raise ExtractionError
 
         chosen = choose_pictures(list(different.files), different.cuts_ms, end_ms, self._rule)
@@ -206,16 +202,6 @@ class EvidenceStep:
         except TemporaryProcessingError:
             self._start_anew(job, facts)
             raise
-
-
-def longest_run(seconds: tuple[int, ...]) -> int:
-    """How many of the seconds, which are in order, follow each other without a gap."""
-    longest = current = 0
-    for number, second in enumerate(seconds):
-        follows = number > 0 and second == seconds[number - 1] + 1
-        current = current + 1 if follows else 1
-        longest = max(longest, current)
-    return longest
 
 
 def _describe(picture: ChosenPicture, file: Path) -> VisualEvidence:

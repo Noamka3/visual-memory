@@ -10,7 +10,7 @@
 > - **Phase 1, steps 1.1 to 1.9: complete**, committed and green in GitHub Actions (latest commit `52f078e`): the `core` schema migrations, the domain model, persistence, local file storage, upload validation, the upload service, the upload endpoint (Section 11.5), the catalog endpoints `GET /api/v1/videos` and `GET /api/v1/videos/{id}` (Section 11.6) and the content endpoint `GET` and `HEAD /api/v1/videos/{id}/content` with HTTP Range (Sections 8.1 and 11.7).
 > - **Phase 1, step 1.10: complete**, committed and green in GitHub Actions (latest commit `280cdc2`): the final verification, plus the backend's JSON logs and `X-Request-ID` (Section 14.2).
 > - **Phase 1, step 1.11 (web frontend): approved on 2026-12-26, implemented.** Its design is in [FRONTEND.md](FRONTEND.md). Steps 1.12 and 1.13 (Sections 11.8, 11.10 and 11.11) followed. Committed and green in GitHub Actions (`23220d2`). **Phase 1 is complete.**
-> - **Phase 2: in progress** (plan approved on 2026-12-27). Built: steps 2.1 to 2.10, the ai-service's side up to the visual evidence (Sections 5.4, 5.5, 6.2, 6.3 and 11.9). Not built: speech, text and embeddings, saving the segments, and everything in the backend and the frontend. Its 22 steps are in [PROCESS.md](PROCESS.md#phase-2--background-processing-and-indexing); the decisions made with it are in Section 5.7.
+> - **Phase 2: in progress** (plan approved on 2026-12-27). Built: steps 2.1 to 2.11, the ai-service's side up to the analysis without real models (Sections 5.4, 5.5, 6.2 to 6.4 and 11.9). Not built: saving the analysis and the segments, and everything in the backend and the frontend. Its 22 steps are in [PROCESS.md](PROCESS.md#phase-2--background-processing-and-indexing); the decisions made with it are in Section 5.7.
 > - **Phases 3 to 7: not started.** The ai-service skeleton and its health checks were delivered early, in Phase 0. Everything else this document says about them is design.
 
 ## Table of Contents
@@ -252,7 +252,7 @@ ai-service/
 │   ├── retrieval/           query encoding, vector search, full-text search, fusion
 │   ├── agent/               LangGraph state, nodes, tools, graph builder
 │   ├── ml/                  encoder / ASR / OCR / moment-model wrappers behind Protocols
-│   └── repositories/        DB access for the 'retrieval' schema (retrieval/, agent/ and ml/ do not exist yet)
+│   └── repositories/        DB access for the 'retrieval' schema (retrieval/ and agent/ do not exist yet; ml/ has the contracts and checks, and no model)
 ├── alembic/ + alembic.ini   migrations for the 'retrieval' schema only (no URL stored in alembic.ini)
 ├── training/                offline training & evaluation package (CLI only)
 ├── tests/
@@ -261,9 +261,9 @@ ai-service/
 
 ### 4.3 Design principles
 
-- **Protocols for model wrappers** (`typing.Protocol`): `ImageEncoder`, `TextEncoder`, `SpeechRecognizer`, `TextDetector` (OCR). Tests use tiny fakes; real models are loaded once at startup.
+- **Protocols for model wrappers** (`typing.Protocol`): `ImageEncoder`, `TextEncoder`, `SpeechRecognizer`, `TextDetector` (OCR). Tests use tiny fakes. *Changed in step 2.11:* a real model is loaded when it is first needed, and not at startup (Section 6.4).
 - **Dependency injection** via FastAPI `Depends` and explicit constructor arguments — no global singletons other than the app-scoped model registry created in `lifespan`.
-- **The worker loop runs inside the ai-service process** (started in `lifespan`), executing heavy model work in a thread pool so the API stays responsive. Exactly one worker in the MVP (Section 5.5); leases allow more later (Section 5.6).
+- **The worker loop runs inside the ai-service process** (started in `lifespan`), in a thread of its own so the API stays responsive (*changed in step 2.11:* no thread pool, Section 6.4). Exactly one worker in the MVP (Section 5.5); leases allow more later (Section 5.6).
 - **Full type hints**, checked with a type checker in CI (tool TBD).
 - **Synchronous database access** (SQLAlchemy 2 + psycopg 3, connection pool with bounded connect, acquisition and statement timeouts). The work is CPU/GPU-bound, FastAPI runs `def` endpoints in a thread pool, and Alembic is synchronous; psycopg 3 leaves room for async later if a real need appears. The pooled engine is created only by code that needs it: today only Alembic. The application gets one when its first repository is added. Readiness never uses the pool (Section 11.4). *Status after Phase 1:* the only pool, Alembic's, has connect and acquisition timeouts but no statement timeout; the application's pool gets one when it is added (Section 11.4, and M4 in PROCESS.md). *Phase 2, step 2.3:* the application's engine (`create_application_engine`) has a statement timeout, `DB_STATEMENT_TIMEOUT_MS`, 5 s by default; migrations have none.
 - **Schema changes only through explicit Alembic migrations**, run as a separate command — never on application startup and never via SQLAlchemy `create_all`. Migrations connect with `search_path=public` so autogenerate always sees `retrieval` by its explicit name and reflects no other schema.
@@ -606,7 +606,7 @@ Each step is a small class/function with a clear input/output, so it can be unit
 
 - **Step 2.12 saves with the results** the segment length, the overlap and a version of the method. Without them, results made with other settings could not be recognized and replaced.
 - **Overlapping time must not be processed twice** (Section 6.3).
-- **Saving in the middle (checkpoints) is an open decision, to be made in step 2.11, before any expensive processing is added.** Today a crash near the end of a 12-hour video starts it again from the beginning. The approved rule that a partial index is never visible (Section 5.5) has to hold in any solution.
+- **Saving in the middle (checkpoints)** was decided in step 2.11: evidence after each batch, segments only at the end (Section 6.4).
 
 *Later, only if measured to be better:* boundaries at changes of slide or scene; boundaries at sentences or topics, which need the real transcript of Phase 3. Chapters shown to the user are a feature of their own (Section 17.3).
 
@@ -751,6 +751,58 @@ So the gain is shown only for quiet videos; for the others it is neither better 
 3. For each: Recall@K, MRR and nDCG@K, Recall@1 at IoU 0.5 and 0.7, the time to index a minute of video, and the number of frames and rows.
 4. Separately for lectures with slides, writing on a board, and other videos, because they change at different speeds.
 5. One thing is changed at a time. The starting values stay unless another is measurably better.
+
+### 6.4 Analysis: what the models have to deliver (step 2.11)
+
+> **Status: approved on 2026-12-27, built in Phase 2, step 2.11.** No model is chosen or installed, so the running service analyses nothing. The way through the pipeline is tested with simulated models that exist only in `tests/`.
+
+| Part | Knows | Does not know |
+|---|---|---|
+| **Model** (`app/ml/contracts.py`: `SpeechRecognizer`, `TextDetector`, `ImageEncoder`) | files in, evidence out | jobs, database, segments |
+| **Stage** (`analysis_stages.py`), one for each kind | how a video is divided into batches, the clock of the video | how results are kept |
+| **`AnalysisStep`** | the order, going on after an interruption, stopping | which model runs |
+| **`AnalysisResults`** (an interface; its tables come in step 2.12) | how evidence and progress are saved | models |
+| **`AudioExtractor`** | ffmpeg and the clock | speech |
+
+The order is speech, on-screen text, visual vectors, one after the other in the worker's thread. A model is given to its stage once and not for every batch. *Changes to earlier sections:* Section 4.3 planned loading all models at the start and a thread pool. Instead a model is to be loaded when it is first needed, and nothing runs in parallel until a measurement asks for it. Both are Phase 3.
+
+**Batches.** Five minutes of sound, or 16 pictures; starting values, set where the stages are made. They become settings of the service together with the first model. A batch is identified by job, kind and number, never by its time alone. Pictures are handed over as paths of the visual evidence, so the video is not decoded again, and nothing here knows the search segments.
+
+**Saving in the middle: decided.** Evidence is saved after each batch, together with the note that the batch is done. The segments, which are what a search sees, are written only at the end and all at once. So a long video does not start from the beginning, and an index that is not complete is never visible. *Until step 2.12 this holds only within the memory of the tests.*
+
+**What the results depend on** (`Provenance`): the model with its version and settings, the way of dividing, and the source. If one changes, only the analyses that depend on it begin anew. The source of the pictures is a fingerprint of their times and file sizes, so collecting the same pictures again keeps their results. Results of experiments must be kept apart from those of the product; no such place exists yet.
+
+**How an analysis can end:**
+
+| | Shown by |
+|---|---|
+| Finished, with results | `COMPLETED`, and evidence |
+| Finished, and nothing was there (nobody speaks) | `COMPLETED`, no evidence |
+| The video has no sound or no pictures | `NOTHING_TO_ANALYSE` |
+| No model is configured | `NOT_AVAILABLE` |
+| A problem that can pass | `TemporaryProcessingError`: the job is tried again and goes on after the last batch that was saved |
+| A problem of the video, or an invalid answer of a model | `ProcessingError`: the job fails, and finished analyses stay |
+| Shutdown | `ProcessingStoppedError`: the attempt does not count |
+
+A job without models ends as `SUCCEEDED`, as before. This means that the job is finished and not that the video was analysed; the interface may not claim that (Section 5.7). Whether a job can succeed with one failed analysis, marked as incomplete, has to be decided before Phase 3.
+
+**Checks.** Every answer is checked before it is saved (`app/ml/answer_checks.py`): times inside the clip, in order and in whole milliseconds; exactly one answer for each picture; the stated number of dimensions; no "not a number", infinite or zero vector; confidence from 0 to 1; text that PostgreSQL can store; and limits of size. The error never quotes the answer.
+
+**Sound.** ffmpeg writes a batch as a temporary WAV file (16 kHz, one channel), which is removed after the batch. It is not kept, because making it is cheap: `test1`, 12 minutes, took 1.2 s in three batches and 21 MB of memory on the developer's Mac, while the sound of 12 hours would need about 1.4 GB.
+
+- *It must not move.* Sound can begin later than the picture or have a gap. A plain extraction leaves these out: in an experiment, sound that begins one second late came one second too early. They are filled with silence. In the tests, tones at known times are found within 40 ms, for MP4 and WebM.
+- *Damaged sound looks like silence.* So ffmpeg also lists the packets in the file and the pieces that it decoded. A second with packets and nothing decoded is saved as missing. The limits are those of the pictures (Section 6.3): 5%, and five in a row, also across batches.
+- *Sound whose kind changes in the middle*, for example from mono to stereo, makes ffmpeg fill in the silence twice, and everything after it moves. This is noticed by the length of the file, and refused.
+- *Several sound tracks and languages* are not supported yet, and need no new design: the facts of a video already list every track with its stated language, the extractor takes the track from one place (tried with a video that has two), and the language a model is set to belongs to its `settings`. What is missing is the choice of the track, and its number in the identity of the saved results.
+- *Limits:* only the first sound track is used. If ffmpeg is killed together with the service in the last attempt of a job, its temporary directory stays; the clean-up belongs to step 2.18.
+
+**Why text vectors are not here.** A vector of text describes the words of one search segment. So it depends on the length of the segments, while everything here depends only on the video. If they were made here, another segment length would mean running this step again. They come in step 2.12 with the segments, from the saved words and lines.
+
+**Required of the later steps:**
+
+- *Step 2.12:* evidence and progress in one transaction; saving a batch again changes nothing; another provenance is refused; `segments` has one `model_version` for all kinds and needs one for each. The tables should leave room for more than one sound track in a video, because results are identified by job and kind alone today. Rows of text and vectors must not vanish together with rows of `visual_evidence` that are only collected again, while their progress stays.
+- *Before Phase 3:* three attempts are few for a job of many hours that gets further each time. Proposed, not decided: an attempt that has saved at least one new batch does not count.
+- *Phase 3:* a word on the border of two batches can be cut in two. `AudioClip` has its own times, apart from those of its batch, so that a clip can begin earlier and the words in the overlap can be assigned by their time. An adapter has to bring a model's answer into the agreed form (blank text, times slightly after the end) and to raise `TemporaryProcessingError` when the memory is full. A model cannot be interrupted within a batch, so a batch must be short.
 
 ---
 

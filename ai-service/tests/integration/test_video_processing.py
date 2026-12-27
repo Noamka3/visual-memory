@@ -86,7 +86,7 @@ def pipeline(
         60,
     )
     maker = thumbnail_maker or ThumbnailMaker(real_ffmpeg, 20, 60)
-    return IndexingPipeline(sessions, VideoFiles(storage), real_probe(), maker, evidence_step, 10_000, 2000)
+    return IndexingPipeline(sessions, VideoFiles(storage), real_probe(), maker, evidence_step, 10_000, 2000, None)
 
 
 def evidence_dir(storage: Path) -> Path:

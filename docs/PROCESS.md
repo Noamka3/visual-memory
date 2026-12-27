@@ -443,9 +443,9 @@ The lessons of the interface and of folders are in the steps above. From the bro
 
 ## Phase 2 — Background processing and indexing
 
-**Status:** in progress. The plan was approved on 2026-12-27. Steps 2.1 to 2.10 are built.
+**Status:** in progress. The plan was approved on 2026-12-27. Steps 2.1 to 2.11 are built.
 
-**What works after step 2.10:** the ai-service accepts a job, and its worker reads the video, chooses a thumbnail, divides the time into segments and collects pictures as evidence. It survives crashes, restarts and a database that goes away. **Not yet:** the backend sends no jobs (from step 2.13 on), so nothing of this happens for an uploaded video and the user sees no change. Speech and text are not read.
+**What works after step 2.11:** the ai-service accepts a job, and its worker reads the video, chooses a thumbnail, divides the time into segments and collects pictures as evidence. It survives crashes, restarts and a database that goes away. **Not yet:** the backend sends no jobs (from step 2.13 on), so nothing of this happens for an uploaded video and the user sees no change. No model exists, so speech, text and pictures are not analysed; the way to do it is built and tested with simulated models.
 
 | Steps | Commit | CI |
 |-------|--------|----|
@@ -454,9 +454,9 @@ The lessons of the interface and of folders are in the steps above. From the bro
 | 2.7 | `d9bf272` | [52093848201](https://github.com/Noamka3/visual-memory/actions/runs/52093848201) |
 | 2.8 | `5c23544` | [52099858171](https://github.com/Noamka3/visual-memory/actions/runs/52099858171) |
 | 2.9 | `1578bfd` | [52102188256](https://github.com/Noamka3/visual-memory/actions/runs/52102188256) |
-| 2.10 | `72ba354`, and the correction after it | [52109771644](https://github.com/Noamka3/visual-memory/actions/runs/52109771644) **failed** in the end-to-end job, see step 2.10 |
+| 2.10 | `72ba354`, corrected in `c1ee8ba` | [52109771644](https://github.com/Noamka3/visual-memory/actions/runs/52109771644) **failed** in the end-to-end job, see step 2.10; [52111892820](https://github.com/Noamka3/visual-memory/actions/runs/52111892820) green |
 
-**Goal:** an uploaded video is processed in the background, and no job is lost or done twice when a service stops. The duration, the thumbnail, the segments and the pictures are real. Speech, on-screen text and embeddings come from stand-ins; the real models are Phase 3.
+**Goal:** an uploaded video is processed in the background, and no job is lost or done twice when a service stops. The duration, the thumbnail, the segments and the pictures are real. Speech, on-screen text and embeddings come from stand-ins, *since step 2.11 only in the tests*; the real models are Phase 3.
 
 **How we work:** one step at a time, together. Each step is explained first, built after approval, and tested in the same step. Every log line about a job carries its id from the start; step 2.20 completes and checks this. No monitoring system is added.
 
@@ -476,8 +476,8 @@ The decisions approved with the plan are in ARCHITECTURE.md, Section 5.7. The pl
 | [2.8](#28-choosing-the-thumbnail) | Processing a video | Choosing and keeping the thumbnail | implemented |
 | [2.9](#29-dividing-the-video-into-segments) | Processing a video | Dividing the video into segments | implemented |
 | [2.10](#210-visual-evidence) | Processing a video | Sampling frames along the video, independent of the segments (ARCHITECTURE §6.3). One every 2 s, and skipping frames that show nothing new | implemented |
-| 2.11 | Processing a video | Pipeline with stand-ins for ASR, OCR and embeddings. **First decide** whether long videos need saving in the middle (checkpoints) | not started |
-| 2.12 | Processing a video | Saving the results in PostgreSQL, **with the segment settings and a version of the method** | not started |
+| [2.11](#211-analysis-without-real-models) | Processing a video | Pipeline for speech, on-screen text and visual vectors in batches, tested with simulated models; real extraction of the sound | implemented |
+| 2.12 | Processing a video | Saving the results in PostgreSQL, **with the segment settings and a version of the method**. Also the progress of the analysis, a model version for each kind of result, and the vectors of text (requirements in ARCHITECTURE §6.4) | not started |
 | 2.13 | Connecting the backend | New calls from the backend to the ai-service, including fetching and storing the thumbnail | not started |
 | 2.14 | Connecting the backend | Dispatcher that sends waiting jobs | not started |
 | 2.15 | Connecting the backend | Retries with exponential backoff and jitter; built together with 2.14 | not started |
@@ -587,6 +587,20 @@ The clock, the design, the limits and the experiments are in ARCHITECTURE §6.3.
 - **CI failed although everything passed locally.** Two test files looked for ffprobe while they were loaded. The end-to-end job loads them too, and has no ffmpeg; the local Linux image had it. The tests now look for it when they run, and the end-to-end tests are run locally in an image without it. The product code was not affected.
 - **Found in the last review:** a limit of 5% alone would have accepted 31 missing seconds in a row, or 36 minutes cut off a video of twelve hours. A limit for a row of seconds was added, and the missing seconds are now saved.
 - **Lesson:** a new setting with a path needs a value of its own in the tests from the first run. One run wrote two test pictures to `data/evidence`, a directory that did not exist before; they were removed. Now a test that points there fails at once, and at the end of every run the whole `data` directory is compared with its state at the start (`tests/conftest.py`).
+
+#### 2.11 Analysis without real models
+
+The design and what the later steps have to do are in ARCHITECTURE §6.4. `app/ml/` has what a model must deliver and the checks of its answers; `analysis_step.py`, `analysis_stages.py` and `analysis_results.py` run it in batches; `audio_extractor.py` takes out the sound. No migration, no dependency, no change of the API.
+
+- **Decided with the developer:** evidence is saved after each batch and segments only at the end; the sound is extracted for real and not kept; simulated models only in `tests/`; a failed analysis still fails the job; the vectors of text move to step 2.12, because they depend on the segments.
+- **Why real sound now:** the danger is not in the speech model but in the clock. In a first experiment, sound that begins one second late came one second too early.
+- **Found by an experiment before the code:** in the extracted file, damaged sound and silence are the same. So ffmpeg lists what is in the file and what it decoded.
+- **Found by an independent review, and fixed:** sound that changes from mono to stereo moved everything after it by five seconds; ten missing seconds in a row were accepted if they lay on the border of two batches; sound that begins late in a WebM file reported a missing second that was not missing; vectors of another size could have been mixed with older ones.
+- **30 deliberate defects in the critical rules.** Five were not noticed at first. One changes nothing, because ffmpeg turns the option on by itself. For the other four, tests were added, and they are noticed now, as are six further ones in the corrected code.
+- **A focused check before the commit, asked for by the developer,** found two weak tests and no fault in the product code. The test for twelve hours looked only at vectors, so speech or text that piles up would have passed; it now counts the results of every kind that exist in memory. The end times of the batches were not checked. 11 more deliberate defects were noticed in the end. All 16 end-to-end tests also passed on Ubuntu with ffmpeg.
+- **The protection of the `data` directory worked:** it stopped a new test that had no directory of its own.
+- **Not shown yet:** going on after the end of the process. The results are in the memory of the tests until step 2.12.
+- **Lesson:** all tests of the sound passed at the first run, and the sound could still move. The tests had varied when the sound begins, and not whether it changes. A reviewer who does not know the reasons for a design tries other files.
 
 #### Upload security review
 

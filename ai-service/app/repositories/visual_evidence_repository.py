@@ -31,6 +31,15 @@ class VisualEvidenceRepository:
         if rows:
             self._session.execute(insert(VisualEvidenceRow), rows)
 
+    def find_all(self, job_id: UUID) -> list[VisualEvidence]:
+        """In the order of time."""
+        rows = self._session.scalars(
+            select(VisualEvidenceRow).where(VisualEvidenceRow.job_id == job_id).order_by(VisualEvidenceRow.time_ms)
+        )
+        return [
+            VisualEvidence(row.time_ms, row.observed_until_ms, row.width, row.height, row.size_bytes) for row in rows
+        ]
+
     def times(self, job_id: UUID) -> set[int]:
         return set(self._session.scalars(select(VisualEvidenceRow.time_ms).where(VisualEvidenceRow.job_id == job_id)))
 

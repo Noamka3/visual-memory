@@ -97,6 +97,8 @@ def _create_worker(settings: Settings, sessions: sessionmaker[Session]) -> Index
             evidence_step,
             settings.segment_length_ms,
             settings.segment_overlap_ms,
+            # The models come in Phase 3. Simulated ones exist only in the tests.
+            analysis_step=None,
         ),
         settings.worker_max_attempts,
         settings.worker_idle_seconds,
