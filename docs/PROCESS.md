@@ -334,6 +334,12 @@ Approved on 2026-12-26 (ARCHITECTURE 11.10 and 11.11).
   - **Backup:** `data/backups/visual_memory-before-0003-20261227-122638.dump` (git-ignored), restored into a throwaway database without a network and compared.
   - **Verified afterwards:** version `0003`, both columns and their rules, existing data identical, owner and privileges unchanged; the ai-service started and was ready; no password in the logs.
 
+- **2026-12-27: Alembic `0004` applied (approved by the user).**
+  - **Rehearsed first** on a throwaway copy with made-up jobs, as for `0003`. **Found:** a backup of `0003` cannot be restored directly over a database at `0004`, because the new table depends on `index_jobs`; the attempt stopped and changed nothing. The way back is `downgrade`, or else dropping `retrieval.thumbnails` and then restoring. Both were rehearsed.
+  - **Checked first:** version `0003`, no connections, no videos, jobs or folders.
+  - **Backup, kept:** `data/backups/visual_memory-before-0004-20261227-131827.dump` (git-ignored), restored into a throwaway database without a network and compared.
+  - **Verified afterwards:** version `0004`; `retrieval.thumbnails` is empty, with its primary key, its foreign key to `index_jobs` and its size rule, owned by `ai_app`, without grants to others; the data and the permissions of everything that existed are identical; the ai-service started and was ready; no password in the logs.
+
 ### Lessons
 
 #### Steps 1.11 to 1.13
@@ -457,10 +463,10 @@ The decisions approved with the plan are in ARCHITECTURE.md, Section 5.7. The pl
 | [2.6](#26-recovery) | Running jobs | Recovery of jobs cut off by a crash or a restart | implemented |
 | [2.7](#27-reading-the-videos-facts) | Processing a video | Reading the video's facts with FFprobe: duration, resolution, frame rate, sound; a time limit for every external program | implemented |
 | [2.8](#28-choosing-the-thumbnail) | Processing a video | Choosing and keeping the thumbnail | implemented |
-| 2.9 | Processing a video | Dividing the video into segments | not started |
-| 2.10 | Processing a video | Taking keyframes from the segments | not started |
-| 2.11 | Processing a video | Pipeline with stand-ins for ASR, OCR and embeddings | not started |
-| 2.12 | Processing a video | Saving the results in PostgreSQL | not started |
+| [2.9](#29-dividing-the-video-into-segments) | Processing a video | Dividing the video into segments | implemented |
+| 2.10 | Processing a video | Sampling frames along the video, independent of the segments (ARCHITECTURE §6.3). To be evaluated first: one every 2 s, and skipping frames that show nothing new | not started |
+| 2.11 | Processing a video | Pipeline with stand-ins for ASR, OCR and embeddings. **First decide** whether long videos need saving in the middle (checkpoints) | not started |
+| 2.12 | Processing a video | Saving the results in PostgreSQL, **with the segment settings and a version of the method** | not started |
 | 2.13 | Connecting the backend | New calls from the backend to the ai-service, including fetching and storing the thumbnail | not started |
 | 2.14 | Connecting the backend | Dispatcher that sends waiting jobs | not started |
 | 2.15 | Connecting the backend | Retries with exponential backoff and jitter; built together with 2.14 | not started |
@@ -541,7 +547,7 @@ Complete: `d9bf272`, green in [run 52093848201](https://github.com/Noamka3/visua
 
 #### 2.8 Choosing the thumbnail
 
-The design is in ARCHITECTURE §11.9. `picture_quality.py` measures, `thumbnail_maker.py` chooses, `ThumbnailRepository` saves, migration `0004_create_thumbnails.py` creates the table (not applied to the development database yet).
+The design is in ARCHITECTURE §11.9. `picture_quality.py` measures, `thumbnail_maker.py` chooses, `ThumbnailRepository` saves, migration `0004_create_thumbnails.py` creates the table. Complete: `5c23544`, green in [run 52099858171](https://github.com/Noamka3/visual-memory/actions/runs/52099858171), and the migration is applied to the development database.
 
 - **Measured first, on example frames:** brightness alone cannot decide. A dark slide with one line had an average of 9, a slide that was still fading in 25. Contrast separated them (11 and 2.4).
 - **Now saved during the processing:** the duration and the current step, before the thumbnail is made.
@@ -549,6 +555,14 @@ The design is in ARCHITECTURE §11.9. `picture_quality.py` measures, `thumbnail_
   - A job that ended early could overwrite its saved duration and step with the old values, if the database was away at that moment. The worker now remembers only the job and the error, and applies the error to the *saved* state of the job, in the same transaction that saves the end.
   - A false claim about the shape of the points (SAR) made ffmpeg use up to 1.5 GB. See ARCHITECTURE §11.9.
 - **Lesson:** a change in the number of transactions moved the place where the recovery tests cut the connection, and two of them went on passing without testing what their names say. They now also check that the connection was really lost.
+
+#### 2.9 Dividing the video into segments
+
+`app/indexing/segmentation.py`, one function and the `Segment` it returns. The rules, and what the later steps have to take from here, are in ARCHITECTURE §6.2, "Segments as built". Nothing is saved yet.
+
+- **Decided with the developer:** 10 s with 2 s of overlap as a first baseline, a shorter last segment instead of one moved backwards, and no saving before step 2.12.
+- The settings are in milliseconds and not in seconds, so no fraction is ever converted.
+- **Added after the developer's review of the research:** evidence, retrieval segments and topics are three separate things (ARCHITECTURE §6.3, with the papers and the evaluation plan). The earlier design took "N frames per segment", which would have tied the sampling to the segment length and decoded every overlap twice; it was changed. The code of this step did not have to change: it uses only the duration.
 
 #### Upload security review
 

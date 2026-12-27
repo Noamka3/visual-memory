@@ -544,11 +544,11 @@ sequenceDiagram
 |---|------|--------|-------|
 | 1 | **Probe** | duration, fps, resolution, audio presence | via `ffprobe`; reject corrupt files early |
 | 2 | **Segment** | list of `[start_ms, end_ms)` windows | start with **fixed windows** (a few seconds, with overlap). Shot-boundary detection is a later, measured improvement. |
-| 3 | **Keyframes** | N frames per segment, each with `frame_ms` | sampled uniformly within each segment; shared by steps 4 and 5 |
-| 4 | **Visual embedding** | one vector per segment | image encoder (CLIP-family model, TBD); frame vectors mean-pooled |
-| 5 | **OCR** | on-screen text per segment | text detection + recognition on the sampled keyframes (engine TBD). Results below a confidence threshold are dropped; identical lines repeated across frames of the same segment are de-duplicated. Each recognized line keeps its `frame_ms`, so the text is tied to the segment's time range. |
+| 3 | **Frames** | frames of the video, each with its `frame_ms` | sampled along the time of the video and not per segment (changed on 2026-12-27, Section 6.3); shared by steps 4 and 5 |
+| 4 | **Visual embedding** | one vector per segment | image encoder (CLIP-family model, TBD), run once per frame; a segment's vector is the mean of the vectors of the frames in it |
+| 5 | **OCR** | on-screen text per segment | text detection + recognition, once per sampled frame (engine TBD); a segment gets the lines of the frames in it. Results below a confidence threshold are dropped; identical lines repeated across frames of the same segment are de-duplicated. Each recognized line keeps its `frame_ms`, so the text is tied to the segment's time range. |
 | 6 | **ASR** | timestamped transcript | speech-to-text model (TBD); skipped if no audio |
-| 7 | **Text alignment + embedding** | per segment: transcript text + vector, OCR text + vector | transcript words are assigned to overlapping segments; OCR text is already per segment. Both use the same text-embedding model. |
+| 7 | **Text alignment + embedding** | per segment: transcript text + vector, OCR text + vector | transcript words are assigned to overlapping segments; OCR lines are assigned by the time of their frame. Both use the same text-embedding model. |
 | 8 | **Persist** | rows in `retrieval.segments` | single transaction per video; re-indexing replaces rows for that `video_id` |
 
 Each step is a small class/function with a clear input/output, so it can be unit-tested and replaced independently. The job record stores the **current step**, so failures are diagnosable ("failed at OCR"). A step that fails fails the job; partial indexes are never written.
@@ -593,7 +593,70 @@ Each step is a small class/function with a clear input/output, so it can be unit
 - If the storage is away for longer than about a minute, each job that is tried in that time uses up its three attempts and fails.
 - A child process that ffprobe left running after it ended normally would not be noticed. ffprobe starts none.
 
+**Segments as built (Phase 2, step 2.9).** `split_into_segments` (`app/indexing/segmentation.py`) turns the duration into a list of times. It is a logical division: the video is neither cut, decoded nor changed, and no file is made.
+
+- 10 s long with 2 s of overlap (`SEGMENT_LENGTH_MS`, 2,000 to 60,000, and `SEGMENT_OVERLAP_MS`, 0 to half of the length). **These are starting values and not shown to be the best.** Phase 4 compares them with others on real questions (open decision 7).
+- Whole milliseconds everywhere, also in the settings, so nothing is rounded. A segment includes its start and not its end.
+- The first starts at 0 and the last ends at the duration, without a gap. Every segment has the full length except the last, which is shorter but always longer than the overlap. A video shorter than one segment is one segment.
+- The same duration and settings always give the same list, so nothing is saved in this step and a repeated attempt calculates it again. Settings that make no sense stop the start of the service.
+- One hour gives 450 segments and 12 hours 5,400; with the most demanding settings allowed, 43,199.
+- *Limit:* the duration is the file's claim. If the sound is longer than the picture, the last segments have no picture; step 2.10 has to handle that.
+
+*Required of the later steps:*
+
+- **Step 2.12 saves with the results** the segment length, the overlap and a version of the method. Without them, results made with other settings could not be recognized and replaced.
+- **Overlapping time must not be processed twice** (Section 6.3).
+- **Saving in the middle (checkpoints) is an open decision, to be made in step 2.11, before any expensive processing is added.** Today a crash near the end of a 12-hour video starts it again from the beginning. The approved rule that a partial index is never visible (Section 5.5) has to hold in any solution.
+
+*Later, only if measured to be better:* boundaries at changes of slide or scene; boundaries at sentences or topics, which need the real transcript of Phase 3. Chapters shown to the user are a feature of their own (Section 17.3).
+
 **OCR cost note:** OCR on every keyframe can be the slowest step. It reuses the keyframes from step 3 (no extra decoding), and the sampling rate for OCR is configurable separately if needed — tuned by measurement.
+
+### 6.3 Evidence, segments and topics
+
+> **Status: approved on 2026-12-27.** The separation is binding. Of the three, only the segments are built (step 2.9).
+
+Three things have a time in the video, and are easily mixed up. Each has its own purpose, and none decides the size of another:
+
+| | What it is | Made | Example |
+|---|---|---|---|
+| **1. Evidence** | What was seen, written or said at one moment, with its original time | once for the whole video (steps 2.10 and 2.11; real models in Phase 3) | "at 184,000 ms the slide says *LL rotation*"; the word "rotation" from 185,200 to 185,700 ms |
+| **2. Retrieval segments** | Windows of time that are indexed and found by a search | from the duration alone (step 2.9) | 176,000 to 186,000 ms |
+| **3. Topics and chapters** | Parts that belong together by their meaning, shown to the user | later, from the evidence (Section 17.3) | "Why rotations are needed", from 2:41 to 9:05 |
+
+Rules:
+
+- **Evidence belongs to the video and not to a segment.** It keeps its original time in milliseconds. A segment refers to the evidence whose time falls into it, so evidence in an overlap serves both segments.
+- **The segment length does not decide how often pictures are sampled.** That is a setting of its own.
+- **Each frame is decoded and each second of sound is transcribed once**, however much the segments overlap.
+- **Other segments or topics can be made from the same evidence**, without the video. Comparing segment lengths in Phase 4 depends on this: otherwise every comparison would run all models again.
+
+*Open, for steps 2.10 to 2.12:* where evidence is stored. Today `retrieval.segments` has only the texts and vectors of a segment, and `ocr_lines` would hold a line twice in an overlap. Evidence that is to be regrouped later has to be saved on its own; this needs a migration and an approval.
+
+**What research does.** Read in the papers themselves on 2026-12-27. The numbers are the choices of other systems for other tasks; none of them was measured on this system.
+
+| Source | What it uses | What it means here |
+|--------|--------------|--------------------|
+| [QVHighlights](https://arxiv.org/abs/2107.09609) (Lei et al., 2021): moments that match a question | Marks and features every 2 s, in videos cut to 150 s | Fine sampling next to longer moments: two separate scales |
+| [AVLectures](https://arxiv.org/abs/2210.16644) (Singh S et al., 2022): dividing lectures into topics | Clips of 10 to 15 s that do not cut subtitles. These gave better results than 4 to 8 s and 20 to 25 s. On-screen text from one frame every 10 s, because sudden changes are rare in lectures | Supports 10 s as a *starting* value, for topic boundaries and not for search. Its frames for text are five times sparser than the 2 s to be tried here |
+| [VideoRAG](https://arxiv.org/abs/2502.01549) (Ren et al., 2025): answers from very long videos | Clips of 30 s with 5 frames each at first | Longer segments are a real alternative |
+| [SceneRAG](https://arxiv.org/abs/2506.07600) (Zeng et al., 2025): scenes instead of fixed lengths | A language model finds scenes in the transcript, in chunks of 5 minutes with 10 s of overlap; typically a frame every 6 s, at most 10 for each scene. Argues that fixed lengths break the context | An argument for topics later. It needs a transcript first |
+
+Another paper is called [VideoRAG](https://arxiv.org/abs/2501.05874) too (Jeong et al., 2025, about finding whole videos); it is not the one meant here.
+
+**To be evaluated in step 2.10, not decided:**
+
+- One frame every 2 s along the video, as a setting. For 12 hours that is 21,600 frames, and for one hour 1,800.
+- Cheap comparison of neighbouring frames: skip one that shows the same as the last one kept, and notice a change of the picture. A slide that stays for five minutes then costs one frame for the models and not 150. The time for which the kept frame is valid must be saved, or the segments in between would seem to have no picture.
+- What that costs in decoding time, and how a small change, such as one new line on a slide, is not lost.
+
+**Evaluation plan for Phase 4** (on the evaluation set of Section 9, with the metrics of Section 9.2):
+
+1. Segment length and overlap: 5/1, 10/2, 20/4 and 30/5 seconds, from the *same* evidence.
+2. Frame interval: 2, 5 and 10 s, with and without skipping duplicates.
+3. For each: Recall@K, MRR and nDCG@K, Recall@1 at IoU 0.5 and 0.7, the time to index a minute of video, and the number of frames and rows.
+4. Separately for lectures with slides, writing on a board, and other videos, because they change at different speeds.
+5. One thing is changed at a time. The starting values stay unless another is measurably better.
 
 ---
 
@@ -1671,7 +1734,7 @@ Still open (each needs approval before or during the relevant phase):
 4. **ASR model** and whether it runs on CPU or GPU locally.
 5. **LLM provider** for agentic mode (hosted API vs local model).
 6. **Evaluation data:** which public benchmark(s) — license must permit use — and/or a self-labelled set.
-7. **Segment length, overlap, and keyframe / OCR sampling rate.**
+7. **Segment length, overlap, and keyframe / OCR sampling rate.** *Starting values for length and overlap (10 s and 2 s) were approved on 2026-12-27; Phase 4 compares them with others.*
 8. **Job timing defaults:** dispatch interval, claim timeout, backoff cap, max submit attempts, max processing attempts (lease length and heartbeat interval once leases are added). *Decided on 2026-12-27: at most 3 processing attempts.*
 9. **Full-text search language configuration** (e.g. `simple` vs language-specific). *`simple` was chosen on 2026-12-27 for Phase 2; it is reviewed by measurement in Phase 3.*
 10. **Type checker / linter** for Python, and static analysis for Java. *Decided on 2026-12-27: Ruff is the linter and formatter for Python. The type checker, and Java, stay open.*

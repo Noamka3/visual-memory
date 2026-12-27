@@ -171,3 +171,34 @@ def test_the_time_for_a_thumbnail_must_be_enough_for_two_runs(
 
     with pytest.raises(pydantic.ValidationError, match="at least twice"):
         Settings()
+
+
+@pytest.mark.parametrize(
+    ("length", "overlap"),
+    [
+        pytest.param("1999", "0", id="too short"),
+        pytest.param("60001", "0", id="too long"),
+        pytest.param("10000", "-1", id="negative overlap"),
+        pytest.param("10000", "5001", id="overlap of more than half"),
+        pytest.param("10000.5", "2000", id="not a whole number of milliseconds"),
+        pytest.param("10s", "2000", id="not a number"),
+    ],
+)
+def test_segment_settings_that_make_no_sense_stop_the_start(
+    monkeypatch: pytest.MonkeyPatch, length: str, overlap: str
+) -> None:
+    monkeypatch.setenv("AI_DB_PASSWORD", SECRET)
+    monkeypatch.setenv("SEGMENT_LENGTH_MS", length)
+    monkeypatch.setenv("SEGMENT_OVERLAP_MS", overlap)
+
+    with pytest.raises(pydantic.ValidationError, match=r"(?i)segment"):
+        Settings()
+
+
+def test_segment_settings_are_whole_milliseconds(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AI_DB_PASSWORD", SECRET)
+    assert (Settings().segment_length_ms, Settings().segment_overlap_ms) == (10_000, 2000)
+
+    monkeypatch.setenv("SEGMENT_LENGTH_MS", "2000")
+    monkeypatch.setenv("SEGMENT_OVERLAP_MS", "1000")
+    assert (Settings().segment_length_ms, Settings().segment_overlap_ms) == (2000, 1000)

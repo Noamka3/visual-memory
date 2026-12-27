@@ -4,6 +4,8 @@ from typing import Literal, Self
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from app.indexing.segmentation import check_segment_settings
+
 # psycopg reads a connect timeout of 0 or less as "no timeout" (it then waits up to 130 s) and
 # raises 1 to 2, so 2 is the smallest value that means what it says.
 MIN_CONNECT_TIMEOUT_SECONDS = 2
@@ -71,6 +73,11 @@ class Settings(BaseSettings):
     ffmpeg_timeout_seconds: float = Field(default=20.0, ge=1, le=60)
     thumbnail_max_seconds: float = Field(default=60.0, ge=2, le=300)
 
+    # The parts a video is divided into, in whole milliseconds. Starting values, to be compared with
+    # others in Phase 4. The allowed range is in app.indexing.segmentation.
+    segment_length_ms: int = 10_000
+    segment_overlap_ms: int = 2000
+
     # Readiness budget: the whole probe must finish well before the backend's read timeout (5 s).
     db_readiness_timeout_seconds: float = Field(default=3.0, gt=0, le=30)
     db_readiness_statement_timeout_ms: int = Field(default=1000, ge=1, le=30000)
@@ -95,4 +102,9 @@ class Settings(BaseSettings):
     def _thumbnail_budget_must_leave_time_for_the_jpeg(self) -> Self:
         if self.thumbnail_max_seconds < 2 * self.ffmpeg_timeout_seconds:
             raise ValueError("THUMBNAIL_MAX_SECONDS must be at least twice FFMPEG_TIMEOUT_SECONDS")
+        return self
+
+    @model_validator(mode="after")
+    def _segment_settings_must_make_sense(self) -> Self:
+        check_segment_settings(self.segment_length_ms, self.segment_overlap_ms)
         return self

@@ -79,7 +79,14 @@ def _create_worker(settings: Settings, sessions: sessionmaker[Session]) -> Index
     )
     return IndexJobWorker(
         sessions,
-        IndexingPipeline(sessions, VideoFiles(settings.video_storage_dir), probe, thumbnail_maker),
+        IndexingPipeline(
+            sessions,
+            VideoFiles(settings.video_storage_dir),
+            probe,
+            thumbnail_maker,
+            settings.segment_length_ms,
+            settings.segment_overlap_ms,
+        ),
         settings.worker_max_attempts,
         settings.worker_idle_seconds,
         settings.worker_retry_delay_seconds,

@@ -27,7 +27,7 @@ from app.jobs.worker import IndexJobWorker
 from app.main import create_app
 from app.repositories.index_job_repository import IndexJobRepository
 from app.repositories.thumbnail_repository import ThumbnailRepository
-from tests.indexing.media import make_silent_video
+from tests.indexing.media import ffmpeg, make_silent_video
 from tests.integration.conftest import IsolatedDatabase
 from tests.integration.worker_helpers import SHORT_WAIT, add_job, stored, wait_until
 
@@ -64,7 +64,7 @@ def finished(client: TestClient, address: str) -> dict:
 def pipeline(sessions: sessionmaker[Session], storage: Path, ffmpeg: str | None = None) -> IndexingPipeline:
     probe = VideoProbe(find_required_program("ffprobe"), 30, 300)
     thumbnail_maker = ThumbnailMaker(ffmpeg or find_required_program("ffmpeg"), 20, 60)
-    return IndexingPipeline(sessions, VideoFiles(storage), probe, thumbnail_maker)
+    return IndexingPipeline(sessions, VideoFiles(storage), probe, thumbnail_maker, 10_000, 2000)
 
 
 def thumbnail_of(sessions: sessionmaker[Session], job: IndexJob) -> bytes | None:
@@ -175,7 +175,7 @@ def test_duration_and_step_can_be_seen_while_the_thumbnail_is_made(
             seen.append(stored(sessions, job))
 
     probe = VideoProbe(find_required_program("ffprobe"), 30, 300)
-    looking = IndexingPipeline(sessions, VideoFiles(storage), probe, LookingMaker("ffmpeg", 20, 60))
+    looking = IndexingPipeline(sessions, VideoFiles(storage), probe, LookingMaker("ffmpeg", 20, 60), 10_000, 2000)
     IndexJobWorker(sessions, looking).run_once()
 
     assert [(now.status, now.current_step, now.duration_ms) for now in seen] == [("RUNNING", "thumbnail", 2000)]
@@ -267,3 +267,23 @@ def test_a_job_that_no_longer_runs_gets_no_thumbnail(
 
     assert stored(sessions, job) == not_claimed
     assert thumbnail_of(sessions, job) is None
+
+
+# --- Segments --------------------------------------------------------------------------------------
+
+
+def test_the_video_is_divided_without_touching_its_file(
+    sessions: sessionmaker[Session], storage: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    job = add_job(sessions)
+    video = storage / job.storage_key
+    ffmpeg("-f", "lavfi", "-i", "testsrc=size=64x48:rate=5:duration=20", "-c:v", "libx264", video)
+    content_before, changed_before = video.read_bytes(), video.stat().st_mtime_ns
+
+    with caplog.at_level("INFO"):
+        IndexJobWorker(sessions, pipeline(sessions, storage)).run_once()
+
+    assert stored(sessions, job).status == JobStatus.SUCCEEDED
+    assert "divided into 3 segments" in caplog.text
+    assert (video.read_bytes(), video.stat().st_mtime_ns) == (content_before, changed_before)
+    assert list(video.parent.iterdir()) == [video]

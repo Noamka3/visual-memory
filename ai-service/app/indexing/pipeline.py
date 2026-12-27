@@ -5,6 +5,7 @@ from threading import Event
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
+from app.indexing.segmentation import split_into_segments
 from app.indexing.thumbnail_maker import ThumbnailMaker
 from app.indexing.video_files import VideoFiles
 from app.indexing.video_probe import VideoProbe
@@ -19,7 +20,7 @@ THUMBNAIL_STEP = "thumbnail"
 
 
 class IndexingPipeline:
-    """Everything that is done with a video. The next steps are added in Phase 2, steps 2.9 to 2.12.
+    """Everything that is done with a video. The next steps are added in Phase 2, steps 2.10 to 2.12.
 
     What a step has found is saved at once, in a short transaction, so the backend does not have to
     wait for the slow steps. Every save can be repeated by a later attempt without harm.
@@ -31,11 +32,15 @@ class IndexingPipeline:
         files: VideoFiles,
         probe: VideoProbe,
         thumbnail_maker: ThumbnailMaker,
+        segment_length_ms: int,
+        segment_overlap_ms: int,
     ) -> None:
         self._sessions = sessions
         self._files = files
         self._probe = probe
         self._thumbnail_maker = thumbnail_maker
+        self._segment_length_ms = segment_length_ms
+        self._segment_overlap_ms = segment_overlap_ms
 
     def process(self, job: IndexJob, stop_requested: Event) -> IndexJob:
         """Returns the job with what was found out. Raises one of the errors in app.jobs.errors."""
@@ -50,6 +55,10 @@ class IndexingPipeline:
             logger.info("Job %s: no thumbnail, because no picture was suitable or readable", job.id)
         else:
             self._save(job, jpeg)
+
+        # Not saved yet: the same video and settings always give the same segments.
+        segments = split_into_segments(facts.duration_ms, self._segment_length_ms, self._segment_overlap_ms)
+        logger.info("Job %s: divided into %s segments", job.id, len(segments))
         return job
 
     def _save(self, job: IndexJob, jpeg: bytes | None) -> None:
