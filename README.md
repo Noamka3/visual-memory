@@ -12,7 +12,7 @@ A multimodal video search engine: agentic RAG over video content and a custom-tr
 
 ## Running the tests locally
 
-Requirements: Docker (running), Java 21, Node.js 26 and [uv](https://docs.astral.sh/uv/). No secrets and no development database are needed: every suite starts its own throwaway database. Details are in [docs/TESTING.md](docs/TESTING.md).
+Requirements: Docker (running), Java 21, Node.js 26, [uv](https://docs.astral.sh/uv/), and `ffmpeg` with `ffprobe` (`brew install ffmpeg`). No secrets and no development database are needed: every suite starts its own throwaway database. Details are in [docs/TESTING.md](docs/TESTING.md).
 
 These are the same commands the CI jobs run:
 
@@ -21,7 +21,8 @@ These are the same commands the CI jobs run:
 (cd backend && ./mvnw --batch-mode verify)
 
 # ai-service job: unit + integration (E2E excluded)
-(cd ai-service && uv sync --locked && uv run --locked pytest -m "not e2e")
+(cd ai-service && uv sync --locked && uv run --locked ruff check . && uv run --locked ruff format --check . \
+  && uv run --locked pytest -m "not e2e")
 
 # frontend job
 (cd frontend && npm ci && npm run typecheck && npm run lint && npm test && npm run build)
@@ -45,7 +46,7 @@ frontend
 | Job | What it does |
 |-----|--------------|
 | `backend` | Temurin Java 21, Maven cache. `./mvnw verify` runs the tests once and builds the executable jar, which is uploaded as the `backend-jar` artifact (with its SHA-256 as a job output). |
-| `ai-service` | uv 0.13.16; Python from `ai-service/.python-version`. `uv sync --locked`, Ruff (lint and formatting), then unit and integration tests. E2E tests are excluded. |
+| `ai-service` | uv 0.13.16; Python from `ai-service/.python-version`. Installs ffmpeg. `uv sync --locked`, Ruff (lint and formatting), then unit and integration tests. E2E tests are excluded. |
 | `frontend` | Node.js from `frontend/.nvmrc`. `npm ci`, then type check, lint, tests and build. |
 | `e2e` | Runs after both jobs. Downloads `backend-jar` from the same run and verifies its SHA-256 against the backend job's output. Then runs `pytest -m e2e`: the backend jar, the ai-service and an isolated database, including a database that hangs mid-query, and the frontend in a headless Chromium. |
 

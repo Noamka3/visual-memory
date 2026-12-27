@@ -141,12 +141,14 @@ Not tested: the cost of `COUNT` and of the sort on a large table (no performance
 To run the E2E tests on Linux locally, the container needs Java, uv and Node.js (the image below is local and not used by CI; its `unzip` is for the Maven wrapper, see the requirements at the top); build the jar first (`./mvnw -q -DskipTests package`), since the repository is mounted read-only:
 
 ```bash
-printf 'FROM ghcr.io/astral-sh/uv:0.13.16 AS uv\nFROM node:26-bookworm-slim AS node\nFROM eclipse-temurin:21-jdk-noble\nRUN apt-get update && apt-get install -y --no-install-recommends unzip libatomic1 ffmpeg && rm -rf /var/lib/apt/lists/*\nCOPY --from=node /usr/local /usr/local\nCOPY --from=uv /uv /usr/local/bin/\nENV UV_PROJECT_ENVIRONMENT=/opt/venv PYTHONDONTWRITEBYTECODE=1\n' | docker build -t ci-linux-e2e -
+printf 'FROM ghcr.io/astral-sh/uv:0.13.16 AS uv\nFROM node:26-bookworm-slim AS node\nFROM eclipse-temurin:21-jdk-noble\nRUN apt-get update && apt-get install -y --no-install-recommends unzip libatomic1 && rm -rf /var/lib/apt/lists/*\nCOPY --from=node /usr/local /usr/local\nCOPY --from=uv /uv /usr/local/bin/\nENV UV_PROJECT_ENVIRONMENT=/opt/venv PYTHONDONTWRITEBYTECODE=1\n' | docker build -t ci-linux-e2e -
 REPO="$(git rev-parse --show-toplevel)"
 docker run --rm -v "${REPO}:${REPO}:ro" -v "${REPO}/frontend/node_modules" -v /var/run/docker.sock:/var/run/docker.sock \
   -e TESTCONTAINERS_HOST_OVERRIDE=host.docker.internal -w "${REPO}/ai-service" ci-linux-e2e \
   bash -c '(cd ../frontend && npm ci) && uv sync --locked -q && uv run --locked playwright install --with-deps --only-shell chromium && uv run --locked pytest -p no:cacheprovider -m e2e --basetemp=/tmp/e2e'
 ```
+
+This image has no `ffmpeg`, on purpose: the end-to-end job of CI has none either, and pytest loads all test files before it selects the end-to-end ones. So no test file may look for a program while it is loaded.
 
 The repository has the same path inside the container, because the tests mount the bootstrap SQL file from the host by that path. `frontend/node_modules` gets a volume of its own: the packages on a Mac do not run on Linux.
 

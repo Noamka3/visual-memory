@@ -5,6 +5,7 @@ import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
+from functools import cache
 from pathlib import Path
 from threading import Event
 from uuid import uuid4
@@ -65,7 +66,10 @@ def finished(client: TestClient, address: str) -> dict:
     return client.get(address).json()
 
 
-PROBE = VideoProbe(find_required_program("ffprobe"), 30, 300)
+@cache
+def real_probe() -> VideoProbe:
+    """Not made when this file is loaded: the end-to-end job of CI loads it too, and has no ffprobe."""
+    return VideoProbe(find_required_program("ffprobe"), 30, 300)
 
 
 def pipeline(
@@ -76,13 +80,13 @@ def pipeline(
         sessions,
         EvidenceFiles(evidence_dir(storage)),
         FrameExtractor(real_ffmpeg, 500, 1280),
-        PROBE,
+        real_probe(),
         SelectionRule(),
         EvidenceLimits(min_free_disk_bytes=0),
         60,
     )
     maker = thumbnail_maker or ThumbnailMaker(real_ffmpeg, 20, 60)
-    return IndexingPipeline(sessions, VideoFiles(storage), PROBE, maker, evidence_step, 10_000, 2000)
+    return IndexingPipeline(sessions, VideoFiles(storage), real_probe(), maker, evidence_step, 10_000, 2000)
 
 
 def evidence_dir(storage: Path) -> Path:

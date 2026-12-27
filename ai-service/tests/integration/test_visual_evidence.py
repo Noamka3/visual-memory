@@ -5,6 +5,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import replace
 from datetime import UTC, datetime
+from functools import cache
 from pathlib import Path
 from threading import Event
 
@@ -65,7 +66,10 @@ def job(sessions: sessionmaker[Session]) -> IndexJob:
         return IndexJobRepository(session).claim_next(datetime.now(UTC))
 
 
-PROBE = VideoProbe(find_required_program("ffprobe"), 30, 300)
+@cache
+def real_probe() -> VideoProbe:
+    """Not made when this file is loaded: the end-to-end job of CI loads it too, and has no ffprobe."""
+    return VideoProbe(find_required_program("ffprobe"), 30, 300)
 
 
 def step(
@@ -77,11 +81,11 @@ def step(
     max_side: int = 1280,
 ) -> EvidenceStep:
     extractor = FrameExtractor(ffmpeg_program or find_required_program("ffmpeg"), 500, max_side)
-    return EvidenceStep(sessions, files or EvidenceFiles(root), extractor, PROBE, SelectionRule(), limits, 60)
+    return EvidenceStep(sessions, files or EvidenceFiles(root), extractor, real_probe(), SelectionRule(), limits, 60)
 
 
 def facts_of(video: Path) -> VideoFacts:
-    return PROBE.read(video, Event())
+    return real_probe().read(video, Event())
 
 
 def run(a_step: EvidenceStep, job: IndexJob, video: Path, stop_requested: Event | None = None) -> IndexJob:
@@ -595,7 +599,7 @@ def test_a_failing_disk_is_a_temporary_problem_and_its_pictures_are_not_trusted(
 ) -> None:
     source = damage_the_second_half(video, tmp_path / "damaged.mp4") if is_damaged else video
     with monkeypatch.context() as patch:
-        patch.setattr(PROBE, "check_that_the_disk_works", failing_disk)
+        patch.setattr(real_probe(), "check_that_the_disk_works", failing_disk)
         with pytest.raises(TemporaryProcessingError):
             run(step(sessions, root), job, source)
 

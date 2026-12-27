@@ -443,9 +443,20 @@ The lessons of the interface and of folders are in the steps above. From the bro
 
 ## Phase 2 — Background processing and indexing
 
-**Status:** in progress. The plan was approved on 2026-12-27.
+**Status:** in progress. The plan was approved on 2026-12-27. Steps 2.1 to 2.10 are built.
 
-**Goal:** an uploaded video is processed in the background, and no job is lost or done twice when a service stops. The duration, the thumbnail, the segments and the keyframes are real. Speech, on-screen text and embeddings come from stand-ins; the real models are Phase 3.
+**What works after step 2.10:** the ai-service accepts a job, and its worker reads the video, chooses a thumbnail, divides the time into segments and collects pictures as evidence. It survives crashes, restarts and a database that goes away. **Not yet:** the backend sends no jobs (from step 2.13 on), so nothing of this happens for an uploaded video and the user sees no change. Speech and text are not read.
+
+| Steps | Commit | CI |
+|-------|--------|----|
+| 2.1 to 2.4 | `322c2bc` | [52081618223](https://github.com/Noamka3/visual-memory/actions/runs/52081618223) |
+| 2.5, 2.6 (and `ce4bf48`, changes from other websites) | `58859a6` | [52089504349](https://github.com/Noamka3/visual-memory/actions/runs/52089504349) |
+| 2.7 | `d9bf272` | [52093848201](https://github.com/Noamka3/visual-memory/actions/runs/52093848201) |
+| 2.8 | `5c23544` | [52099858171](https://github.com/Noamka3/visual-memory/actions/runs/52099858171) |
+| 2.9 | `1578bfd` | [52102188256](https://github.com/Noamka3/visual-memory/actions/runs/52102188256) |
+| 2.10 | `72ba354`, and the correction after it | [52109771644](https://github.com/Noamka3/visual-memory/actions/runs/52109771644) **failed** in the end-to-end job, see step 2.10 |
+
+**Goal:** an uploaded video is processed in the background, and no job is lost or done twice when a service stops. The duration, the thumbnail, the segments and the pictures are real. Speech, on-screen text and embeddings come from stand-ins; the real models are Phase 3.
 
 **How we work:** one step at a time, together. Each step is explained first, built after approval, and tested in the same step. Every log line about a job carries its id from the start; step 2.20 completes and checks this. No monitoring system is added.
 
@@ -573,6 +584,7 @@ The clock, the design, the limits and the experiments are in ARCHITECTURE §6.3.
 - **Checked before writing code:** whether the player's time is the file's time. It is, also for files that start late, and this uncovered that the duration of step 2.7 was too short for such files.
 - **Found by a test of the disk limit, a mistake from step 2.7:** if a program ended by itself in the moment it was to be stopped, macOS refused the signal and that error hid the real reason. A shutdown could have been taken for a disk problem. Fixed.
 - **Found only on Linux:** its older ffmpeg reports a success for a damaged video with most pictures missing. The step now compares what the file contains with what was seen, and does not ask ffmpeg.
+- **CI failed although everything passed locally.** Two test files looked for ffprobe while they were loaded. The end-to-end job loads them too, and has no ffmpeg; the local Linux image had it. The tests now look for it when they run, and the end-to-end tests are run locally in an image without it. The product code was not affected.
 - **Found in the last review:** a limit of 5% alone would have accepted 31 missing seconds in a row, or 36 minutes cut off a video of twelve hours. A limit for a row of seconds was added, and the missing seconds are now saved.
 - **Lesson:** a new setting with a path needs a value of its own in the tests from the first run. One run wrote two test pictures to `data/evidence`, a directory that did not exist before; they were removed. Now a test that points there fails at once, and at the end of every run the whole `data` directory is compared with its state at the start (`tests/conftest.py`).
 

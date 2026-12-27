@@ -5,12 +5,12 @@
 > Changing an approved decision requires approval.
 > Open decisions are listed in [Section 16](#16-open-decisions). [Section 17](#17-long-term-direction) is long-term direction, not part of the approved implementation plan.
 >
-> **Implementation status (as of 2026-12-26).** The step-by-step record is in [PROCESS.md](PROCESS.md).
+> **Implementation status (as of 2026-12-27).** The step-by-step record is in [PROCESS.md](PROCESS.md).
 > - **Phase 0: complete**, committed and green in GitHub Actions.
 > - **Phase 1, steps 1.1 to 1.9: complete**, committed and green in GitHub Actions (latest commit `52f078e`): the `core` schema migrations, the domain model, persistence, local file storage, upload validation, the upload service, the upload endpoint (Section 11.5), the catalog endpoints `GET /api/v1/videos` and `GET /api/v1/videos/{id}` (Section 11.6) and the content endpoint `GET` and `HEAD /api/v1/videos/{id}/content` with HTTP Range (Sections 8.1 and 11.7).
 > - **Phase 1, step 1.10: complete**, committed and green in GitHub Actions (latest commit `280cdc2`): the final verification, plus the backend's JSON logs and `X-Request-ID` (Section 14.2).
 > - **Phase 1, step 1.11 (web frontend): approved on 2026-12-26, implemented.** Its design is in [FRONTEND.md](FRONTEND.md). Steps 1.12 and 1.13 (Sections 11.8, 11.10 and 11.11) followed. Committed and green in GitHub Actions (`23220d2`). **Phase 1 is complete.**
-> - **Phase 2: in progress** (plan approved on 2026-12-27). Its 22 steps are in [PROCESS.md](PROCESS.md#phase-2--background-processing-and-indexing); the decisions made with it are in Section 5.7.
+> - **Phase 2: in progress** (plan approved on 2026-12-27). Built: steps 2.1 to 2.10, the ai-service's side up to the visual evidence (Sections 5.4, 5.5, 6.2, 6.3 and 11.9). Not built: speech, text and embeddings, saving the segments, and everything in the backend and the frontend. Its 22 steps are in [PROCESS.md](PROCESS.md#phase-2--background-processing-and-indexing); the decisions made with it are in Section 5.7.
 > - **Phases 3 to 7: not started.** The ai-service skeleton and its health checks were delivered early, in Phase 0. Everything else this document says about them is design.
 
 ## Table of Contents
@@ -243,16 +243,16 @@ flowchart TB
 ```
 ai-service/
 ├── app/
-│   ├── main.py              FastAPI app factory (later: lifespan to load models and start the worker)
+│   ├── main.py              FastAPI app factory; starts and stops the worker (later: loads the models)
 │   ├── api/                 routers + Pydantic request/response schemas
 │   ├── core/                settings (pydantic-settings), logging, error types
 │   ├── db/                  engine factory, declarative base and tables (schema 'retrieval'), readiness probe, Alembic options
-│   ├── jobs/                intake service, worker loop, startup recovery
-│   ├── indexing/            pipeline orchestration + one module per step
+│   ├── jobs/                the job and its rules, intake service, worker loop with recovery, single-worker lock
+│   ├── indexing/            pipeline orchestration + one or a few modules per step, and running ffmpeg safely
 │   ├── retrieval/           query encoding, vector search, full-text search, fusion
 │   ├── agent/               LangGraph state, nodes, tools, graph builder
 │   ├── ml/                  encoder / ASR / OCR / moment-model wrappers behind Protocols
-│   └── repositories/        DB access for the 'retrieval' schema
+│   └── repositories/        DB access for the 'retrieval' schema (retrieval/, agent/ and ml/ do not exist yet)
 ├── alembic/ + alembic.ini   migrations for the 'retrieval' schema only (no URL stored in alembic.ini)
 ├── training/                offline training & evaluation package (CLI only)
 ├── tests/
@@ -485,7 +485,7 @@ RETURNING *;
 
 ### 5.7 Decisions approved with the Phase 2 plan
 
-> **Status: approved on 2026-12-27. Not built.** The details are settled in the step that builds each one. Where this section differs from Sections 5.2, 5.3 or 11.10, this section applies.
+> **Status: approved on 2026-12-27.** Built: `ffmpeg` and `ffprobe` as requirements (step 2.7). The other decisions concern the backend and the frontend and are not built. The details are settled in the step that builds each one. Where this section differs from Sections 5.2, 5.3 or 11.10, this section applies.
 
 | Decision | Why |
 |----------|-----|
@@ -494,7 +494,7 @@ RETURNING *;
 | **A job may finish between two polls.** The poller then sees `SUCCEEDED` or `FAILED` while the job is still `SUBMITTED`. It records both transitions, through `PROCESSING`, in one transaction. | The transition table stays as it is, and no job gets stuck |
 | **Deleting a video does not wait for the ai-service.** The rows and the files are deleted as in Section 11.10. In the same transaction the backend records, in a small table, that the ai-service still has data of this video to remove, and repeats the request until it succeeds. | Deleting works while the ai-service is off, and no derived data is forgotten |
 | **Stand-in results are not called "Ready".** Until Phase 3 the interface shows an `INDEXED` video as "Processed". | Nothing can be searched yet |
-| **`ffmpeg` and `ffprobe` are system requirements** of the ai-service and of CI. | The Probe step, the thumbnail and the keyframes need a media decoder |
+| **`ffmpeg` and `ffprobe` are system requirements** of the ai-service and of CI. | The Probe step, the thumbnail and the visual evidence need a media decoder |
 
 ---
 
@@ -526,7 +526,7 @@ sequenceDiagram
 
     Note over A: worker: TX1 claim · COMMIT<br/>no transaction open while processing
     A->>FS: read video (read-only)
-    A->>A: probe → segment → keyframes →<br/>visual embed → OCR → ASR → text embed
+    A->>A: probe → thumbnail → visual evidence → segments →<br/>visual embed → OCR → ASR → text embed
     A->>DB: TX2: replace retrieval.segments<br/>+ index_jobs → SUCCEEDED
 
     loop poller, until terminal state
@@ -610,7 +610,7 @@ Each step is a small class/function with a clear input/output, so it can be unit
 
 *Later, only if measured to be better:* boundaries at changes of slide or scene; boundaries at sentences or topics, which need the real transcript of Phase 3. Chapters shown to the user are a feature of their own (Section 17.3).
 
-**OCR cost note:** OCR on every keyframe can be the slowest step. It reuses the keyframes from step 3 (no extra decoding), and the sampling rate for OCR is configurable separately if needed — tuned by measurement.
+**OCR cost note:** OCR on every kept picture can be the slowest step. It reuses the pictures from step 3 (no extra decoding), and the sampling rate for OCR is configurable separately if needed — tuned by measurement.
 
 ### 6.3 Evidence, segments and topics
 
@@ -762,7 +762,7 @@ Two modes share the same retrieval core. **Baseline mode comes first** and is th
 
 | Modality | Source | Search method | Good for |
 |----------|--------|---------------|----------|
-| Visual | keyframes | vector (CLIP text → image space) | "a dog running on a beach" |
+| Visual | kept pictures | vector (CLIP text → image space) | "a dog running on a beach" |
 | Speech — semantic | ASR transcript | vector (text embedding) | paraphrased spoken content |
 | Speech — lexical | ASR transcript | full-text (`tsvector`) | exact spoken words, names |
 | On-screen text — semantic | OCR | vector (text embedding) | paraphrased slide/caption content |
@@ -1003,6 +1003,25 @@ erDiagram
         timestamptz started_at
         text error_message
         timestamptz created_at
+        int duration_ms
+        timestamptz retry_at
+        text evidence_settings
+        int evidence_until_ms
+        int_array evidence_missing_seconds
+    }
+    INDEX_JOBS ||--o| THUMBNAILS : has
+    THUMBNAILS {
+        uuid job_id PK, FK
+        bytea jpeg "at most 1 MB"
+    }
+    INDEX_JOBS ||--o{ VISUAL_EVIDENCE : has
+    VISUAL_EVIDENCE {
+        uuid job_id PK, FK
+        int time_ms PK "also the name of the file"
+        int observed_until_ms
+        int width
+        int height
+        int size_bytes
     }
     SEGMENTS {
         bigint id PK
@@ -1021,7 +1040,7 @@ erDiagram
     }
 ```
 
-(`VIDEOS`/`INGESTION_JOBS` are in `core`; `INDEX_JOBS`/`SEGMENTS` are in `retrieval`.)
+(`VIDEOS`/`INGESTION_JOBS` are in `core`; the other tables are in `retrieval`. `core.folders` is described in Section 11.8.)
 
 **Indexes that the job logic depends on:**
 

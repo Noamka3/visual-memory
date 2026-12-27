@@ -46,6 +46,8 @@ A user provides video content they are allowed to use. The system then understan
 
 The system should understand the content itself. It should not depend on file names, descriptions, thumbnails or manual tags, nor on keyword matching alone.
 
+**Every kind of video.** The product is for video in general and not only for lectures: films, documentaries, sport, interviews, screen recordings, and videos without sound or with little change. The user never has to say which kind a video is (requirement of 2026-12-27).
+
 **Possible audiences:** students, instructors, content creators, researchers, and organizations with recorded lessons or training material. These are directions to explore, not a decided market position.
 
 ## 3. Capabilities and their status
@@ -55,7 +57,7 @@ The system should understand the content itself. It should not depend on file na
 | Upload an MP4 or WebM file with a title | **Implemented** as a backend API (Phase 1, step 1.7). Its interface is **implemented** (step 1.11). | ARCHITECTURE 10.3, 10.4, 11.5 |
 | List videos and see their details | **Implemented** as a backend API (Phase 1, step 1.8). Its interface is **implemented** (step 1.11). The details include the video's playback address. | ARCHITECTURE 11.6 |
 | Play a video and seek in it | **Implemented** as a backend API (Phase 1, step 1.9): the stored file, whole or one byte range, which is what a browser's video element needs to play and seek. Its interface is **implemented** (step 1.11). Playback and seeking were checked once in Chrome by an automated browser, not by a person (TESTING.md, "Browser playback check"). | ARCHITECTURE 8.1, 11.7 |
-| Background indexing with a visible status | **Approved** (Phase 2) | ARCHITECTURE 5, 6 |
+| Background indexing with a visible status | **Approved** (Phase 2). Being built: the ai-service processes jobs, but the backend sends none yet, so nothing is visible. | ARCHITECTURE 5, 6 |
 | Search by what is seen, said or written on screen | **Approved** (Phase 3) | ARCHITECTURE 7.1, 7.2 |
 | Jump from a search result to its timestamp | **Approved** (Phase 3, minimal demo player) | ARCHITECTURE 8.2, 8.3 |
 | Measured retrieval quality | **Approved** (Phase 4) | ARCHITECTURE 9.1, 9.2 |
@@ -65,7 +67,7 @@ The system should understand the content itself. It should not depend on file na
 | Rename a video | **Implemented** (Phase 1, step 1.13) | UC-16; ARCHITECTURE 11.11 |
 | Find a video by its title | **Implemented** (Phase 1, step 1.13) | ARCHITECTURE 11.10 |
 | Organize videos in courses and folders | **Implemented** (Phase 1, step 1.12) | UC-19; ARCHITECTURE 11.8 |
-| A video's picture and length, prepared once by the server | **Approved** (Phase 2). Until then the browser reads them from the video. | ARCHITECTURE 11.9 |
+| A video's picture and length, prepared once by the server | **Approved** (Phase 2). The ai-service already prepares them; until they reach the interface the browser reads them from the video. | ARCHITECTURE 11.9 |
 | Transcript view | **Future** | ARCHITECTURE 17.3 |
 | Summary, topics and chapters | **Future** | ARCHITECTURE 17.3 |
 | Web application: library, upload and playback | **Implemented** (Phase 1, step 1.11) | FRONTEND |
