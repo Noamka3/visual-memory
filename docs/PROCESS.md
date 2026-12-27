@@ -497,6 +497,15 @@ The decisions approved with the plan are in ARCHITECTURE.md, Section 5.7. The pl
 - **Requests from a web page to the local service:** FastAPI reads a body as JSON only when its content type says so, which a page cannot send to another origin without permission. The tests cover a text body and a body without a content type; the second was added after a deliberate defect was not caught.
 - **Known limits, unchanged:** the internal API has no authentication and the connection to PostgreSQL is not encrypted. Both are acceptable only while everything runs on one computer (ARCHITECTURE §11.3 and §17.7). Known vulnerabilities in the installed packages were not checked.
 
+#### Upload security review
+
+Requested by the developer on 2026-12-27, before the worker starts to open uploaded files. Made-up attacks were sent to the backend jar with a throwaway database and storage.
+
+- **Held:** programs, archives, scripts, HTML, SVG, PDF and Matroska files named `.mp4`; empty, oversized and cut-off uploads; path traversal and shell characters in the file name; SQL and HTML in the title. Refused uploads left no file. A file with a valid MP4 start and hidden HTML is accepted, as designed (ARCHITECTURE §10.3), and is served only as `video/mp4` with `nosniff`.
+- **Found and fixed: another website could upload a video** through the user's browser. Fixed with `CrossSiteRequestFilter` (ARCHITECTURE §11.3). In a real browser the attack got `201` before the fix and `403` after it.
+- **Still open:** a file built to attack the decoder matters from step 2.7 on, which must limit the time, the network and the files that `ffprobe` and `ffmpeg` can use. There is no limit on the number of uploads (ARCHITECTURE §17.7).
+- **Lesson:** a service that listens only on the local computer is still reachable by every page open in the browser on that computer.
+
 ---
 
 ## Product direction (recorded 2026-12-22)

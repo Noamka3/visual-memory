@@ -224,7 +224,7 @@ What a run does:
    - **video upload:** `POST /api/v1/videos` stores the file and both rows; a rejected upload stores nothing;
    - **catalog and playback:** the upload's `Location` leads to its details, and its `playbackUrl` returns the same bytes, whole and in ranges; a second backend with a 96 MB heap uploads and plays back a 384 MB video (see "Content API tests");
    - **the whole life of two videos** (`test_backend_video_lifecycle_e2e.py`): one continuous scenario on a database and a storage directory of its own (see below);
-   - **the frontend in a browser** (`test_frontend_browser_e2e.py`): two scenarios, see below.
+   - **the frontend in a browser** (`test_frontend_browser_e2e.py`): two user scenarios, see below, and an upload sent by a page of another site, which the backend must refuse.
 5. Searches every service's log for the run's random passwords when the process stops, in the text as written and in every value decoded from the backend's JSON lines, and only then redacts it.
 
 Details:

@@ -1039,6 +1039,7 @@ upload(title, contentType, stream)
   - *invalid response:* unexpected non-`5xx` status, non-JSON content, a body above the limit, any parse error (syntax, encoding, shape, unknown enum value) and any inconsistency between body and status.
 
   Each failure is logged exactly once with a fixed description. Response bodies are untrusted: never logged and never copied into exception messages.
+- **Changes from another website are refused (backend, 2026-12-27).** A browser sends a form with a file to any address without asking first, so a page the user visits could upload videos into the library (CSRF). `CrossSiteRequestFilter` refuses `POST`, `PUT`, `PATCH` and `DELETE` with `403 FORBIDDEN` when a browser sent them, which `Sec-Fetch-Site` or `Origin` shows, unless `Sec-Fetch-Site` is `same-origin`. Programs that are not browsers send neither header and are accepted. Consequences: the site and the API must share one origin, as they do through Vite's proxy, and a browser too old to send `Sec-Fetch-Site`, or a site served over plain HTTP from another computer, cannot make changes. Reading is not filtered: without CORS headers, a browser does not show the answers to another site. This is not authentication (Section 17.7).
 - **Security (minimal, for now):** ai-service is reachable only on the internal Docker network; a shared internal token header is added when anything runs outside localhost.
 
 ### 11.4 Readiness timeout budget (ai-service → PostgreSQL)

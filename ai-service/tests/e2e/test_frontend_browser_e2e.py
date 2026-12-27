@@ -15,7 +15,7 @@ from playwright.sync_api import Page, expect, sync_playwright
 
 from tests.conftest import unused_local_port
 from tests.e2e.conftest import REPOSITORY_DIR, RunningService, base_environment, running, secrets_of, wait_until_up
-from tests.e2e.video_api import MP4_HEADER, multipart, upload
+from tests.e2e.video_api import MP4_HEADER, get, multipart, upload
 from tests.integration.conftest import IsolatedDatabase
 
 pytestmark = pytest.mark.e2e
@@ -130,3 +130,24 @@ def test_a_video_is_renamed_moved_found_and_deleted(
     expect(page.get_by_text("עצי AVL was deleted")).to_be_visible()
     expect(video_link).to_have_count(0)
     assert not stored_file.exists()
+
+
+def test_a_page_of_another_site_cannot_upload_a_video(page: Page, backend: RunningService) -> None:
+    """The page sends a form straight to the backend, which has another address than the site.
+
+    A browser sends such a form without asking the server first, so the server itself must refuse it.
+    """
+    with page.expect_response(f"{backend.base_url}/api/v1/videos") as refusal:
+        page.evaluate(
+            """async ({ address, header }) => {
+                const form = new FormData()
+                form.append('title', 'From another site')
+                form.append('file', new File([new Uint8Array(header)], 'a.mp4', { type: 'video/mp4' }))
+                await fetch(address, { method: 'POST', body: form, mode: 'no-cors' })
+            }""",
+            {"address": f"{backend.base_url}/api/v1/videos", "header": list(MP4_HEADER)},
+        )
+
+    assert refusal.value.status == 403
+    _, _, found = get(backend.base_url, "/api/v1/videos?title=another")
+    assert found["totalItems"] == 0
