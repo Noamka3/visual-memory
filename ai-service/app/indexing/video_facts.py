@@ -31,6 +31,8 @@ class VideoFacts:
     """
 
     duration_ms: int
+    # Which stream of the file is the picture: the file can hold sound and a cover picture too.
+    stream_index: int
     # The size as the viewer sees it, after the rotation.
     width: int
     height: int

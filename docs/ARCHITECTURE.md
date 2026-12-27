@@ -589,7 +589,7 @@ Each step is a small class/function with a clear input/output, so it can be unit
 - ffprobe runs with the rights of the service. It is told to open only this file, but the system does not enforce that.
 - If the service itself is killed (`SIGKILL`), a running ffprobe is not ended with it. Checked with the real service: the program went on running while the restarted worker processed the same video. For ffprobe this costs only computer time, because it writes nothing and its output has no reader any more, but its time limit is gone with the service. Linux can end a child with its parent, macOS cannot, and a portable solution needs a supervising process. Step 2.21 decides and tests this; a step that writes files must not assume that it is alone.
 - **A disk that hangs.** A program that waits for such a disk may not react even to `SIGKILL`. The worker waits 5 s for it to end, logs a warning and goes on; the system ends the program when the disk answers. Finding the file and asking for its size happen in the service itself and have no time limit. On a local disk this does not matter; it has to be solved before the storage moves to a network.
-- One video can occupy the worker for about 11 minutes at worst (30 s for the facts, 5 minutes for a scan, 5 minutes to read the file).
+- One video can occupy the worker for about 12 minutes at worst (30 s for the facts, 5 minutes for a scan, 5 minutes to read the file, 1 minute for the thumbnail).
 - If the storage is away for longer than about a minute, each job that is tried in that time uses up its three attempts and fails.
 - A child process that ffprobe left running after it ended normally would not be noticed. ffprobe starts none.
 
@@ -805,7 +805,7 @@ flowchart LR
 | Schema | Owner (only writer) | Tables (initial) | Migrations |
 |--------|---------------------|------------------|-----------|
 | `core` | backend | `videos`, `ingestion_jobs` | Flyway (in backend) |
-| `retrieval` | ai-service | `index_jobs`, `segments` | Alembic (in ai-service) |
+| `retrieval` | ai-service | `index_jobs`, `segments`, `thumbnails` | Alembic (in ai-service) |
 
 - Each service connects with its **own DB user** that has write access only to its schema.
 - **No cross-schema joins or foreign keys.** Services refer to each other's data only by `video_id` / `job_id` (UUIDs), and talk through REST.
@@ -1447,7 +1447,7 @@ Database failures, the problem format and the logging rules are those of Section
 
 ### 11.9 Thumbnail and duration from the server
 
-> **Status: approved on 2026-12-26 as part of Phase 2. Not built.** Until then the browser reads both from the video file (`VideoThumbnail` in the frontend).
+> **Status: approved on 2026-12-26 as part of Phase 2.** Choosing and keeping the picture in the ai-service is built (step 2.8). The internal endpoint and the transfer to the backend come in step 2.13, showing it in step 2.19. Until then the browser reads both from the video file (`VideoThumbnail` in the frontend).
 
 **Why.** Today every visit makes the browser open the video itself and seek in it, which is slow for a large file and is repeated for every card. A frame saved once is a small image that the browser can keep.
 
@@ -1457,7 +1457,24 @@ Database failures, the problem format and the logging rules are those of Section
 2. The job's status answer says that they are ready. The backend, which already polls it, fetches the image from a new internal endpoint, `GET /v1/index-jobs/{jobId}/thumbnail`.
 3. The backend checks its size (at most 1 MB) and its JPEG signature, stores it, and saves `duration_ms` and the thumbnail's key in one transaction.
 
-**Which frame.** Many videos open with a dark screen. The step looks at 10%, 25% and 50% of the duration and takes the first frame that is not almost black; if all are, the last one. The image is a JPEG, 640 pixels wide, in the video's own proportions.
+**Which frame** *(changed on 2026-12-27, approved; before, it was the first of three frames that was not almost black).* `ThumbnailMaker` (`app/indexing/thumbnail_maker.py`):
+
+1. ffmpeg takes one frame at 5%, 10%, 25%, 50% and 75% of the duration. Positions less than half a second after the one before are left out, and of a video of up to one second only the beginning is used.
+2. Each is made grey and fitted into 320 x 320, so all are judged at the same size.
+3. Frames with a contrast (standard deviation) or an average brightness below 5 (of 255) are refused. Contrast does most of the work: a good dark slide can be darker than a fade that shows nothing. There is no upper brightness, because a good white slide can average 254.
+4. The sharpest one wins, by the variance of the Laplacian; the earlier one if two are equal. There is no minimum: a soft picture is better than none.
+5. ffmpeg takes the same position again as a JPEG, at most 640 pixels wide and 1280 high, upright, in the video's proportions and never enlarged. If it is larger than 1 MB (1,000,000 bytes), two lower qualities are tried.
+
+The two thresholds are starting values from a few examples, no guarantee of a good picture. Sharpness prefers a slide full of text to a face, and strong noise counts as detail. The measures are plain Python: about 10 ms for a frame, with the same result as OpenCV, which would add about 91 MB with NumPy. To be reconsidered if Phase 3 needs NumPy anyway.
+
+*Limits:* 20 s for each run (`FFMPEG_TIMEOUT_SECONDS`) and 60 s for the whole thumbnail (`THUMBNAIL_MAX_SECONDS`), of which the time of one run is kept for the JPEG. ffmpeg runs under the rules of the Probe step (Section 6.2) and answers into memory: there are no temporary files.
+
+*Points that are not square.* The file's claim (SAR) is taken into account between 1:10 and 10:1 and otherwise ignored. The picture is resized in one step. Measured on the developer's Mac: stretching first and shrinking afterwards used up to 1.5 GB for a 4096 x 2160 video with a false SAR, one step 155 MB. *Not limited:* what decoding itself needs, about 520 MB for one 8192 x 4320 frame, and a stream that changes its size after the beginning, which the Probe step does not see. A real limit on memory needs a container.
+
+**Where it waits.** `retrieval.thumbnails` (migration `0004`): `job_id` and `jpeg`, 1 to 1,000,000 bytes, checked by the service and again by the database. A repeated attempt of the job replaces the row, and leaves it as it is if it finds no picture. It is saved in its own short transaction, together with the job's row and only while the job runs.
+
+- *Ownership:* the ai-service owns this copy, the backend the final one in its storage.
+- *Retention:* the row is needed only until the backend has stored the picture. Nothing removes it yet. Step 2.13 decides how the ai-service learns of the transfer; step 2.18 removes it with the video's other data. Until then every job keeps at most 1 MB. Removing the job removes it.
 
 **Data.** `videos.thumbnail_key`, `NULL` until the image exists; the file is `thumbnails/<video id>.jpg` in the same storage.
 
@@ -1465,7 +1482,7 @@ Database failures, the problem format and the logging rules are those of Section
 - `thumbnailUrl` in the list and in the details: `null`, or `/api/v1/videos/{id}/thumbnail`.
 - `GET /api/v1/videos/{id}/thumbnail`: `200` with `image/jpeg`, and a cache header so that the browser does not ask again on every visit; `404 THUMBNAIL_NOT_AVAILABLE` while there is none.
 
-**Failures.** A video without a usable frame (for example, sound only) is still indexed: a missing thumbnail never fails the job. The frontend then shows the icon, as today. While `thumbnailUrl` is `null`, it keeps reading the frame from the video.
+**Failures.** A video without a usable frame is still indexed: a missing thumbnail never fails the job, whether no frame was suitable or ffmpeg failed. A shutdown puts the job back, and a database that cannot save the result is a temporary problem. *Known limit:* if the disk fails for a moment, just while the thumbnail is made, the video stays without one. The frontend then shows the icon, as today. While `thumbnailUrl` is `null`, it keeps reading the frame from the video.
 
 **Alternatives.** Running `ffmpeg` in the backend would give the image right after the upload, but puts a decoder for untrusted files into the service that holds the database and the storage. Letting the browser send a frame with the upload needs no decoder, but the server would have to trust the client's image, and other clients would send none.
 

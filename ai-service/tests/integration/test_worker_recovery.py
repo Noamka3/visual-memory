@@ -2,6 +2,7 @@
 
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from dataclasses import replace
 from datetime import timedelta
 from threading import Timer
 
@@ -10,7 +11,7 @@ from sqlalchemy import Engine, text
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.jobs.errors import ProcessingError, ProcessingStoppedError
+from app.jobs.errors import ProcessingError, ProcessingStoppedError, TemporaryProcessingError
 from app.jobs.index_job import INTERRUPTED_TOO_OFTEN, IndexJob, JobStatus
 from app.jobs.worker import IndexJobWorker
 from app.repositories.index_job_repository import IndexJobRepository
@@ -41,11 +42,13 @@ class LostConnection:
         self._broken_transaction = transaction
         self._is_saved = is_saved
         self._transactions = 0
+        self.was_lost = False
 
     @contextmanager
     def begin(self) -> Iterator[Session]:
         self._transactions += 1
         is_broken = self._transactions == self._broken_transaction
+        self.was_lost = self.was_lost or is_broken
         connection_lost = OperationalError("COMMIT", {}, Exception("connection lost"))
         with self._sessions.begin() as session:
             yield session
@@ -159,12 +162,17 @@ def test_failed_connections_and_recoveries_are_not_attempts(sessions: sessionmak
     ],
 )
 def test_an_uncertain_outcome_is_settled_without_processing_again(
-    sessions: sessionmaker[Session], action: Callable[[IndexJob], None], expected_status: JobStatus, is_saved: bool
+    sessions: sessionmaker[Session],
+    action: Callable[[IndexJob], None],
+    expected_status: JobStatus,
+    is_saved: bool,
 ) -> None:
     job = add_job(sessions)
     processor = Processor(action)
 
-    run_cycles(IndexJobWorker(LostConnection(sessions, OUTCOME, is_saved=is_saved), processor))
+    lost_connection = LostConnection(sessions, OUTCOME, is_saved=is_saved)
+    run_cycles(IndexJobWorker(lost_connection, processor))
+    assert lost_connection.was_lost
 
     assert len(processor.jobs) == 1
     assert stored(sessions, job).status == expected_status
@@ -189,6 +197,40 @@ def test_after_an_uncertain_claim_the_job_is_processed_once(
     assert len(processor.jobs) == 1
     assert stored(sessions, job).status == JobStatus.SUCCEEDED
     assert stored(sessions, job).attempts == attempts
+
+
+@pytest.mark.parametrize("is_saved", [True, False], ids=["saved", "not saved"])
+@pytest.mark.parametrize(
+    ("error", "expected_status"),
+    [
+        (ProcessingError("Damaged."), JobStatus.FAILED),
+        (TemporaryProcessingError("The disk is away."), JobStatus.QUEUED),
+        (ProcessingStoppedError(), JobStatus.QUEUED),
+        (ValueError("a mistake in the code"), JobStatus.FAILED),
+    ],
+    ids=["failure", "temporary problem", "shutdown", "unexpected error"],
+)
+def test_what_was_found_before_an_early_end_survives_a_lost_connection(
+    sessions: sessionmaker[Session], error: Exception, expected_status: JobStatus, is_saved: bool
+) -> None:
+    """The worker started with a job without a duration. That old state must not come back."""
+    job = add_job(sessions)
+
+    def save_progress_and_end_early(running: IndexJob) -> None:
+        with sessions.begin() as session:
+            IndexJobRepository(session).save_if_running(replace(running, duration_ms=2000, current_step="thumbnail"))
+        raise error
+
+    lost_connection = LostConnection(sessions, OUTCOME, is_saved=is_saved)
+    worker = IndexJobWorker(lost_connection, Processor(save_progress_and_end_early))
+    worker.run_once()
+    worker._save_the_end()
+
+    assert lost_connection.was_lost
+    saved = stored(sessions, job)
+    assert (saved.status, saved.duration_ms) == (expected_status, 2000)
+    if expected_status == JobStatus.FAILED:
+        assert saved.current_step == "thumbnail"
 
 
 def test_an_outcome_the_database_refuses_does_not_block_the_queue(sessions: sessionmaker[Session]) -> None:
@@ -222,7 +264,7 @@ def test_an_attempt_is_given_back_only_once(sessions: sessionmaker[Session], is_
 
     worker.run_once()
     for _ in range(3):
-        worker._save_finished_job()
+        worker._save_the_end()
 
     assert stored(sessions, job).status == JobStatus.QUEUED
     assert stored(sessions, job).attempts == 2, "two interrupted attempts, and the third was given back"

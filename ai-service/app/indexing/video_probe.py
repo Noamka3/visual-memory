@@ -7,7 +7,13 @@ from collections.abc import Callable
 from pathlib import Path
 from threading import Event
 
-from app.indexing.external_program import ProgramTimeoutError, run_program
+from app.indexing.external_program import (
+    SAFE_INPUT,
+    LimitedOutput,
+    OutputTooLargeError,
+    ProgramTimeoutError,
+    run_program,
+)
 from app.indexing.packet_timeline import PacketTimeline, parse_seconds
 from app.indexing.video_facts import (
     AudioTrack,
@@ -28,8 +34,6 @@ MAX_ANSWER_BYTES = 1_000_000
 SCAN_BASE_SECONDS = 30
 SCAN_BYTES_PER_EXTRA_SECOND = 10_000_000
 
-# Only local files, and only the two formats the backend accepts ("mov" reads MP4, "matroska" reads WebM).
-SAFE_INPUT = ["-protocol_whitelist", "file", "-format_whitelist", "mov,matroska"]
 FACTS = (
     "format=duration"
     ":stream=index,codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate,channels,duration"
@@ -85,6 +89,7 @@ class VideoProbe:
         is_on_its_side = rotation in (90, 270)
         return VideoFacts(
             duration_ms=duration_ms,
+            stream_index=picture["index"],
             width=height if is_on_its_side else width,
             height=width if is_on_its_side else height,
             rotation=rotation,
@@ -104,17 +109,14 @@ class VideoProbe:
         )
 
     def _ask_for_facts(self, video: Path, stop_requested: Event) -> dict:
-        answer = bytearray()
-
-        def collect(piece: bytes) -> None:
-            if len(answer) + len(piece) > MAX_ANSWER_BYTES:
-                raise ProcessingError(DAMAGED)
-            answer.extend(piece)
-
+        answer = LimitedOutput(MAX_ANSWER_BYTES)
         options = ["-show_error", "-show_entries", FACTS, "-of", "json"]
-        self._run_ffprobe(options, video, self._timeout_seconds, collect, stop_requested)
         try:
-            facts = json.loads(answer)
+            self._run_ffprobe(options, video, self._timeout_seconds, answer.add, stop_requested)
+        except OutputTooLargeError:
+            raise ProcessingError(DAMAGED) from None
+        try:
+            facts = json.loads(answer.content)
         except ValueError:
             # ffprobe answers in JSON about every file, so it did not run properly.
             raise TemporaryProcessingError(NOT_READABLE_NOW) from None

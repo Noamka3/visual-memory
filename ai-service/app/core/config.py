@@ -66,6 +66,11 @@ class Settings(BaseSettings):
     ffprobe_timeout_seconds: float = Field(default=30.0, ge=1, le=300)
     ffprobe_scan_max_seconds: float = Field(default=300.0, ge=30, le=300)
 
+    # ffmpeg takes the thumbnail in several short runs: the limit for one run, and for all together.
+    ffmpeg_program: str = "ffmpeg"
+    ffmpeg_timeout_seconds: float = Field(default=20.0, ge=1, le=60)
+    thumbnail_max_seconds: float = Field(default=60.0, ge=2, le=300)
+
     # Readiness budget: the whole probe must finish well before the backend's read timeout (5 s).
     db_readiness_timeout_seconds: float = Field(default=3.0, gt=0, le=30)
     db_readiness_statement_timeout_ms: int = Field(default=1000, ge=1, le=30000)
@@ -84,4 +89,10 @@ class Settings(BaseSettings):
             raise ValueError("DB_CONNECT_TIMEOUT_SECONDS must be shorter than DB_READINESS_TIMEOUT_SECONDS")
         if self.db_readiness_statement_timeout_ms >= self.db_readiness_timeout_seconds * 1000:
             raise ValueError("DB_READINESS_STATEMENT_TIMEOUT_MS must be shorter than DB_READINESS_TIMEOUT_SECONDS")
+        return self
+
+    @model_validator(mode="after")
+    def _thumbnail_budget_must_leave_time_for_the_jpeg(self) -> Self:
+        if self.thumbnail_max_seconds < 2 * self.ffmpeg_timeout_seconds:
+            raise ValueError("THUMBNAIL_MAX_SECONDS must be at least twice FFMPEG_TIMEOUT_SECONDS")
         return self

@@ -327,6 +327,13 @@ Approved on 2026-12-26 (ARCHITECTURE 11.10 and 11.11).
   - **Run:** the jar built from the sources of `23220d2`, on port 8091, with `BACKEND_DB_PASSWORD` and a temporary storage directory. Flyway applied V3; liveness, readiness and db were `UP`.
   - **Verified afterwards:** `core.folders` and `videos.folder_id` exist with their constraints and indexes; `ai_app` has no `USAGE` on `core`; `PUBLIC` has no grants on its tables. The log had no error and none of the three passwords.
 
+- **2026-12-27: Alembic `0001` and `0002` applied (approved by the user)**, after the backup `visual_memory-before-ai-tables-20261227-103110.dump`.
+- **2026-12-27: Alembic `0003` applied (approved by the user).**
+  - **Rehearsed first** on a throwaway copy with made-up jobs: a migration that fails in the middle left version `0002` and the data as they were; the real one, `downgrade` and a restore from a backup each kept the data identical.
+  - **Checked first:** version `0002`, no connections, no videos, jobs or folders.
+  - **Backup:** `data/backups/visual_memory-before-0003-20261227-122638.dump` (git-ignored), restored into a throwaway database without a network and compared.
+  - **Verified afterwards:** version `0003`, both columns and their rules, existing data identical, owner and privileges unchanged; the ai-service started and was ready; no password in the logs.
+
 ### Lessons
 
 #### Steps 1.11 to 1.13
@@ -449,7 +456,7 @@ The decisions approved with the plan are in ARCHITECTURE.md, Section 5.7. The pl
 | [2.5](#25-the-worker) | Running jobs | Worker that takes jobs from the queue and runs them in the background | implemented |
 | [2.6](#26-recovery) | Running jobs | Recovery of jobs cut off by a crash or a restart | implemented |
 | [2.7](#27-reading-the-videos-facts) | Processing a video | Reading the video's facts with FFprobe: duration, resolution, frame rate, sound; a time limit for every external program | implemented |
-| 2.8 | Processing a video | Taking the thumbnail | not started |
+| [2.8](#28-choosing-the-thumbnail) | Processing a video | Choosing and keeping the thumbnail | implemented |
 | 2.9 | Processing a video | Dividing the video into segments | not started |
 | 2.10 | Processing a video | Taking keyframes from the segments | not started |
 | 2.11 | Processing a video | Pipeline with stand-ins for ASR, OCR and embeddings | not started |
@@ -516,7 +523,7 @@ The rules are in ARCHITECTURE §5.5, "As built in step 2.6". `IndexJob.recover` 
 
 #### 2.7 Reading the video's facts
 
-The design, the limits and what is not enforced are in ARCHITECTURE §6.2, "The Probe step as built". Migration `0003_add_job_duration_and_retry_time.py` adds `index_jobs.duration_ms` and `retry_at`.
+Complete: `d9bf272`, green in [run 52093848201](https://github.com/Noamka3/visual-memory/actions/runs/52093848201), and migration `0003` is applied to the development database. The design, the limits and what is not enforced are in ARCHITECTURE §6.2, "The Probe step as built". Migration `0003_add_job_duration_and_retry_time.py` adds `index_jobs.duration_ms` and `retry_at`.
 
 - **Measured before the limits were chosen:** a scan of a real 571 MB WebM took 0.1 s, and one of a made-up 35 MB file with 1.35 million tiny packets 2 s (on the developer's Mac; the files were probably cached).
 - **Changed from the approved plan:**
@@ -531,6 +538,17 @@ The design, the limits and what is not enforced are in ARCHITECTURE §6.2, "The 
   - The full reading of the file ran more often than needed, blamed the video when the disk hung, and could wait without end for a program that does not react to `SIGKILL`. All three were fixed. Measured on the developer's Mac: 571 MB in 0.2 s (probably cached), with less than 1 MB of memory.
 - **Lesson:** a test with a stand-in shows that the code handles an answer, not that the real program ever gives it. Which answers it gives has to be tried with the program itself.
 - **Changed from step 2.2:** a started job has the step `probe` from the beginning, as ARCHITECTURE §5.5 says, so a failure shows where it happened.
+
+#### 2.8 Choosing the thumbnail
+
+The design is in ARCHITECTURE §11.9. `picture_quality.py` measures, `thumbnail_maker.py` chooses, `ThumbnailRepository` saves, migration `0004_create_thumbnails.py` creates the table (not applied to the development database yet).
+
+- **Measured first, on example frames:** brightness alone cannot decide. A dark slide with one line had an average of 9, a slide that was still fading in 25. Contrast separated them (11 and 2.4).
+- **Now saved during the processing:** the duration and the current step, before the thumbnail is made.
+- **Found in the verification that the developer asked for:**
+  - A job that ended early could overwrite its saved duration and step with the old values, if the database was away at that moment. The worker now remembers only the job and the error, and applies the error to the *saved* state of the job, in the same transaction that saves the end.
+  - A false claim about the shape of the points (SAR) made ffmpeg use up to 1.5 GB. See ARCHITECTURE §11.9.
+- **Lesson:** a change in the number of transactions moved the place where the recovery tests cut the connection, and two of them went on passing without testing what their names say. They now also check that the connection was really lost.
 
 #### Upload security review
 

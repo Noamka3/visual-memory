@@ -14,7 +14,7 @@ from sqlalchemy.exc import DataError, IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.jobs.errors import ProcessingError, ProcessingStoppedError, TemporaryProcessingError
-from app.jobs.index_job import INTERRUPTED_TOO_OFTEN, IndexJob
+from app.jobs.index_job import INTERRUPTED_TOO_OFTEN, IndexJob, JobStatus
 from app.repositories.index_job_repository import IndexJobRepository
 
 logger = logging.getLogger(__name__)
@@ -55,8 +55,10 @@ class IndexJobWorker:
         # Jobs may be left over from an earlier process, or from a database failure.
         self._must_recover = True
         self._database_is_available = True
-        # A job that was processed, until the database has confirmed that its outcome is saved.
-        self._finished_job: IndexJob | None = None
+        # The end of the last job, until the database has confirmed that it is saved: the job, and the
+        # error if its processing ended early.
+        self._ended_job: IndexJob | None = None
+        self._ended_with: Exception | None = None
 
     def start(self) -> None:
         self._thread.start()
@@ -73,7 +75,7 @@ class IndexJobWorker:
         Returns False when the worker should rest: no job is waiting, or the database failed.
         """
         try:
-            self._save_finished_job()
+            self._save_the_end()
             if self._must_recover:
                 self.recover_interrupted_jobs()
                 self._must_recover = False
@@ -110,35 +112,52 @@ class IndexJobWorker:
 
         # No transaction is open here, and no database connection is in use: a video can take minutes.
         logger.info("Job %s started, attempt %s", job.id, job.attempts)
-        self._finished_job = self._process(job)
-        self._save_finished_job()
+        self._ended_job, self._ended_with = self._process(job)
+        self._save_the_end()
         return True
 
-    def _process(self, job: IndexJob) -> IndexJob:
+    def _process(self, job: IndexJob) -> tuple[IndexJob, Exception | None]:
+        """Returns the job, with its results if all went well, and otherwise the error."""
         try:
-            return self._processor.process(job, self._stop_requested).succeed()
-        except ProcessingError as failure:
-            return job.fail(str(failure))
-        except ProcessingStoppedError:
-            return job.give_back()
-        except TemporaryProcessingError as problem:
-            logger.warning("Job %s met a temporary problem in attempt %s", job.id, job.attempts)
-            # The time is saved with the job: it holds after a restart, and other jobs can go first.
-            return job.retry_or_fail(self._max_attempts, str(problem), datetime.now(UTC) + self._retry_delay)
+            return self._processor.process(job, self._stop_requested), None
         except Exception as error:  # noqa: BLE001 - one bad video must not stop the worker
-            # Only the type and the place: the text of an unknown error may quote private content.
-            place = "".join(traceback.format_tb(error.__traceback__))
-            logger.error("Job %s failed: %s\n%s", job.id, type(error).__name__, place)
-            return job.fail(UNEXPECTED_FAILURE)
+            is_expected = isinstance(error, ProcessingError | ProcessingStoppedError | TemporaryProcessingError)
+            if is_expected:
+                logger.info("Job %s ended early: %s", job.id, type(error).__name__)
+            else:
+                # Only the type and the place: the text of an unknown error may quote private content.
+                place = "".join(traceback.format_tb(error.__traceback__))
+                logger.error("Job %s failed: %s\n%s", job.id, type(error).__name__, place)
+            return job, error
 
-    def _save_finished_job(self) -> None:
-        """Can be repeated: if an earlier try did save the outcome, the job no longer runs and stays as it is."""
-        if self._finished_job is None:
+    def _save_the_end(self) -> None:
+        """Can be repeated: if an earlier try did save it, the job no longer runs and stays as it is."""
+        if self._ended_job is None:
             return
         with self._sessions.begin() as session:
-            IndexJobRepository(session).save_if_running(self._finished_job)
-        logger.info("Job %s ended: %s", self._finished_job.id, self._finished_job.status)
-        self._finished_job = None
+            repository = IndexJobRepository(session)
+            saved_job = repository.find(self._ended_job.id)
+            if saved_job is not None and saved_job.status == JobStatus.RUNNING:
+                final_job = self._decide_the_end(self._ended_job, saved_job, self._ended_with)
+                repository.save_if_running(final_job)
+                logger.info("Job %s is now %s", final_job.id, final_job.status)
+        self._ended_job, self._ended_with = None, None
+
+    def _decide_the_end(self, processed_job: IndexJob, saved_job: IndexJob, error: Exception | None) -> IndexJob:
+        """After an early end, saved_job counts: it has the step and the results that were reached."""
+        match error:
+            case None:
+                return processed_job.succeed()
+            case ProcessingError():
+                return saved_job.fail(str(error))
+            case ProcessingStoppedError():
+                return saved_job.give_back()
+            case TemporaryProcessingError():
+                # The time is saved with the job: it holds after a restart, and other jobs can go first.
+                retry_at = datetime.now(UTC) + self._retry_delay
+                return saved_job.retry_or_fail(self._max_attempts, str(error), retry_at)
+            case _:
+                return saved_job.fail(UNEXPECTED_FAILURE)
 
     def _handle_database_failure(self, error: SQLAlchemyError) -> None:
         if self._database_is_available:
@@ -149,4 +168,4 @@ class IndexJobWorker:
         is_refused_for_good = isinstance(error, DataError | IntegrityError)
         if is_refused_for_good:
             # The same outcome would be refused again and block the queue. Recovery limits the attempts.
-            self._finished_job = None
+            self._ended_job, self._ended_with = None, None

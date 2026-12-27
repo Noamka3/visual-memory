@@ -82,6 +82,9 @@ def test_settings_reject_a_blank_database_password(monkeypatch: pytest.MonkeyPat
         pytest.param("FFPROBE_TIMEOUT_SECONDS", "301", id="ffprobe limit above the 300 s cap"),
         pytest.param("FFPROBE_SCAN_MAX_SECONDS", "29", id="scan limit below its fixed part of 30 s"),
         pytest.param("FFPROBE_SCAN_MAX_SECONDS", "301", id="scan limit above the 300 s cap"),
+        pytest.param("FFMPEG_TIMEOUT_SECONDS", "0", id="no time for ffmpeg"),
+        pytest.param("FFMPEG_TIMEOUT_SECONDS", "61", id="ffmpeg limit above the 60 s cap"),
+        pytest.param("THUMBNAIL_MAX_SECONDS", "301", id="time for the thumbnail above the 300 s cap"),
         pytest.param("WORKER_IDLE_SECONDS", "0", id="worker that never rests"),
         pytest.param("DB_READINESS_MAX_CONCURRENCY", "0", id="no readiness probe allowed"),
         pytest.param("DB_POOL_TIMEOUT_SECONDS", "0", id="pool timeout of zero"),
@@ -156,3 +159,15 @@ def test_database_host_is_configurable_for_containers(monkeypatch: pytest.Monkey
     monkeypatch.setenv("DB_HOST", "postgres")
 
     assert Settings().db_host == "postgres"
+
+
+@pytest.mark.parametrize(("variable", "value"), [("FFMPEG_TIMEOUT_SECONDS", "31"), ("THUMBNAIL_MAX_SECONDS", "39")])
+def test_the_time_for_a_thumbnail_must_be_enough_for_two_runs(
+    monkeypatch: pytest.MonkeyPatch, variable: str, value: str
+) -> None:
+    """One run for a candidate, and one that is kept for the JPEG."""
+    monkeypatch.setenv("AI_DB_PASSWORD", SECRET)
+    monkeypatch.setenv(variable, value)
+
+    with pytest.raises(pydantic.ValidationError, match="at least twice"):
+        Settings()

@@ -26,6 +26,11 @@ CHECK_INTERVAL_SECONDS = 0.2
 MAX_SECONDS_TO_END = 5
 
 
+# For ffprobe and ffmpeg: only local files, and only the two formats the backend accepts ("mov" reads
+# MP4, "matroska" reads WebM). Without this, a file could name another file or an address to read.
+SAFE_INPUT = ["-protocol_whitelist", "file", "-format_whitelist", "mov,matroska"]
+
+
 class RequiredProgramMissingError(Exception):
     def __init__(self, name: str) -> None:
         super().__init__(f"The program {name} is required and was not found.")
@@ -33,6 +38,27 @@ class RequiredProgramMissingError(Exception):
 
 class ProgramTimeoutError(Exception):
     pass
+
+
+class OutputTooLargeError(Exception):
+    pass
+
+
+class LimitedOutput:
+    """Collects the output of a program, and refuses it as soon as it is too large."""
+
+    def __init__(self, max_bytes: int) -> None:
+        self._max_bytes = max_bytes
+        self._content = bytearray()
+
+    def add(self, piece: bytes) -> None:
+        if len(self._content) + len(piece) > self._max_bytes:
+            raise OutputTooLargeError
+        self._content.extend(piece)
+
+    @property
+    def content(self) -> bytes:
+        return bytes(self._content)
 
 
 def find_required_program(name: str) -> str:

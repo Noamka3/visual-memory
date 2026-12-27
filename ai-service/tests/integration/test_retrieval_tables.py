@@ -203,7 +203,35 @@ def test_the_words_of_a_text_can_be_searched(connection: Connection, text_column
     assert matches("rotation") == 0
 
 
-@pytest.mark.parametrize("table", ["index_jobs", "segments"])
+INSERT_THUMBNAIL = text("INSERT INTO thumbnails (job_id, jpeg) VALUES (:job_id, :jpeg)")
+
+
+def test_a_thumbnail_has_at_most_one_million_bytes(connection: Connection) -> None:
+    """The last line of defence: the service itself refuses larger ones before."""
+    largest, too_large, empty = job(), job(), job()
+    for new_job in (largest, too_large, empty):
+        connection.execute(INSERT_JOB, new_job)
+    connection.execute(INSERT_THUMBNAIL, {"job_id": largest["id"], "jpeg": bytes(1_000_000)})
+
+    for refused, content in ((too_large, bytes(1_000_001)), (empty, b"")):
+        with pytest.raises(IntegrityError) as failure, connection.begin_nested():
+            connection.execute(INSERT_THUMBNAIL, {"job_id": refused["id"], "jpeg": content})
+        assert violated_constraint(failure.value) == "thumbnails_jpeg_size_check"
+
+
+def test_a_thumbnail_belongs_to_a_job_and_goes_with_it(connection: Connection) -> None:
+    with pytest.raises(IntegrityError) as failure, connection.begin_nested():
+        connection.execute(INSERT_THUMBNAIL, {"job_id": uuid4(), "jpeg": b"x"})
+    assert violated_constraint(failure.value) == "thumbnails_job_id_fkey"
+
+    with_thumbnail = job()
+    connection.execute(INSERT_JOB, with_thumbnail)
+    connection.execute(INSERT_THUMBNAIL, {"job_id": with_thumbnail["id"], "jpeg": b"x"})
+    connection.execute(text("DELETE FROM index_jobs"))
+    assert connection.execute(text("SELECT count(*) FROM thumbnails")).scalar_one() == 0
+
+
+@pytest.mark.parametrize("table", ["index_jobs", "segments", "thumbnails"])
 def test_the_backend_role_cannot_read_the_tables(migrated_database: IsolatedDatabase, table: str) -> None:
     backend_url = URL.create(
         "postgresql+psycopg",

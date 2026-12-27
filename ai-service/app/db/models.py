@@ -9,7 +9,7 @@ from typing import Any
 from uuid import UUID
 
 from pgvector.sqlalchemy import Vector
-from sqlalchemy import BigInteger, Computed, DateTime, Identity, Index, Text, UniqueConstraint
+from sqlalchemy import BigInteger, Computed, DateTime, ForeignKey, Identity, Index, Text, UniqueConstraint
 from sqlalchemy.dialects.postgresql import JSONB, TSVECTOR
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -33,6 +33,17 @@ class IndexJobRow(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     duration_ms: Mapped[int | None]
     retry_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class ThumbnailRow(Base):
+    """The chosen picture of a job's video, as a JPEG."""
+
+    __tablename__ = "thumbnails"
+
+    job_id: Mapped[UUID] = mapped_column(
+        ForeignKey("retrieval.index_jobs.id", name="thumbnails_job_id_fkey", ondelete="CASCADE"), primary_key=True
+    )
+    jpeg: Mapped[bytes]
 
 
 class SegmentRow(Base):

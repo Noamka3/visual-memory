@@ -4,20 +4,29 @@ import os
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
+from datetime import UTC, datetime
 from pathlib import Path
+from threading import Event
 from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import func, select
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
+from app.db.models import ThumbnailRow
+from app.indexing import pipeline as pipeline_module
 from app.indexing.external_program import RequiredProgramMissingError, find_required_program
 from app.indexing.pipeline import IndexingPipeline
+from app.indexing.thumbnail_maker import ThumbnailMaker, is_acceptable_jpeg
 from app.indexing.video_files import FILE_MISSING, VideoFiles
 from app.indexing.video_probe import DAMAGED, VideoProbe
-from app.jobs.index_job import JobStatus
+from app.jobs.index_job import IndexJob, JobStatus
 from app.jobs.worker import IndexJobWorker
 from app.main import create_app
+from app.repositories.index_job_repository import IndexJobRepository
+from app.repositories.thumbnail_repository import ThumbnailRepository
 from tests.indexing.media import make_silent_video
 from tests.integration.conftest import IsolatedDatabase
 from tests.integration.worker_helpers import SHORT_WAIT, add_job, stored, wait_until
@@ -50,6 +59,17 @@ def send_job(client: TestClient) -> tuple[str, str]:
 def finished(client: TestClient, address: str) -> dict:
     wait_until(lambda: client.get(address).json()["status"] in ("SUCCEEDED", "FAILED"))
     return client.get(address).json()
+
+
+def pipeline(sessions: sessionmaker[Session], storage: Path, ffmpeg: str | None = None) -> IndexingPipeline:
+    probe = VideoProbe(find_required_program("ffprobe"), 30, 300)
+    thumbnail_maker = ThumbnailMaker(ffmpeg or find_required_program("ffmpeg"), 20, 60)
+    return IndexingPipeline(sessions, VideoFiles(storage), probe, thumbnail_maker)
+
+
+def thumbnail_of(sessions: sessionmaker[Session], job: IndexJob) -> bytes | None:
+    with sessions.begin() as session:
+        return ThumbnailRepository(session).find(job.id)
 
 
 def test_bad_videos_fail_with_a_reason_and_the_next_one_succeeds(
@@ -102,9 +122,10 @@ def test_a_shutdown_during_ffprobe_puts_the_job_back(
         os.kill(int(started.read_text()), 0)
 
 
-def test_the_service_does_not_start_without_ffprobe(migrated_database: IsolatedDatabase) -> None:
+@pytest.mark.parametrize("program", ["ffprobe_program", "ffmpeg_program"])
+def test_the_service_does_not_start_without_its_programs(migrated_database: IsolatedDatabase, program: str) -> None:
     with pytest.raises(RequiredProgramMissingError):
-        create_app(migrated_database.ai_settings(worker_enabled=True, ffprobe_program="no-such-ffprobe"))
+        create_app(migrated_database.ai_settings(worker_enabled=True, **{program: "no-such-program"}))
 
 
 def test_without_a_worker_ffprobe_is_not_needed(migrated_database: IsolatedDatabase) -> None:
@@ -114,8 +135,7 @@ def test_without_a_worker_ffprobe_is_not_needed(migrated_database: IsolatedDatab
 def test_a_storage_that_comes_back_does_not_cost_the_video(sessions: sessionmaker[Session], tmp_path: Path) -> None:
     storage = tmp_path / "storage"
     job = add_job(sessions)
-    probe = VideoProbe(find_required_program("ffprobe"), 30, 300)
-    worker = IndexJobWorker(sessions, IndexingPipeline(VideoFiles(storage), probe), retry_delay_seconds=0)
+    worker = IndexJobWorker(sessions, pipeline(sessions, storage), retry_delay_seconds=0)
 
     worker.run_once()
     assert stored(sessions, job).status == JobStatus.QUEUED
@@ -125,3 +145,125 @@ def test_a_storage_that_comes_back_does_not_cost_the_video(sessions: sessionmake
     worker.run_once()
     assert stored(sessions, job).status == JobStatus.SUCCEEDED
     assert stored(sessions, job).duration_ms == 2000
+
+
+# --- Thumbnail -------------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def job(sessions: sessionmaker[Session], storage: Path) -> IndexJob:
+    """A waiting job with a good video."""
+    job = add_job(sessions)
+    make_silent_video(storage / job.storage_key)
+    return job
+
+
+def test_the_thumbnail_is_saved_with_the_job(sessions: sessionmaker[Session], storage: Path, job: IndexJob) -> None:
+    IndexJobWorker(sessions, pipeline(sessions, storage)).run_once()
+
+    assert stored(sessions, job).status == JobStatus.SUCCEEDED
+    assert is_acceptable_jpeg(thumbnail_of(sessions, job))
+
+
+def test_duration_and_step_can_be_seen_while_the_thumbnail_is_made(
+    sessions: sessionmaker[Session], storage: Path, job: IndexJob, tmp_path: Path
+) -> None:
+    seen = []
+
+    class LookingMaker(ThumbnailMaker):
+        def make(self, *_: object) -> None:
+            seen.append(stored(sessions, job))
+
+    probe = VideoProbe(find_required_program("ffprobe"), 30, 300)
+    looking = IndexingPipeline(sessions, VideoFiles(storage), probe, LookingMaker("ffmpeg", 20, 60))
+    IndexJobWorker(sessions, looking).run_once()
+
+    assert [(now.status, now.current_step, now.duration_ms) for now in seen] == [("RUNNING", "thumbnail", 2000)]
+
+
+def test_a_failing_ffmpeg_does_not_fail_the_video(
+    sessions: sessionmaker[Session], storage: Path, job: IndexJob
+) -> None:
+    IndexJobWorker(sessions, pipeline(sessions, storage, ffmpeg="/usr/bin/false")).run_once()
+
+    assert stored(sessions, job).status == JobStatus.SUCCEEDED
+    assert stored(sessions, job).duration_ms == 2000
+    assert thumbnail_of(sessions, job) is None
+
+
+def test_a_crash_after_the_thumbnail_leaves_one_thumbnail(
+    sessions: sessionmaker[Session], storage: Path, job: IndexJob
+) -> None:
+    """The first process ends after it saved the picture and before it saved the end of the job."""
+    with sessions.begin() as session:
+        running = IndexJobRepository(session).claim_next(datetime.now(UTC))
+    pipeline(sessions, storage).process(running, Event())
+    first_thumbnail = thumbnail_of(sessions, job)
+    assert stored(sessions, job).status == JobStatus.RUNNING
+
+    IndexJobWorker(sessions, pipeline(sessions, storage)).run_once()
+
+    assert stored(sessions, job).status == JobStatus.SUCCEEDED
+    assert thumbnail_of(sessions, job) == first_thumbnail
+    with sessions.begin() as session:
+        assert session.scalar(select(func.count()).select_from(ThumbnailRow)) == 1
+
+
+def test_a_later_attempt_without_a_picture_keeps_the_thumbnail_of_an_earlier_one(
+    sessions: sessionmaker[Session], storage: Path, job: IndexJob
+) -> None:
+    with sessions.begin() as session:
+        running = IndexJobRepository(session).claim_next(datetime.now(UTC))
+    pipeline(sessions, storage).process(running, Event())
+    first_thumbnail = thumbnail_of(sessions, job)
+    assert is_acceptable_jpeg(first_thumbnail)
+
+    IndexJobWorker(sessions, pipeline(sessions, storage, ffmpeg="/usr/bin/false")).run_once()
+
+    assert (stored(sessions, job).status, stored(sessions, job).attempts) == (JobStatus.SUCCEEDED, 2)
+    assert thumbnail_of(sessions, job) == first_thumbnail
+
+
+def test_a_database_failure_while_saving_the_thumbnail_is_temporary(
+    sessions: sessionmaker[Session], storage: Path, job: IndexJob
+) -> None:
+    class RefusingRepository(ThumbnailRepository):
+        def save(self, *_: object) -> None:
+            raise OperationalError("INSERT", {}, Exception("connection lost"))
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(pipeline_module, "ThumbnailRepository", RefusingRepository)
+        IndexJobWorker(sessions, pipeline(sessions, storage), retry_delay_seconds=0).run_once()
+    assert stored(sessions, job).status == JobStatus.QUEUED
+    assert stored(sessions, job).duration_ms == 2000, "what was saved before the failure is kept"
+
+    IndexJobWorker(sessions, pipeline(sessions, storage)).run_once()
+    assert stored(sessions, job).status == JobStatus.SUCCEEDED
+    assert is_acceptable_jpeg(thumbnail_of(sessions, job))
+
+
+def test_a_shutdown_while_the_thumbnail_is_made_puts_the_job_back(
+    sessions: sessionmaker[Session], storage: Path, job: IndexJob, tmp_path: Path
+) -> None:
+    started = tmp_path / "started"
+    slow_ffmpeg = tmp_path / "slow-ffmpeg"
+    slow_ffmpeg.write_text(f"#!/bin/sh\ntouch {started}\nexec /bin/sleep 60\n")
+    slow_ffmpeg.chmod(0o755)
+    worker = IndexJobWorker(sessions, pipeline(sessions, storage, ffmpeg=str(slow_ffmpeg)), idle_seconds=SHORT_WAIT)
+
+    worker.start()
+    wait_until(started.exists)
+
+    assert worker.stop()
+    assert (stored(sessions, job).status, stored(sessions, job).attempts) == (JobStatus.QUEUED, 0)
+
+
+def test_a_job_that_no_longer_runs_gets_no_thumbnail(
+    sessions: sessionmaker[Session], storage: Path, job: IndexJob
+) -> None:
+    not_claimed = stored(sessions, job)
+
+    pipeline(sessions, storage).process(not_claimed, Event())
+
+    assert stored(sessions, job) == not_claimed
+    assert thumbnail_of(sessions, job) is None

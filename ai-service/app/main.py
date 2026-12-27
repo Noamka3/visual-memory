@@ -11,6 +11,7 @@ from app.db.engine import create_application_engine
 from app.db.health import create_database_health_check
 from app.indexing.external_program import find_required_program
 from app.indexing.pipeline import IndexingPipeline
+from app.indexing.thumbnail_maker import ThumbnailMaker
 from app.indexing.video_files import VideoFiles
 from app.indexing.video_probe import VideoProbe
 from app.jobs.intake import IndexJobIntake
@@ -65,15 +66,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
 
 def _create_worker(settings: Settings, sessions: sessionmaker[Session]) -> IndexJobWorker:
-    """Fails if ffprobe is not installed: without it, every video would fail."""
+    """Fails if ffprobe or ffmpeg is not installed: without them, no video could be processed."""
     probe = VideoProbe(
         find_required_program(settings.ffprobe_program),
         settings.ffprobe_timeout_seconds,
         settings.ffprobe_scan_max_seconds,
     )
+    thumbnail_maker = ThumbnailMaker(
+        find_required_program(settings.ffmpeg_program),
+        settings.ffmpeg_timeout_seconds,
+        settings.thumbnail_max_seconds,
+    )
     return IndexJobWorker(
         sessions,
-        IndexingPipeline(VideoFiles(settings.video_storage_dir), probe),
+        IndexingPipeline(sessions, VideoFiles(settings.video_storage_dir), probe, thumbnail_maker),
         settings.worker_max_attempts,
         settings.worker_idle_seconds,
         settings.worker_retry_delay_seconds,
