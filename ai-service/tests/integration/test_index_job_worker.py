@@ -2,21 +2,18 @@
 
 import logging
 import time
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from threading import Event
-from uuid import uuid4
 
 import pytest
-from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.db.models import IndexJobRow
+from app.jobs.errors import ProcessingError, ProcessingStoppedError, TemporaryProcessingError
 from app.jobs.index_job import IndexJob, JobStatus
-from app.jobs.worker import UNEXPECTED_FAILURE, IndexJobWorker, ProcessingError
-from app.main import create_app
-from tests.integration.conftest import IsolatedDatabase
+from app.jobs.worker import UNEXPECTED_FAILURE, IndexJobWorker
 from tests.integration.worker_helpers import (
     NOON,
     SHORT_WAIT,
@@ -169,11 +166,61 @@ def test_it_goes_on_when_the_database_is_back_and_logs_the_outage_once(
     assert "PRIVATE TEXT" not in caplog.text
 
 
-def test_the_service_runs_the_worker(migrated_database: IsolatedDatabase, sessions: sessionmaker[Session]) -> None:
-    settings = migrated_database.ai_settings(worker_enabled=True, worker_idle_seconds=SHORT_WAIT)
-    video_id, job_id = uuid4(), uuid4()
-    request = {"jobId": str(job_id), "videoId": str(video_id), "storageKey": f"videos/{video_id}.mp4"}
+def test_a_shutdown_puts_the_job_back_and_does_not_count_the_attempt(sessions: sessionmaker[Session]) -> None:
+    job = add_job(sessions)
+    for _ in range(5):  # more often than a job may be tried
+        IndexJobWorker(sessions, Processor(fail_with(ProcessingStoppedError()))).run_once()
 
-    with TestClient(create_app(settings)) as client:
-        assert client.post("/v1/index-jobs", json=request).status_code == 202
-        wait_until(lambda: client.get(f"/v1/index-jobs/{job_id}").json()["status"] == "SUCCEEDED")
+    assert stored(sessions, job) == job
+
+    IndexJobWorker(sessions, Processor()).run_once()
+    assert stored(sessions, job).status == JobStatus.SUCCEEDED
+
+
+TEMPORARY_PROBLEM = TemporaryProcessingError("The video storage is not available.")
+
+
+def test_a_temporary_problem_is_tried_again_until_the_attempts_are_used_up(sessions: sessionmaker[Session]) -> None:
+    job = add_job(sessions)
+    processor = Processor(fail_with(TEMPORARY_PROBLEM))
+    worker = IndexJobWorker(sessions, processor, max_attempts=3, retry_delay_seconds=0)
+
+    worker.run_once()
+    assert stored(sessions, job).status == JobStatus.QUEUED
+    for _ in range(5):
+        worker.run_once()
+
+    assert len(processor.jobs) == 3
+    assert stored(sessions, job).status == JobStatus.FAILED
+    assert stored(sessions, job).error_message == "The video storage is not available."
+
+
+def test_the_delay_before_the_next_attempt_holds_after_a_restart(sessions: sessionmaker[Session]) -> None:
+    job = add_job(sessions)
+    before = datetime.now(UTC)
+    IndexJobWorker(sessions, Processor(fail_with(TEMPORARY_PROBLEM)), retry_delay_seconds=30).run_once()
+
+    after_the_restart = Processor()
+    IndexJobWorker(sessions, after_the_restart).run_once()
+
+    assert after_the_restart.jobs == []
+    waiting_seconds = (stored(sessions, job).retry_at - before).total_seconds()
+    assert waiting_seconds == pytest.approx(30, abs=2)
+
+
+def test_a_job_that_waits_for_its_next_attempt_does_not_hold_up_the_others(sessions: sessionmaker[Session]) -> None:
+    first, second = add_job(sessions, NOON), add_job(sessions, NOON + timedelta(seconds=1))
+
+    def fail_the_first(job: IndexJob) -> None:
+        if job.id == first.id:
+            raise TEMPORARY_PROBLEM
+
+    worker = IndexJobWorker(sessions, Processor(fail_the_first), idle_seconds=SHORT_WAIT, retry_delay_seconds=0.5)
+    worker.start()
+    try:
+        wait_until(lambda: stored(sessions, second).status == JobStatus.SUCCEEDED)
+        assert stored(sessions, first).status == JobStatus.QUEUED
+        assert stored(sessions, first).attempts == 1
+        wait_until(lambda: stored(sessions, first).attempts == 2)
+    finally:
+        worker.stop()

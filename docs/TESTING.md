@@ -10,6 +10,7 @@ All test suites are self-contained. They never use the development database or t
 | Java 21 | backend tests, E2E | Maven itself comes from the wrapper (`./mvnw`) |
 | `unzip` | the first `./mvnw` run on a machine | Without it the wrapper downloads the `.tar.gz`, which does not match the pinned checksum of the `.zip`, and stops with "Failed to validate Maven distribution SHA-256". macOS and the CI runner have it |
 | Node.js 26 | frontend | The version is in `frontend/.nvmrc`; another major version is refused by `npm` |
+| `ffmpeg` and `ffprobe` | ai-service tests; running the ai-service | The tests make their own small videos. `brew install ffmpeg`, or `apt-get install ffmpeg`. Checked with 9.1 (macOS) and 6.1.1 (Ubuntu 24.04) |
 | [uv](https://docs.astral.sh/uv/) | ai-service tests, E2E | installs Python 3.11 and the locked dependencies (`uv.lock`) |
 
 ## Commands
@@ -140,7 +141,7 @@ Not tested: the cost of `COUNT` and of the sort on a large table (no performance
 To run the E2E tests on Linux locally, the container needs Java, uv and Node.js (the image below is local and not used by CI; its `unzip` is for the Maven wrapper, see the requirements at the top); build the jar first (`./mvnw -q -DskipTests package`), since the repository is mounted read-only:
 
 ```bash
-printf 'FROM ghcr.io/astral-sh/uv:0.13.16 AS uv\nFROM node:26-bookworm-slim AS node\nFROM eclipse-temurin:21-jdk-noble\nRUN apt-get update && apt-get install -y --no-install-recommends unzip libatomic1 && rm -rf /var/lib/apt/lists/*\nCOPY --from=node /usr/local /usr/local\nCOPY --from=uv /uv /usr/local/bin/\nENV UV_PROJECT_ENVIRONMENT=/opt/venv PYTHONDONTWRITEBYTECODE=1\n' | docker build -t ci-linux-e2e -
+printf 'FROM ghcr.io/astral-sh/uv:0.13.16 AS uv\nFROM node:26-bookworm-slim AS node\nFROM eclipse-temurin:21-jdk-noble\nRUN apt-get update && apt-get install -y --no-install-recommends unzip libatomic1 ffmpeg && rm -rf /var/lib/apt/lists/*\nCOPY --from=node /usr/local /usr/local\nCOPY --from=uv /uv /usr/local/bin/\nENV UV_PROJECT_ENVIRONMENT=/opt/venv PYTHONDONTWRITEBYTECODE=1\n' | docker build -t ci-linux-e2e -
 REPO="$(git rev-parse --show-toplevel)"
 docker run --rm -v "${REPO}:${REPO}:ro" -v "${REPO}/frontend/node_modules" -v /var/run/docker.sock:/var/run/docker.sock \
   -e TESTCONTAINERS_HOST_OVERRIDE=host.docker.internal -w "${REPO}/ai-service" ci-linux-e2e \
@@ -264,7 +265,7 @@ cat > /tmp/Dockerfile.ci-linux <<'DOCKERFILE'
 FROM ghcr.io/astral-sh/uv:0.13.16 AS uv
 FROM ubuntu:24.04
 COPY --from=uv /uv /usr/local/bin/
-RUN apt-get update -qq && apt-get install -y -qq ca-certificates && rm -rf /var/lib/apt/lists/*
+RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends ca-certificates ffmpeg && rm -rf /var/lib/apt/lists/*
 ENV UV_PROJECT_ENVIRONMENT=/opt/venv PYTHONDONTWRITEBYTECODE=1
 DOCKERFILE
 docker build -t ci-linux -f /tmp/Dockerfile.ci-linux /tmp
@@ -293,6 +294,16 @@ Read the result from Maven's final `Tests run:` line. Surefire's per-class `.txt
 - The stalling proxy does it in the tests.
 
 Writing to a socket whose peer was shut down raises `BrokenPipeError` on Linux, while macOS accepts it silently. If a test hangs, pytest dumps every thread's stack after `faulthandler_timeout` (120 s, `pyproject.toml`).
+
+## Reading videos (ai-service)
+
+Every video is made by ffmpeg during the test, in a temporary directory that is also the test's storage (`tests/indexing/media.py`). No file is committed, and the development storage is never used.
+
+- **`test_external_program.py`**: small Python scripts that each misbehave in one way: no output, an incomplete line, endless output, a closed output, an ignored request to end, a child process, 35 MB of error texts. The time limit holds, both processes are gone, no file stays open, and 200 MB of output does not stay in memory.
+- **`test_packet_timeline.py`**: the duration from packet times, without ffprobe: offsets, order, missing, negative and non-finite values, the 12 hours exactly and one millisecond more, the longest line and one byte more, and memory that does not grow.
+- **`test_video_probe.py`**: the real ffprobe with real files: ordinary, silent, rotated, with subtitles, sound only, a song with a cover picture, cut off, damaged, another format under a video's name, playlists that point to another file, and WebM without a stated duration. One test records a limit: damage in the middle is not noticed.
+- **`test_video_probe_answers.py`**: a shell script in place of ffprobe, for answers that no real file gives reliably, such as sizes at the limit, disk errors and a killed program. A directory in place of the video stands for a disk that cannot be read. That the real ffprobe gives these answers when a disk fails was checked once by hand, on Linux, with a library that makes `read()` fail (2026-12-27).
+- **`tests/integration/test_video_processing.py`**: the whole service with a database: bad videos fail with a reason and the next one succeeds, a shutdown in the middle of ffprobe, and no path or file name in logs and answers.
 
 ## Script tests
 

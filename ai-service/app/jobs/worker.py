@@ -6,14 +6,15 @@ SingleWorkerLock enforces this on one computer.
 
 import logging
 import traceback
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from threading import Event, Thread
 from typing import Protocol
 
 from sqlalchemy.exc import DataError, IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.jobs.index_job import IndexJob
+from app.jobs.errors import ProcessingError, ProcessingStoppedError, TemporaryProcessingError
+from app.jobs.index_job import INTERRUPTED_TOO_OFTEN, IndexJob
 from app.repositories.index_job_repository import IndexJobRepository
 
 logger = logging.getLogger(__name__)
@@ -21,14 +22,11 @@ logger = logging.getLogger(__name__)
 UNEXPECTED_FAILURE = "The video could not be processed."
 
 
-class ProcessingError(Exception):
-    """A failure with a known reason. Its text is saved with the job, so it must be safe to show."""
-
-
 class VideoProcessor(Protocol):
     """What the worker does with a job."""
 
-    def process(self, job: IndexJob) -> None: ...
+    def process(self, job: IndexJob, stop_requested: Event) -> IndexJob:
+        """Returns the job with its results. Ends early, with ProcessingStoppedError, when asked to stop."""
 
 
 class IndexJobWorker:
@@ -43,11 +41,13 @@ class IndexJobWorker:
         processor: VideoProcessor,
         max_attempts: int = 3,
         idle_seconds: float = 1,
+        retry_delay_seconds: float = 30,
     ) -> None:
         self._sessions = sessions
         self._processor = processor
         self._max_attempts = max_attempts
         self._idle_seconds = idle_seconds
+        self._retry_delay = timedelta(seconds=retry_delay_seconds)
         self._stop_requested = Event()
         # A daemon thread does not keep the process alive when a job takes longer than the shutdown.
         self._thread = Thread(target=self._run_until_stopped, name="index-job-worker", daemon=True)
@@ -92,7 +92,7 @@ class IndexJobWorker:
         with self._sessions.begin() as session:
             repository = IndexJobRepository(session)
             for job in repository.find_running():
-                recovered_job = job.recover(self._max_attempts)
+                recovered_job = job.retry_or_fail(self._max_attempts, INTERRUPTED_TOO_OFTEN)
                 repository.save_if_running(recovered_job)
                 logger.warning("Job %s was interrupted in attempt %s: %s", job.id, job.attempts, recovered_job.status)
 
@@ -116,15 +116,20 @@ class IndexJobWorker:
 
     def _process(self, job: IndexJob) -> IndexJob:
         try:
-            self._processor.process(job)
+            return self._processor.process(job, self._stop_requested).succeed()
         except ProcessingError as failure:
             return job.fail(str(failure))
+        except ProcessingStoppedError:
+            return job.give_back()
+        except TemporaryProcessingError as problem:
+            logger.warning("Job %s met a temporary problem in attempt %s", job.id, job.attempts)
+            # The time is saved with the job: it holds after a restart, and other jobs can go first.
+            return job.retry_or_fail(self._max_attempts, str(problem), datetime.now(UTC) + self._retry_delay)
         except Exception as error:  # noqa: BLE001 - one bad video must not stop the worker
             # Only the type and the place: the text of an unknown error may quote private content.
             place = "".join(traceback.format_tb(error.__traceback__))
             logger.error("Job %s failed: %s\n%s", job.id, type(error).__name__, place)
             return job.fail(UNEXPECTED_FAILURE)
-        return job.succeed()
 
     def _save_finished_job(self) -> None:
         """Can be repeated: if an earlier try did save the outcome, the job no longer runs and stays as it is."""

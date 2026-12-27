@@ -1,0 +1,240 @@
+"""Reads the facts about a video with ffprobe, without decoding it (docs/ARCHITECTURE.md, Section 6.2)."""
+
+import errno
+import json
+import re
+from collections.abc import Callable
+from pathlib import Path
+from threading import Event
+
+from app.indexing.external_program import ProgramTimeoutError, run_program
+from app.indexing.packet_timeline import PacketTimeline, parse_seconds
+from app.indexing.video_facts import (
+    AudioTrack,
+    SubtitleTrack,
+    VideoFacts,
+    check_picture_size,
+    checked_duration_ms,
+)
+from app.jobs.errors import ProcessingError, TemporaryProcessingError
+
+DAMAGED = "The video file is damaged or incomplete."
+NOT_READABLE_NOW = "The video could not be read at the moment."
+TOOK_TOO_LONG = "Reading the video took too long."
+
+CAT = "/bin/cat"
+
+MAX_ANSWER_BYTES = 1_000_000
+SCAN_BASE_SECONDS = 30
+SCAN_BYTES_PER_EXTRA_SECOND = 10_000_000
+
+# Only local files, and only the two formats the backend accepts ("mov" reads MP4, "matroska" reads WebM).
+SAFE_INPUT = ["-protocol_whitelist", "file", "-format_whitelist", "mov,matroska"]
+FACTS = (
+    "format=duration"
+    ":stream=index,codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate,channels,duration"
+    ":stream_disposition=attached_pic:stream_side_data=rotation:stream_tags=language"
+)
+PACKET_TIMES = "packet=stream_index,pts_time,duration_time"
+
+# ffprobe reports a problem of the system as its negative errno. A damaged file has other codes.
+TEMPORARY_ERRORS = {-errno.EIO, -errno.ENOMEM, -errno.EMFILE, -errno.ENFILE, -errno.EACCES, -errno.EAGAIN}
+
+LANGUAGE_CODE = re.compile(r"[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8}){0,3}")
+
+
+class _SuspectedDamageError(ProcessingError):
+    """The file seems to be the problem, but a failing disk can look exactly the same."""
+
+
+class VideoProbe:
+    def __init__(self, ffprobe: str, timeout_seconds: float, max_scan_seconds: float) -> None:
+        self._ffprobe = ffprobe
+        self._timeout_seconds = timeout_seconds
+        self._max_scan_seconds = max_scan_seconds
+
+    def read(self, video: Path, stop_requested: Event) -> VideoFacts:
+        """Raises ProcessingError only if the file is the reason, and not the disk it is on."""
+        try:
+            return self._read_facts(video, stop_requested)
+        except _SuspectedDamageError:
+            self._check_that_the_disk_works(video, stop_requested)
+            raise
+
+    def _read_facts(self, video: Path, stop_requested: Event) -> VideoFacts:
+        answer = self._ask_for_facts(video, stop_requested)
+        streams = answer.get("streams", [])
+        # A cover picture is stored as a video stream too, and would make a song look like a video.
+        pictures = [stream for stream in streams if _is_type(stream, "video") and not _is_cover(stream)]
+        sounds = [stream for stream in streams if _is_type(stream, "audio")]
+        if not pictures:
+            raise _SuspectedDamageError("This file contains no video.")
+        picture = pictures[0]
+
+        width, height = _positive_int(picture.get("width")), _positive_int(picture.get("height"))
+        if width is None or height is None:
+            raise _SuspectedDamageError(DAMAGED)
+        check_picture_size(width, height)
+
+        duration_ms = _stated_duration_ms(answer, [picture, *sounds])
+        if duration_ms is None:
+            stream_indexes = {stream["index"] for stream in [picture, *sounds]}
+            duration_ms = self._scan_duration_ms(video, stream_indexes, stop_requested)
+
+        rotation = _rotation(picture)
+        is_on_its_side = rotation in (90, 270)
+        return VideoFacts(
+            duration_ms=duration_ms,
+            width=height if is_on_its_side else width,
+            height=width if is_on_its_side else height,
+            rotation=rotation,
+            average_frame_rate=_frame_rate(picture.get("avg_frame_rate")),
+            nominal_frame_rate=_frame_rate(picture.get("r_frame_rate")),
+            codec=picture.get("codec_name"),
+            language=_language(picture),
+            audio_tracks=tuple(
+                AudioTrack(sound.get("codec_name"), _positive_int(sound.get("channels")), _language(sound))
+                for sound in sounds
+            ),
+            subtitle_tracks=tuple(
+                SubtitleTrack(stream.get("codec_name"), _language(stream))
+                for stream in streams
+                if _is_type(stream, "subtitle")
+            ),
+        )
+
+    def _ask_for_facts(self, video: Path, stop_requested: Event) -> dict:
+        answer = bytearray()
+
+        def collect(piece: bytes) -> None:
+            if len(answer) + len(piece) > MAX_ANSWER_BYTES:
+                raise ProcessingError(DAMAGED)
+            answer.extend(piece)
+
+        options = ["-show_error", "-show_entries", FACTS, "-of", "json"]
+        self._run_ffprobe(options, video, self._timeout_seconds, collect, stop_requested)
+        try:
+            facts = json.loads(answer)
+        except ValueError:
+            # ffprobe answers in JSON about every file, so it did not run properly.
+            raise TemporaryProcessingError(NOT_READABLE_NOW) from None
+
+        # The exit code is 1 for every error, so only the error number tells them apart.
+        if "error" in facts:
+            is_temporary = facts["error"].get("code") in TEMPORARY_ERRORS
+            raise TemporaryProcessingError(NOT_READABLE_NOW) if is_temporary else _SuspectedDamageError(DAMAGED)
+        return facts
+
+    def _scan_duration_ms(self, video: Path, stream_indexes: set[int], stop_requested: Event) -> int:
+        """Reads the whole file, for example a recording that was written while it was streamed."""
+        timeline = PacketTimeline(stream_indexes)
+        options = ["-show_entries", PACKET_TIMES, "-of", "csv=p=0"]
+        timeout_seconds = self._time_to_read_all(video)
+        exit_code = self._run_ffprobe(options, video, timeout_seconds, timeline.add_output, stop_requested)
+        if exit_code != 0:
+            raise _SuspectedDamageError(DAMAGED)
+        # After a disk error in the middle, ffprobe ends as if the video were over, and the result is too short.
+        self._check_that_the_disk_works(video, stop_requested)
+        return timeline.duration_ms()
+
+    def _check_that_the_disk_works(self, video: Path, stop_requested: Event) -> None:
+        """Reads the whole file once. ffprobe calls a file damaged when the disk fails in the middle of it.
+
+        A program of its own does the reading, so a disk that hangs cannot block the service. What it
+        reads arrives in small pieces, and each is forgotten at once.
+        """
+        command = [CAT, str(video)]
+        try:
+            exit_code = _run(command, self._time_to_read_all(video), lambda piece: None, stop_requested)
+        except _SuspectedDamageError:
+            # Plain reading depends only on the disk, so here a passed time limit is the disk's fault.
+            raise TemporaryProcessingError(NOT_READABLE_NOW) from None
+        if exit_code != 0:
+            raise TemporaryProcessingError(NOT_READABLE_NOW)
+
+    def _time_to_read_all(self, video: Path) -> float:
+        try:
+            size_bytes = video.stat().st_size
+        except OSError as error:
+            raise TemporaryProcessingError(NOT_READABLE_NOW) from error
+        return scan_timeout_seconds(size_bytes, self._max_scan_seconds)
+
+    def _run_ffprobe(
+        self,
+        options: list[str],
+        video: Path,
+        timeout_seconds: float,
+        handle_output: Callable[[bytes], None],
+        stop_requested: Event,
+    ) -> int:
+        command = [self._ffprobe, "-v", "quiet", *SAFE_INPUT, *options, "-i", f"file:{video}"]
+        return _run(command, timeout_seconds, handle_output, stop_requested)
+
+
+def _run(
+    command: list[str], timeout_seconds: float, handle_output: Callable[[bytes], None], stop_requested: Event
+) -> int:
+    """run_program, with its failures translated into what they mean for the job."""
+    try:
+        exit_code = run_program(command, timeout_seconds, handle_output, stop_requested)
+    except ProgramTimeoutError:
+        raise _SuspectedDamageError(TOOK_TOO_LONG) from None
+    except OSError as error:
+        raise TemporaryProcessingError(NOT_READABLE_NOW) from error
+
+    was_ended_by_the_system = exit_code < 0
+    if was_ended_by_the_system:
+        raise TemporaryProcessingError(NOT_READABLE_NOW)
+    return exit_code
+
+
+def scan_timeout_seconds(file_size_bytes: int, max_seconds: float) -> float:
+    return min(SCAN_BASE_SECONDS + file_size_bytes / SCAN_BYTES_PER_EXTRA_SECOND, max_seconds)
+
+
+def _stated_duration_ms(answer: dict, streams: list[dict]) -> int | None:
+    """What the file says about its length: for the whole file, or else for its longest stream."""
+    of_the_file = parse_seconds(answer.get("format", {}).get("duration"))
+    if of_the_file is not None and of_the_file > 0:
+        return checked_duration_ms(of_the_file)
+
+    of_the_streams = [parse_seconds(stream.get("duration")) for stream in streams]
+    usable = [seconds for seconds in of_the_streams if seconds is not None and seconds > 0]
+    return checked_duration_ms(max(usable)) if usable else None
+
+
+def _is_type(stream: dict, codec_type: str) -> bool:
+    return stream.get("codec_type") == codec_type
+
+
+def _is_cover(stream: dict) -> bool:
+    return stream.get("disposition", {}).get("attached_pic") == 1
+
+
+def _positive_int(value: object) -> int | None:
+    return value if isinstance(value, int) and value > 0 else None
+
+
+def _rotation(stream: dict) -> int:
+    """Clockwise or not does not matter here: 0, 90, 180 or 270, and 0 for anything unusual."""
+    for side_data in stream.get("side_data_list", []):
+        degrees = side_data.get("rotation")
+        if isinstance(degrees, int) and degrees % 90 == 0:
+            return degrees % 360
+    return 0
+
+
+def _frame_rate(value: object) -> float | None:
+    """ffprobe writes a rate as a fraction, "30000/1001", and an unknown one as "0/0"."""
+    match = re.fullmatch(r"(\d{1,10})/(\d{1,10})", str(value))
+    if match is None:
+        return None
+    pictures, seconds = int(match[1]), int(match[2])
+    return pictures / seconds if pictures > 0 and seconds > 0 else None
+
+
+def _language(stream: dict) -> str | None:
+    """The stated language code. It is free text in the file, so anything else than a code is dropped."""
+    language = str(stream.get("tags", {}).get("language", ""))
+    is_known = LANGUAGE_CODE.fullmatch(language) is not None and language != "und"
+    return language if is_known else None

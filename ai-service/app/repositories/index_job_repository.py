@@ -35,10 +35,11 @@ class IndexJobRepository:
         return [_to_job(row) for row in rows]
 
     def claim_next(self, now: datetime) -> IndexJob | None:
-        """Marks the oldest waiting job as running and returns it, or None when no job is waiting."""
+        """Marks the oldest job that may start now as running and returns it, or None if there is none."""
+        may_start_now = IndexJobRow.retry_at.is_(None) | (IndexJobRow.retry_at <= now)
         oldest_waiting = (
             select(IndexJobRow)
-            .where(IndexJobRow.status == JobStatus.QUEUED)
+            .where(IndexJobRow.status == JobStatus.QUEUED, may_start_now)
             .order_by(IndexJobRow.created_at, IndexJobRow.id)
             .limit(1)
             # Locks the job until the commit. A job that someone else has locked is skipped, not waited for.
@@ -73,4 +74,6 @@ def _to_job(row: IndexJobRow) -> IndexJob:
         current_step=row.current_step,
         started_at=row.started_at,
         error_message=row.error_message,
+        duration_ms=row.duration_ms,
+        retry_at=row.retry_at,
     )

@@ -106,6 +106,10 @@ jobs:
       - name: Install locked dependencies
         run: uv sync --locked
 
+      # The version of the runner's Ubuntu. The tests make their own videos with ffmpeg.
+      - name: Install ffmpeg and ffprobe
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends ffmpeg
+
       - name: Lint and formatting
         run: uv run --locked ruff check . && uv run --locked ruff format --check .
 

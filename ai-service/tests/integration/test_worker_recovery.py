@@ -10,8 +10,9 @@ from sqlalchemy import Engine, text
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
+from app.jobs.errors import ProcessingError, ProcessingStoppedError
 from app.jobs.index_job import INTERRUPTED_TOO_OFTEN, IndexJob, JobStatus
-from app.jobs.worker import IndexJobWorker, ProcessingError
+from app.jobs.worker import IndexJobWorker
 from app.repositories.index_job_repository import IndexJobRepository
 from tests.integration.worker_helpers import (
     NOON,
@@ -204,6 +205,49 @@ def test_an_outcome_the_database_refuses_does_not_block_the_queue(sessions: sess
     assert [job.id for job in processor.jobs].count(bad.id) == 3
     assert stored(sessions, bad).error_message == INTERRUPTED_TOO_OFTEN
     assert stored(sessions, good).status == JobStatus.SUCCEEDED
+
+
+# --- Shutdown --------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("is_saved", [True, False], ids=["saved", "not saved"])
+def test_an_attempt_is_given_back_only_once(sessions: sessionmaker[Session], is_saved: bool) -> None:
+    """The worker saves again when it is not sure. The second time must not take away another attempt."""
+    job = interrupted_job(sessions, attempts=2)
+    with sessions.begin() as session:
+        IndexJobRepository(session).save_if_running(job.requeue())
+    worker = IndexJobWorker(
+        LostConnection(sessions, OUTCOME, is_saved=is_saved), Processor(fail_with(ProcessingStoppedError()))
+    )
+
+    worker.run_once()
+    for _ in range(3):
+        worker._save_finished_job()
+
+    assert stored(sessions, job).status == JobStatus.QUEUED
+    assert stored(sessions, job).attempts == 2, "two interrupted attempts, and the third was given back"
+
+
+def test_a_shutdown_that_cannot_be_saved_counts_the_attempt(sessions: sessionmaker[Session]) -> None:
+    """The process ends before the database is back. The next one cannot know that it was a shutdown."""
+    job = add_job(sessions)
+    lost = LostConnection(sessions, OUTCOME, is_saved=False)
+    IndexJobWorker(lost, Processor(fail_with(ProcessingStoppedError()))).run_once()
+
+    IndexJobWorker(sessions, Processor()).run_once()
+
+    assert stored(sessions, job).status == JobStatus.SUCCEEDED
+    assert stored(sessions, job).attempts == 2
+
+
+def test_a_job_that_ends_while_the_shutdown_begins_keeps_its_result(sessions: sessionmaker[Session]) -> None:
+    job = add_job(sessions)
+    worker = IndexJobWorker(sessions, Processor(lambda _: worker._stop_requested.set()), idle_seconds=SHORT_WAIT)
+    worker.start()
+    wait_until(lambda: stored(sessions, job).status == JobStatus.SUCCEEDED)
+
+    assert worker.stop()
+    assert stored(sessions, job).attempts == 1
 
 
 # --- A real outage ---------------------------------------------------------------------------------

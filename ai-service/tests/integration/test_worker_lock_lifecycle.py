@@ -104,9 +104,10 @@ def test_the_lock_is_kept_while_a_job_outlives_the_shutdown(
     has_started, may_finish = Event(), Event()
     workers = []
 
-    def take_long(_: IndexingPipeline, __: IndexJob) -> None:
+    def take_long(_: IndexingPipeline, job: IndexJob, __: Event) -> IndexJob:
         has_started.set()
         may_finish.wait(TEST_LIMIT_SECONDS)
+        return job
 
     original_stop = IndexJobWorker.stop
 

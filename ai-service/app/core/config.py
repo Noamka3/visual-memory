@@ -55,6 +55,17 @@ class Settings(BaseSettings):
     # Not a temporary directory: the system cleans those, and a deleted file no longer locks anything.
     worker_lock_dir: Path = Path.home() / ".local" / "state" / "visual-memory"
 
+    # How long a job waits after a problem of the computer, for example a disk that does not answer.
+    worker_retry_delay_seconds: float = Field(default=30.0, gt=0, le=600)
+
+    # The backend's storage, only read here. A relative path starts at the working directory, ai-service/.
+    video_storage_dir: Path = Path("../data/storage")
+
+    # ffprobe: a name to look up in PATH, or a path. The scan is for videos that do not state their length.
+    ffprobe_program: str = "ffprobe"
+    ffprobe_timeout_seconds: float = Field(default=30.0, ge=1, le=300)
+    ffprobe_scan_max_seconds: float = Field(default=300.0, ge=30, le=300)
+
     # Readiness budget: the whole probe must finish well before the backend's read timeout (5 s).
     db_readiness_timeout_seconds: float = Field(default=3.0, gt=0, le=30)
     db_readiness_statement_timeout_ms: int = Field(default=1000, ge=1, le=30000)

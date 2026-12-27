@@ -31,6 +31,8 @@ class IndexJobRow(Base):
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     error_message: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    duration_ms: Mapped[int | None]
+    retry_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class SegmentRow(Base):

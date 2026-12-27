@@ -40,7 +40,13 @@ def test_a_job_is_stored_and_accepted(client: TestClient, admin_engine: Engine) 
     response = client.post("/v1/index-jobs", json=request)
 
     assert response.status_code == 202
-    assert response.json() == {"jobId": request["jobId"], "status": "QUEUED", "currentStep": None, "error": None}
+    assert response.json() == {
+        "jobId": request["jobId"],
+        "status": "QUEUED",
+        "currentStep": None,
+        "durationMs": None,
+        "error": None,
+    }
     assert stored_jobs(admin_engine) == [(request["jobId"], request["videoId"], request["storageKey"])]
 
 
@@ -97,6 +103,7 @@ def test_the_state_of_a_job_can_be_asked(client: TestClient, admin_engine: Engin
         "jobId": request["jobId"],
         "status": "FAILED",
         "currentStep": "probe",
+        "durationMs": None,
         "error": "Damaged.",
     }
 

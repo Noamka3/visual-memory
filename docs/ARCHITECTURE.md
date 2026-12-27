@@ -555,6 +555,44 @@ Each step is a small class/function with a clear input/output, so it can be unit
 
 **Time limits (approved on 2026-12-27, built from step 2.7 on).** Every run of `ffprobe` or `ffmpeg` has its own configurable time limit; expensive operations get a limit that grows with the video's duration. When it passes, the program is ended, its resources are released and the job fails with a clear reason. There is no single limit for a whole job, because it would fail long but valid videos. Limits for the models are decided in Phase 3, after measuring them.
 
+**The Probe step as built (Phase 2, step 2.7).** `app/indexing`: `external_program.py` runs a program safely, `video_files.py` finds the file, `video_probe.py` asks ffprobe, `packet_timeline.py` finds a duration that the file does not state, and `video_facts.py` holds the result and its limits.
+
+*What is read.* Always: duration, and width and height as the viewer sees them. If the file states them: rotation, average and nominal frame rate, codecs, audio channels, languages and embedded subtitles. A missing or senseless optional value becomes "unknown" and never fails the video. Only `duration_ms` is saved, with the job, and returned as `durationMs`; the rest is used by the later steps. A video without sound is valid. A file without a picture stream is refused, and a cover picture is not a picture stream.
+
+*What it does not prove.* ffprobe reads descriptions, not pictures. A video that is damaged in the middle passes this step and fails, if at all, when its pictures are decoded.
+
+*Duration.* The file's own value, else that of its longest picture or sound stream, else a scan of all packets: latest end minus earliest start, so a recording that starts at one hour is not an hour too long. Packets without a usable time, or before zero, do not count.
+
+| Limit | Value | Setting |
+|-------|-------|---------|
+| Reading the facts | 30 s | `FFPROBE_TIMEOUT_SECONDS` |
+| Scan for the duration | 30 s + 1 s per 10 MB, at most 300 s | `FFPROBE_SCAN_MAX_SECONDS` (the maximum) |
+| Duration | 12 hours | fixed |
+| Picture | 8192 pixels per side and 35,389,440 in all (8192 x 4320) | fixed |
+| ffprobe's answer | 1 MB, checked while it is read | fixed |
+| One line of the scan | 200 bytes; only two numbers are kept, however long the scan | fixed |
+
+| What happened | The job | Why |
+|---------------|---------|-----|
+| Damaged, not supported, no picture, over a limit, file missing | `FAILED`, after the whole file could be read once | Another attempt would end the same way |
+| ffprobe passed its time limit, although the file could then be read | `FAILED` | The file is the reason. Trying again could block the single worker for up to three times the limit |
+| Storage not available, disk or memory error, disk that hangs, ffprobe killed, not startable or without a proper answer | back to the queue, at most `WORKER_MAX_ATTEMPTS`; not before `retry_at`, 30 s later (`WORKER_RETRY_DELAY_SECONDS`) | Usually the computer. The time is saved with the job, so it holds after a restart, and other jobs go first |
+| The service is shut down | back to the queue, and the attempt does not count. If that cannot be saved before the process ends, it counts | Not the video's fault |
+| The service crashes | recovered at the next start; the attempt counts (Section 5.5) | It could be the video that caused the crash |
+
+*Telling a damaged file from a failing disk.* ffprobe's exit code does not help: it is 1 for every error. Its error number (`-show_error`) is reliable only when the file cannot be opened. Checked with the real ffprobe 6.1.1 and a disk that fails after a given number of bytes: in the middle of an MP4 it answers "invalid data", as for a damaged file, and in the middle of a WebM it reports success with facts missing. So the whole file is read once by `/bin/cat` when the disk is in doubt: before a video is refused as damaged, without a picture or too slow to read, and after every scan. It is not read for an ordinary video, nor when ffprobe's facts already show that a limit is passed. What is read arrives in pieces of at most 64 KiB and is forgotten at once. The reading has the time limit of a scan and ends at a shutdown. If it fails, or passes its limit, the disk is the problem and the job is tried again. An answer that is not JSON (for example exit code 127, not enough memory to load ffprobe) is a problem of the computer too. *Not covered:* a disk that fails for a moment and works again when the file is read.
+
+*Safety.* No shell; the program gets an argument list, an environment without the service's secrets, and a process group of its own, which is killed as a whole. It may open only local files, and only as MP4 or WebM. The path is resolved and must be inside the storage. Error texts of the program are discarded by the system (`/dev/null`), so they need no limit of their own; reasons shown to the user are fixed texts. The service does not start its worker without ffprobe.
+
+*Not enforced yet:*
+- The memory and processor time of ffprobe are not limited, only its running time. A real limit needs a container.
+- ffprobe runs with the rights of the service. It is told to open only this file, but the system does not enforce that.
+- If the service itself is killed (`SIGKILL`), a running ffprobe is not ended with it. Checked with the real service: the program went on running while the restarted worker processed the same video. For ffprobe this costs only computer time, because it writes nothing and its output has no reader any more, but its time limit is gone with the service. Linux can end a child with its parent, macOS cannot, and a portable solution needs a supervising process. Step 2.21 decides and tests this; a step that writes files must not assume that it is alone.
+- **A disk that hangs.** A program that waits for such a disk may not react even to `SIGKILL`. The worker waits 5 s for it to end, logs a warning and goes on; the system ends the program when the disk answers. Finding the file and asking for its size happen in the service itself and have no time limit. On a local disk this does not matter; it has to be solved before the storage moves to a network.
+- One video can occupy the worker for about 11 minutes at worst (30 s for the facts, 5 minutes for a scan, 5 minutes to read the file).
+- If the storage is away for longer than about a minute, each job that is tried in that time uses up its three attempts and fails.
+- A child process that ffprobe left running after it ended normally would not be noticed. ffprobe starts none.
+
 **OCR cost note:** OCR on every keyframe can be the slowest step. It reuses the keyframes from step 3 (no extra decoding), and the sampling rate for OCR is configurable separately if needed — tuned by measurement.
 
 ---

@@ -12,6 +12,9 @@ from uuid import UUID
 # The same limit as the database's index_jobs_error_message_check.
 MAX_ERROR_LENGTH = 2000
 
+# The name of the first step, which a job has from its start on.
+FIRST_STEP = "probe"
+
 INTERRUPTED_TOO_OFTEN = "The processing was interrupted too many times."
 
 
@@ -49,6 +52,8 @@ class IndexJob:
     current_step: str | None = None
     started_at: datetime | None = None
     error_message: str | None = None
+    duration_ms: int | None = None
+    retry_at: datetime | None = None
 
     @classmethod
     def queued(cls, job_id: UUID, video_id: UUID, storage_key: str, now: datetime) -> Self:
@@ -57,7 +62,9 @@ class IndexJob:
 
     def start(self, now: datetime) -> Self:
         """The worker took the job. Every start counts as an attempt."""
-        return self._move_to(JobStatus.RUNNING, attempts=self.attempts + 1, started_at=now)
+        return self._move_to(
+            JobStatus.RUNNING, attempts=self.attempts + 1, started_at=now, current_step=FIRST_STEP, retry_at=None
+        )
 
     def succeed(self) -> Self:
         return self._move_to(JobStatus.SUCCEEDED, current_step=None)
@@ -66,15 +73,19 @@ class IndexJob:
         """Keeps current_step, which tells where the job failed."""
         return self._move_to(JobStatus.FAILED, error_message=reason[:MAX_ERROR_LENGTH])
 
-    def requeue(self) -> Self:
-        """The service stopped in the middle of the job. The attempts stay, so they can be limited."""
-        return self._move_to(JobStatus.QUEUED, current_step=None, started_at=None)
+    def requeue(self, retry_at: datetime | None = None) -> Self:
+        """Back to waiting, if given until retry_at. The attempts stay, so they can be limited."""
+        return self._move_to(JobStatus.QUEUED, current_step=None, started_at=None, retry_at=retry_at)
 
-    def recover(self, max_attempts: int) -> Self:
-        """What becomes of a job whose processing was interrupted: another attempt, if one is left."""
+    def give_back(self) -> Self:
+        """The service was shut down properly. That is not the video's fault, so the attempt does not count."""
+        return replace(self.requeue(), attempts=self.attempts - 1)
+
+    def retry_or_fail(self, max_attempts: int, reason: str, retry_at: datetime | None = None) -> Self:
+        """After a problem that may pass: another attempt, if one is left."""
         if self.attempts >= max_attempts:
-            return self.fail(INTERRUPTED_TOO_OFTEN)
-        return self.requeue()
+            return self.fail(reason)
+        return self.requeue(retry_at)
 
     def _move_to(self, target: JobStatus, **changes: object) -> Self:
         """The only place where a status changes, so no action can skip the rules."""

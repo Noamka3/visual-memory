@@ -109,6 +109,25 @@ def test_a_job_needs_its_required_values(connection: Connection, column: str) ->
     assert missing_column(failure.value) == column
 
 
+@pytest.mark.parametrize("duration_ms", [0, -1])
+def test_a_duration_must_be_positive(connection: Connection, duration_ms: int) -> None:
+    connection.execute(INSERT_JOB, job())
+
+    with pytest.raises(IntegrityError) as failure:
+        connection.execute(text("UPDATE index_jobs SET duration_ms = :duration_ms"), {"duration_ms": duration_ms})
+
+    assert violated_constraint(failure.value) == "index_jobs_duration_ms_check"
+
+
+def test_only_a_waiting_job_has_a_retry_time(connection: Connection) -> None:
+    connection.execute(INSERT_JOB, job(status="FAILED"))
+
+    with pytest.raises(IntegrityError) as failure:
+        connection.execute(text("UPDATE index_jobs SET retry_at = now()"))
+
+    assert violated_constraint(failure.value) == "index_jobs_retry_at_check"
+
+
 def test_the_same_job_cannot_be_stored_twice(connection: Connection) -> None:
     same_job = job()
     connection.execute(INSERT_JOB, same_job)

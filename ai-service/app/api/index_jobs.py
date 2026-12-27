@@ -44,6 +44,7 @@ class IndexJobResponse(BaseModel):
     job_id: UUID
     status: JobStatus
     current_step: str | None
+    duration_ms: int | None
     error: str | None
 
 
@@ -68,4 +69,10 @@ def get_job(job_id: UUID, intake: Intake) -> IndexJobResponse:
 
 
 def _to_response(job: IndexJob) -> IndexJobResponse:
-    return IndexJobResponse(job_id=job.id, status=job.status, current_step=job.current_step, error=job.error_message)
+    return IndexJobResponse(
+        job_id=job.id,
+        status=job.status,
+        current_step=job.current_step,
+        duration_ms=job.duration_ms,
+        error=job.error_message,
+    )

@@ -2,14 +2,17 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
-from sqlalchemy.orm import sessionmaker
+from sqlalchemy.orm import Session, sessionmaker
 
 from app.api import health, index_jobs
 from app.api.problems import install_error_handlers
 from app.core.config import Settings
 from app.db.engine import create_application_engine
 from app.db.health import create_database_health_check
+from app.indexing.external_program import find_required_program
 from app.indexing.pipeline import IndexingPipeline
+from app.indexing.video_files import VideoFiles
+from app.indexing.video_probe import VideoProbe
 from app.jobs.intake import IndexJobIntake
 from app.jobs.single_worker_lock import create_single_worker_lock
 from app.jobs.worker import IndexJobWorker
@@ -28,18 +31,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     resolved_settings = settings or Settings()
     engine = create_application_engine(resolved_settings)
     sessions = sessionmaker(engine)
-    worker = IndexJobWorker(
-        sessions, IndexingPipeline(), resolved_settings.worker_max_attempts, resolved_settings.worker_idle_seconds
-    )
+    worker = _create_worker(resolved_settings, sessions) if resolved_settings.worker_enabled else None
     single_worker_lock = create_single_worker_lock(resolved_settings)
 
     @asynccontextmanager
     async def run_worker_while_the_service_runs(_: FastAPI) -> AsyncIterator[None]:
-        if resolved_settings.worker_enabled:
+        if worker is not None:
             single_worker_lock.acquire()
             worker.start()
         yield
-        if resolved_settings.worker_enabled:
+        if worker is not None:
             has_stopped = worker.stop()
             # While the last job still runs, the lock is kept until the process ends.
             if has_stopped:
@@ -61,3 +62,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.include_router(health.router)
     application.include_router(index_jobs.router)
     return application
+
+
+def _create_worker(settings: Settings, sessions: sessionmaker[Session]) -> IndexJobWorker:
+    """Fails if ffprobe is not installed: without it, every video would fail."""
+    probe = VideoProbe(
+        find_required_program(settings.ffprobe_program),
+        settings.ffprobe_timeout_seconds,
+        settings.ffprobe_scan_max_seconds,
+    )
+    return IndexJobWorker(
+        sessions,
+        IndexingPipeline(VideoFiles(settings.video_storage_dir), probe),
+        settings.worker_max_attempts,
+        settings.worker_idle_seconds,
+        settings.worker_retry_delay_seconds,
+    )

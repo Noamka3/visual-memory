@@ -83,6 +83,37 @@ def test_the_migrations_can_be_reverted_and_applied_again(migration_engine: Engi
     assert tables_after_upgrade == {"alembic_version", "index_jobs", "segments"}
 
 
+def test_an_upgrade_keeps_the_jobs_that_exist_already(migration_engine: Engine) -> None:
+    """Goes back to the version before durations, adds a job in every status, and upgrades again."""
+    add_jobs = text("""
+        INSERT INTO retrieval.index_jobs (id, video_id, storage_key, status, attempts, started_at, created_at)
+        SELECT gen_random_uuid(), video_id, 'videos/' || video_id || '.mp4', status, 1, now(), now()
+        FROM (SELECT gen_random_uuid() AS video_id, unnest(ARRAY['QUEUED', 'RUNNING', 'SUCCEEDED', 'FAILED']) AS status)
+    """)
+    old_columns = text("""
+        SELECT id, video_id, storage_key, status, current_step, attempts, started_at, error_message, created_at
+        FROM retrieval.index_jobs ORDER BY id
+    """)
+    new_columns = text("SELECT duration_ms, retry_at FROM retrieval.index_jobs")
+    with migration_engine.connect() as connection:
+        transaction = connection.begin()
+        command.downgrade(alembic_config(connection), "0002")
+        connection.execute(add_jobs)
+        before = connection.execute(old_columns).all()
+
+        command.upgrade(alembic_config(connection), "head")
+        after = connection.execute(old_columns).all()
+        added = connection.execute(new_columns).all()
+        command.downgrade(alembic_config(connection), "0002")
+        after_going_back = connection.execute(old_columns).all()
+        transaction.rollback()
+
+    assert len(before) == 4
+    assert after == before
+    assert added == [(None, None)] * 4
+    assert after_going_back == before
+
+
 def test_check_reports_no_pending_changes(migration_engine: Engine, foreign_tables: None) -> None:
     with migration_engine.connect() as connection:
         command.check(alembic_config(connection))

@@ -448,7 +448,7 @@ The decisions approved with the plan are in ARCHITECTURE.md, Section 5.7. The pl
 | [2.4](#24-the-job-api) | Accepting jobs | Internal API that accepts a job once, however often it is sent | implemented |
 | [2.5](#25-the-worker) | Running jobs | Worker that takes jobs from the queue and runs them in the background | implemented |
 | [2.6](#26-recovery) | Running jobs | Recovery of jobs cut off by a crash or a restart | implemented |
-| 2.7 | Processing a video | Reading the video's facts with FFprobe: duration, resolution, frame rate, sound; a time limit for every external program | not started |
+| [2.7](#27-reading-the-videos-facts) | Processing a video | Reading the video's facts with FFprobe: duration, resolution, frame rate, sound; a time limit for every external program | implemented |
 | 2.8 | Processing a video | Taking the thumbnail | not started |
 | 2.9 | Processing a video | Dividing the video into segments | not started |
 | 2.10 | Processing a video | Taking keyframes from the segments | not started |
@@ -462,7 +462,7 @@ The decisions approved with the plan are in ARCHITECTURE.md, Section 5.7. The pl
 | 2.18 | What the user sees | Deleting a video together with everything derived from it | not started |
 | 2.19 | What the user sees | Status, duration and thumbnail in the interface; "Try again" and "Processed" | not started |
 | 2.20 | Closing | Logs: following one job through both services | not started |
-| 2.21 | Closing | Tests of the whole system for crashes, concurrency, duplicates and recovery. **Must include** killing the real ai-service in the middle of a video, starting it again, and finding the job finished with one set of results | not started |
+| 2.21 | Closing | Tests of the whole system for crashes, concurrency, duplicates and recovery. **Must include** killing the real ai-service in the middle of a video, starting it again, and finding the job finished with one set of results. **Must also include** an external program that outlives the killed service and runs next to the restarted worker: decide whether it must be ended, on macOS and Linux, and show that it cannot damage results | not started |
 | 2.22 | Closing | End-to-end tests, review, documentation and CI | not started |
 
 **Deferred items of Phase 0 handled here:** the query deadline of the pooled engine (M4), with step 2.3; the repeated warning on every failed health check (L1), with step 2.20; a linter for Python (Ruff), with step 2.1.
@@ -513,6 +513,24 @@ The rules are in ARCHITECTURE §5.5, "As built in step 2.6". `IndexJob.recover` 
 - **Tested:** a restart, used-up attempts, a connection that breaks around each of the worker's commits with and without the change being saved, a real outage in the middle of a job, and a killed process that held the lock.
 - **Found while reviewing the lock:** its file was first in the temporary directory. A test showed that a second worker could start once the file was deleted, and systems clean that directory. It is now in a directory that is not cleaned. The lock's whole life is tested with real processes: a normal stop, a kill, a second service, and a job that outlives the shutdown.
 - **Not tested yet, and an acceptance requirement of step 2.21:** killing the whole service in the middle of a video. It becomes possible when the pipeline does something.
+
+#### 2.7 Reading the video's facts
+
+The design, the limits and what is not enforced are in ARCHITECTURE §6.2, "The Probe step as built". Migration `0003_add_job_duration_and_retry_time.py` adds `index_jobs.duration_ms` and `retry_at`.
+
+- **Measured before the limits were chosen:** a scan of a real 571 MB WebM took 0.1 s, and one of a made-up 35 MB file with 1.35 million tiny packets 2 s (on the developer's Mac; the files were probably cached).
+- **Changed from the approved plan:**
+  - The scan has no limit on its total output, because a valid video can exceed 1 MB. It is processed line by line in constant memory.
+  - ffprobe's error texts are discarded and not read. Its numeric error code, in the normal output, tells a damaged file from a problem of the computer.
+  - A proper shutdown gives the attempt back. Otherwise three restarts during one long video would fail it.
+  - After a temporary problem the job waits for 30 s. The time is saved in the new column `retry_at`.
+- **Found in the verification that the developer asked for:**
+  - ffprobe's error number was trusted too much: a disk that fails in the middle of a file looks like a damaged file. See ARCHITECTURE §6.2, "Telling a damaged file from a failing disk".
+  - The delay was first a pause of the whole worker, which held up all other jobs and was forgotten at a restart.
+  - After a killed service, ffprobe goes on running. Moved to step 2.21.
+  - The full reading of the file ran more often than needed, blamed the video when the disk hung, and could wait without end for a program that does not react to `SIGKILL`. All three were fixed. Measured on the developer's Mac: 571 MB in 0.2 s (probably cached), with less than 1 MB of memory.
+- **Lesson:** a test with a stand-in shows that the code handles an answer, not that the real program ever gives it. Which answers it gives has to be tried with the program itself.
+- **Changed from step 2.2:** a started job has the step `probe` from the beginning, as ARCHITECTURE §5.5 says, so a failure shows where it happened.
 
 #### Upload security review
 

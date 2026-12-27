@@ -3,6 +3,7 @@
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime
+from threading import Event
 from uuid import uuid4
 
 from sqlalchemy.orm import Session, sessionmaker
@@ -22,9 +23,10 @@ class Processor:
         self.jobs: list[IndexJob] = []
         self._action = action
 
-    def process(self, job: IndexJob) -> None:
+    def process(self, job: IndexJob, stop_requested: Event) -> IndexJob:
         self.jobs.append(job)
         self._action(job)
+        return job
 
 
 def fail_with(error: Exception) -> Callable[[IndexJob], None]:
