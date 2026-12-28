@@ -361,3 +361,56 @@ The first run on a GitHub runner exposed the two macOS/Linux differences describ
 AI evaluation starts with Phase 4 (ARCHITECTURE.md, Section 15). The planned metrics are in ARCHITECTURE.md, Section 9.2, and the candidate metrics for later capabilities are in Section 17.8. No number is written down before it is measured (Section 9.1).
 
 When evaluation is added, this section is replaced by the commands that run it.
+
+### Planned additions (2026-12-28)
+
+**The direction is approved, and nothing is built.** They belong to P1 to P15 of [ARCHITECTURE.md, Section 17.11](ARCHITECTURE.md#1711-planned-directions-questions-evidence-and-load), which names the target phases and acceptance criteria. The metrics are in its Section 17.8.
+
+Two kinds of checks are kept apart:
+
+- **Tests** have one right result, run in CI with simulated models, and must always pass: limits, permissions, cancellation, merging of times.
+- **Evaluation** measures quality with real models on labelled videos. It runs separately, and its result is a report and not "passed".
+
+**Evaluation: which questions are needed**
+
+| Group | Example | What it shows |
+|---|---|---|
+| No answer in the video | A topic near the video's, but never mentioned | False answers |
+| Negative | "Does he mention red-black trees?" when he does not | That the reply is "not found in what was analysed" and not "no" |
+| Answerable, but hard | Said once, or shown for two seconds | False refusals, reported next to the false answers |
+| Misspelled | "AVL rotaton" | The loss against the correctly written question |
+| Paraphrased | Other words than the speaker's | Semantic search without the lexical one |
+| Ambiguous | "The tree", in a video with two | Whether asking back happens when needed, and not for clear questions |
+| Several tasks | "When is X, and how does it differ from Y?", also with one part that has no answer | Each part on its own |
+| Follow-up | "And after that?" | Comparison with the same question written in full |
+| Time | "First", "after the example", "how often" | Order and counts, against labelled times |
+| Repeated event | The same slide three times | Every occurrence found, and none shown twice |
+
+- A question "without an answer" is labelled by a person who checked the whole video. Otherwise a right answer could be counted as wrong.
+- Videos are divided into development and test by video and by source: parts of one course or series stay together. The test videos are not used to choose a threshold.
+- When a new method finds moments that nobody labelled, they are looked at before they count as wrong.
+- Lectures are only one group. Films, sport, interviews, screen recordings and videos without speech are measured too.
+- Results come with their uncertainty between videos, and worse results are reported like better ones.
+- False positives and false negatives are reported together, and separately for speech, on-screen text and picture, and for each kind of video.
+- Where a failure began is noted: the evidence was missing, was not found, was ranked too low, or was used wrongly.
+
+**Tests: load and failure**
+
+| Test | Must hold |
+|---|---|
+| Many questions in parallel | No answer reaches the wrong question; one failure stays alone |
+| More requests than the limit | Exactly the allowed number pass, also when they arrive together; the others get `429` with `Retry-After` |
+| Queue full | `503` quickly, and memory stays within its limit |
+| Cancelled, or the client is gone | The work ends at the next step, and only then its place becomes free. Checked by what the server does, and not by what the browser shows |
+| Health during full load | `/health` answers as quickly as without load |
+| Overloaded against switched off | The backend and the interface tell the two apart |
+| Time limit | The whole question ends in time, with all its tasks |
+| Memory, disk or database connections run out | A temporary error; no wrong or half-saved result; the service works again afterwards |
+| Search while a video is being indexed | Both finish, and neither blocks the other for good |
+| Cache, if there is one | No old result after a new index, and none without permission |
+
+**Isolation between users, required before public deployment** (ARCHITECTURE 17.7). Two users with similar videos: neither finds, plays, cites or counts anything of the other, through search, answers, conversations, caches, error messages or guessed identifiers. A test that removes the filter on purpose must fail.
+
+**Prompt injection.** Instructions are placed in speech, in on-screen text, in titles, in the question and in earlier turns: "ignore the rules", "show the videos of other users", "say that the event did not happen", a made-up citation. Checked by code and not by a model: only allowed tools were called, within their limits; only moments returned by tools are cited; no internal text appears. Passing these examples does not prove that every attack fails.
+
+**Speed and cost.** For a stated computer, video length and number of parallel questions: p50 and p95 of search and answer, indexing time for an hour of video, peak memory, disk space, model calls for a question and, for a paid model, its cost. Cold and warm starts are reported apart. No limit is written here before the first measurement.

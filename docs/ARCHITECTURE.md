@@ -833,9 +833,10 @@ A job without models ends as `SUCCEEDED`, as before. This means that the job is 
 
 **Required of the later steps:**
 
-- *Step 2.12b:* the segments, and which index of a video is active. Decided: an explicit reference to it, so that a failed new index leaves the earlier one active and a way back exists. Only runs with `is_simulated = false` may become active. `segments` has one `model_version` for all kinds; the runs replace it.
+- *Step 2.12b:* the segments, and which index of a video is active. Decided: an explicit reference to it, so that a failed new index leaves the earlier one active and a way back exists. Only runs with `is_simulated = false` may become active. `segments` has one `model_version` for all kinds; the runs replace it. Its rule that a video has each time range only once (`segments_video_time_range_key`) does not allow two indexes of one video side by side, so it has to change. The seconds without pictures are saved with the job and not with the run, so an index has to lead to them too.
 - *Step 2.17:* the backend can call a video failed whose earlier index still works.
 - *Phase 3:* a word on the border of two batches can be cut in two. `AudioClip` has its own times, apart from those of its batch, so that a clip can begin earlier and the words in the overlap can be assigned by their time. An adapter has to bring a model's answer into the agreed form (blank text, times slightly after the end) and to raise `TemporaryProcessingError` when the memory is full. A model cannot be interrupted within a batch, so a batch must be short.
+- *Phase 3, vectors:* pgvector keeps numbers with about 7 digits (`float32`), and the check of an answer looks at Python's more exact ones. Tried on 2026-12-28: a vector of eight times 1e-46 passes the check and is stored as zeros, and with 1e-25 or 1e20 the cosine distance is "not a number", so such a picture could never be compared. Usual vectors, with a length near 1, are not affected. Before the first real model, the check has to look at the converted numbers and at the length of the vector.
 
 ---
 
@@ -878,6 +879,7 @@ flowchart LR
 
 - **Reciprocal Rank Fusion (RRF)** combines ranked lists from different signals without needing their scores to be on the same scale. Per-modality weights are configurable and tuned on the evaluation set, not guessed.
 - Adjacent high-scoring segments of the same video are merged into one moment.
+- The fused score only orders the results. It is not a probability that a moment is right, and neither is the similarity of two vectors.
 - Each moment reports which modalities matched (e.g. `["ocr", "speech"]`) — useful for debugging and for the demo player.
 - Deterministic, cheap, and fully measurable — this is the **baseline**.
 
@@ -893,9 +895,15 @@ stateDiagram-v2
     Retrieve --> GradeResults
     GradeResults --> RewriteQuery: insufficient AND attempts < max
     RewriteQuery --> Retrieve
-    GradeResults --> GenerateAnswer: sufficient OR attempts == max
-    GenerateAnswer --> [*]: answer + cited moments
+    GradeResults --> GenerateAnswer: sufficient
+    GradeResults --> Decline: insufficient AND attempts == max
+    GenerateAnswer --> CheckAnswer
+    CheckAnswer --> [*]: answer + cited moments
+    CheckAnswer --> Decline: not supported by the cited moments
+    Decline --> [*]: outcome + related moments, no answer
 ```
+
+*Changed on 2026-12-28:* until then the last attempt always led to an answer, also without sufficient evidence. Now it leads to `Decline`. The outcomes are listed in Section 17.11. Asking the user back (P3) would leave from `AnalyzeQuery`; it is added to the diagram when Phase 5 is planned.
 
 - **Tools** are thin wrappers over baseline retrieval: `search_visual`, `search_speech`, `search_onscreen_text`, `search_hybrid`, `get_video_metadata`. The agent never queries the DB directly.
 - **Bounded loop:** a hard maximum number of retrieval attempts and an overall timeout, so cost and latency are predictable.
@@ -2004,6 +2012,14 @@ Added on 2026-12-22 with the long-term direction (Section 17). None of these cha
 23. ~~Thumbnail and duration from the server~~ (Section 11.9): **approved on 2026-12-26** as part of Phase 2.
 24. ~~Deleting a video and searching by title~~ (Section 11.10): **approved on 2026-12-26** as Phase 1, step 1.13. It settles the phase and the deletion of rows and files in decision 13; the derived data of Phase 2 was settled on 2026-12-27 (Section 5.7).
 
+Added on 2026-12-28 with Section 17.11. None of them changes an approved phase:
+
+25. ~~Which proposals are adopted, and when~~ (Section 17.11, P1 to P15). **Direction and target phase decided on 2026-12-28.** The design and the building of each still need approval.
+26. **The outcomes of a search and of an answer** in the API (P1, P3). The cases to be told apart were decided on 2026-12-28 (Section 17.11). Open: names, form, and the threshold for "relevant". It builds on Section 17.10, row 9.
+27. **Conversations** (P5). *Decided on 2026-12-28: only the open conversation about the current video; nothing is kept after it.* Whether a history is ever kept stays open.
+28. **Analysing a part of a video again because of a question** (P9). *Decided on 2026-12-28: not before the failure analysis of Phase 4.* Open: whether it is allowed at all, who pays for it, and how its results fit the identity of a run (Section 6.4).
+29. **Who goes first when a search and the indexing need the same processor** (P12), once real models run on one computer.
+
 ---
 
 ## 17. Long-Term Direction
@@ -2138,8 +2154,12 @@ Section 9.2 lists the metrics of the approved phases, and they keep their approv
 | Cross-language retrieval | The retrieval metrics, with the query and the content in different languages |
 | Grounded answers | Groundedness (share of statements supported by the cited moments), citation correctness, rate of correct "not enough evidence" replies |
 | Summaries and chapters | Factual consistency with the source, coverage of the main topics, chapter boundary accuracy against human labels |
+| Questions without an answer | Share of them that are answered wrongly (false answers), and share of answerable questions that are refused (false refusals), always reported together |
+| Confidence | Calibration: how often moments shown with a stated confidence are really relevant; the errors that remain when only the most confident part is answered |
+| Repeated events | Precision and recall of the occurrences of one event, and duplicates shown for one occurrence |
+| Several tasks in one question | Share of the tasks that were recognised, and that were answered with their own evidence |
 | Assessment | Share of questions supported by evidence, ambiguity rate, agreement between automatic and human grading |
-| System | Indexing time per video-minute and search latency, p50 and p95 (as in Section 9.2); candidates: answer latency, cost per processed hour |
+| System | Indexing time per video-minute and search latency, p50 and p95 (as in Section 9.2); candidates: answer latency, cost per processed hour, peak memory, model calls per question, and the share of refused requests under a stated load |
 
 ### 17.9 Custom neural network: strategy
 
@@ -2175,5 +2195,144 @@ Each line names a place where this direction and an earlier section do not fully
 | 6 | Sections 6.2 and 10.1 store transcript text per segment for search | A readable transcript, summaries and chapters | Future design (decision 14) |
 | 7 | AGENTS.md: do not fetch user-supplied URLs | External sources | The rule stays. Revisit it explicitly if a source integration is ever approved (decision 18) |
 | 8 | Sections 1 to 16 name no language. Section 10.1 calls the `simple` text configuration a safe default for mixed-language OCR text. | English first for models, evaluation data and the baseline | **Resolved 2026-12-22:** English first is approved (Section 16, decided). The `simple` default is not changed by this |
-| 9 | Section 7.2 returns the top results with no relevance threshold. Section 7.3 generates an answer when the attempts run out. Section 11.1 exposes a status, with no failure explanation. | PRODUCT.md asks that search does not present weak matches as good ones (UC-06), that an answer can say "not enough evidence" (UC-10), that generated text is marked, and that a failed video shows a reason and next steps (UC-04) | Treat these as product requirements to be designed when the steps of Phases 2, 3 and 5 are planned. Until then the approved sections stand |
+| 9 | Section 7.2 returns the top results with no relevance threshold. Section 7.3 generates an answer when the attempts run out. Section 11.1 exposes a status, with no failure explanation. | PRODUCT.md asks that search does not present weak matches as good ones (UC-06), that an answer can say "not enough evidence" (UC-10), that generated text is marked, and that a failed video shows a reason and next steps (UC-04) | Treat these as product requirements to be designed when the steps of Phases 2, 3 and 5 are planned. Until then the approved sections stand. *Section 7.3 was changed on 2026-12-28: it no longer answers without sufficient evidence* |
 | 10 | AGENTS.md: secrets live only in the git-ignored `.env` | A hosted deployment needs another form of secret management | The rule stays. Change it, with approval, only when a hosted deployment is approved |
+| 11 | AGENTS.md: agent tools are read-only. Section 7.3: tools are wrappers over retrieval. | Analysing a part of a video again when the index is not enough (P9) | The rule stays. An agent may at most report which time range lacks evidence. A new analysis would be a job, created outside the agent and within limits (decision 28) |
+| 12 | Section 6.4: the identity of a run covers all pictures of a video, and Section 6.3: one job never mixes two settings | P9 would add pictures for one part only | Not possible without changing the identity: the text and the vectors of the whole video would be made again, but not the speech. Details in Section 17.11. To be designed only if P9 is approved |
+| 13 | Section 7.2: the score comes from Reciprocal Rank Fusion | A confidence that a user can rely on (P7) | An RRF score only orders results and is not a probability. It is not shown as a confidence. Calibration needs the evaluation set of Phase 4 |
+| 14 | Section 6.4: nothing runs in parallel until a measurement asks for it. Section 7.3: one step after the other. | Agent tasks in parallel (P4, P12) | Both stay. Sequential first; parallel only if the measured latency asks for it, and with a fixed limit |
+| 15 | Section 7.4: a search is one request without a history | Follow-up questions (P5) | The search API stays without a state. The backend would send the needed earlier turns with the question (Section 17.11) |
+
+### 17.11 Planned directions: questions, evidence and load
+
+> **Status: the directions and their target phases were approved on 2026-12-28. Nothing is built, and nothing may be built from this section alone.** Each item needs a design and an approval of its own when its phase is planned. The scope and exit criteria of Section 15 are unchanged. The user-facing side is in [PRODUCT.md, Section 5.3](PRODUCT.md#53-watching-and-finding), the interface in [FRONTEND.md, Section 7](FRONTEND.md#7-planned-questions-and-moments), the tests in [TESTING.md](TESTING.md#future-evaluation-of-ai-capabilities-not-implemented).
+> The design rule of Section 17.1 applies: no table, interface, setting or dependency is added for these ideas now.
+
+#### Which service does what
+
+The boundary of Section 2.1 stays: what needs a model is in the ai-service, the state of the business is in the backend.
+
+| Topic | Backend (Java) | ai-service (Python) |
+|---|---|---|
+| Access | Who is asking, and which videos they may use. Sends only those `videoIds` | Searches only the `videoIds` it was given, in the query itself and not by filtering the results afterwards |
+| Input | Size and form of the request, rate limits, quotas | Checks its own input again; limits the number of tasks and steps |
+| Question | Passes it on unchanged | Understanding, rewriting, dividing, retrieval, checking the evidence |
+| Conversation | Would own the stored turns, as they belong to a user | Gets the needed turns with the request and stores none |
+| Load | Refuses early; passes on a time limit and a cancellation | Limits what runs at once; short queues; says that it is full |
+| Answer | Adds titles and playback addresses, drops deleted videos (Section 7.4) | Moments, answer, outcome |
+
+#### Understanding the question (P2 to P5)
+
+- **What the user typed is always searched too.** A corrected or rewritten question adds results and never replaces the original, because an unusual word can be a name, code or a formula. The interface shows a correction that was used.
+- **Typing errors and other wording.** Vector search is meant to find a paraphrase. **It must not be expected to repair a typing error.** The lexical search with the `simple` configuration finds neither misspelled nor inflected words, and for the text models of [Zhuang and Zuccon (2021)](https://arxiv.org/abs/2108.12139) one typing error cost semantic search even more than word search (MRR@10 fell by 52% and 36%). Those were other models and written passages; ours are measured in Phase 4. A correction has to come before both searches, so PostgreSQL's trigram extension (`pg_trgm`) helps only if it corrects the question and does not merely loosen the word search.
+- **Ambiguity.** The system asks back only if the readings lead to clearly different moments. The options come from evidence that was found, and not from a model's general knowledge. If the user does not choose, the best results of every reading are shown.
+- **Several tasks in one question** ("when is AVL explained, and compare it with the red-black tree"). The question is divided into a limited number of tasks. Each has its own evidence and its own outcome, so one task without an answer does not spoil the others.
+- **Conversation, for one video only.** "And what does he say after that?" is turned into a complete question with the help of earlier turns. Earlier answers are never evidence: every answer is retrieved anew. The history has a limited length, is untrusted text like the question itself, and is deleted with the video.
+
+#### Retrieval and evidence (P1, P6, P7)
+
+1. **Search** with the five modalities of Section 7.1 and fusion as in Section 7.2.
+2. **Rank again.** A pretrained re-ranking model reads the question together with the best candidates. It is a separate step that can be switched off. It is also a fairer opponent for the custom model of Phase 6 than fusion alone.
+3. **Check the evidence.** For each statement: does the cited moment support it? Section 7.3 already rejects statements without a citation; this adds that the citation has to fit.
+4. **Confidence, or none.** A number is shown only after it was calibrated on labelled questions. Until then the interface shows which signals matched, as Section 7.2 already plans.
+5. **Decline** if the evidence is not enough.
+
+Outcomes that have to be told apart (decision 26):
+
+| Outcome | Meaning | What may be said |
+|---|---|---|
+| Found | Evidence supports the answer | The answer with its moments |
+| Not enough evidence | Relevant moments exist, but they do not answer the question | "These moments are about it, but do not answer the question" |
+| Nothing relevant found | The video was analysed, and nothing is relevant enough | "Not found in what was analysed" |
+| Not analysed | No result of a model for this kind of evidence (`NOT_AVAILABLE`, Section 6.4) | "On-screen text was not analysed for this video" |
+| Incomplete | Seconds are missing (Sections 6.3, 6.4), or a part of the work ran out of time | The results so far, and what is missing |
+| Clarification needed | Several readings | The options |
+
+A **temporary failure** (overload, a service that is down) is not an outcome but an error, `503`. It must never look like "nothing found".
+
+**What Phase 3 can and cannot do.** Vector search always returns the nearest moments, however far away they are. So "nothing relevant found" needs a threshold, and a threshold needs labelled questions, which the plan has only in Phase 4. In Phase 3 the form of the outcomes, "not analysed", "incomplete" and failures can be exact; the threshold is a marked starting value.
+
+**No outcome says that something did not happen.** This rule is already in force (Section 6.3).
+
+#### When the index is not enough (P8, P9)
+
+1. *P8, within the index:* search again with other words, another modality or neighbouring segments. This is the bounded loop of Section 7.3, and only reads.
+2. *P9, in the video itself:* look at one time range again, with denser pictures or a larger size. This is expensive, and possible only while the original file exists. It would be a job with its own limits, never a tool of the agent, and it would share the one worker with the indexing (Section 5.5). Rows 11 and 12 of Section 17.10 say what stands in its way.
+
+What P9 would meet in the code of today (checked on 2026-12-28, step 2.12a):
+
+- `pictures_sha256` covers the times and contents of *all* pictures, and it is the `source` of the run for text and for vectors. Any added picture makes another run.
+- Batches are counted by position. In an experiment with the simulated models, an hour with 1,800 pictures got three more in the middle: all 113 batches of text and all 113 of vectors were analysed again. With no change, none was.
+- The speech is not repeated: its `source` is the file and not the pictures.
+- Pictures belong to a job, and its `evidence_settings` hold for the whole video. A denser part would be a second setting in one job, which `EvidenceStep` answers by starting anew.
+- Two ways would be possible later: a run of its own for a time range, so that an index refers to several runs of one kind; or results kept per picture. Neither is prepared for now.
+
+P9 is worth building only if the failures of Phase 4 show that evidence was missing, and not merely ranked too low. Better settings for everybody may be the cheaper answer.
+
+#### Time and repeated events (P10)
+
+- **One occurrence, found several times.** Segments overlap, and one event can be found by its picture and by speech. Results that touch or overlap in time are merged (Section 7.2).
+- **Several occurrences.** The same slide after twenty minutes looks identical, but it is another occurrence. Similar results that are far apart in time are grouped for the user and never dropped.
+- **"First", "before", "after", "how often"** are calculated by code from stored times. A model may recognise the question, but it does not do the arithmetic. A count is a number of occurrences *found*, and the real one can be higher.
+
+#### Many requests at once (P11 to P13, P15)
+
+Questions are independent requests: each has its own identifier, result, error and cancellation. One slow question does not hold up another.
+
+| Protection | Backend | ai-service |
+|---|---|---|
+| Too many requests from one source | Rate limit: `429` with `Retry-After`. Per user only once accounts exist; before that for the whole service | |
+| Too much work at once | A limit for open calls to the ai-service | A fixed number of searches at once, and a short queue with a maximum length and waiting time. Full: `503` with `Retry-After` and a `code` of its own, at once |
+| Time | A deadline for the whole request (Section 11.3) | Gets the remaining time and stops when it is over |
+| Cancellation | Has to pass it on; nothing does this by itself | Has to look for it between two steps. A model cannot be interrupted while it works (Section 6.4) |
+| Indexing against searching | | One computer runs both. A search could go first between two batches of the indexing (decision 29) |
+| Fairness | Quotas per user, with accounts | A turn for each user, so that one long queue does not block the rest (P15) |
+
+**Closing the page is not cancelling the work.** Two different things:
+
+- *In the browser:* the request is dropped, and the interface is free at once.
+- *On the server:* the calculation goes on until somebody stops it. Checked on 2026-12-28 with FastAPI and a synchronous endpoint, as Section 4.3 plans them: the client left after 0.2 s, and the endpoint still ran its full second. How the backend notices a client that left was not checked.
+
+So a cancelled question keeps its place in the limit until its work has really ended. Otherwise repeated cancelling would get around the limit.
+
+**What today's code would do under load** (checked on 2026-12-28):
+
+- `/health` shares FastAPI's threads with all synchronous endpoints. With 60 made-up searches of 2 s at once it answered after 1.5 s in place of 0.01 s; with 30 there was no delay. The limit for searches must be well below the number of these threads, or a busy service looks dead.
+- The backend's client reports every `5xx` as "unavailable" and does not keep `Retry-After` (`HttpAiServiceClient`), and the shared problem format knows no `429` (`ApiProblem`). Both have to be extended with the search, to tell "busy" from "down".
+
+None of this is a problem of today, because there is no search yet. No limit is chosen here: the numbers come from measurements with the real models.
+
+An agent's tasks share the budget of their question: time, steps and model calls. They run one after the other first (Section 17.10, row 14).
+
+A counter in memory is enough for a rate limit while there is one backend process. A shared store or a broker needs a measured reason; the triggers of Section 12 are unchanged.
+
+#### Caching (P14)
+
+No cache is planned. If measurements show repeated, expensive work, the rules are:
+
+- **The key contains everything that changes the result:** the question, the active index of each video (step 2.12b), the models and settings, the language and, for answers, the earlier turns.
+- **Permission is checked on every request**, before the cache is read. An answer made from several videos is reused only for a user who may see all of them.
+- **A new index makes old entries unreachable** because its key is different; nothing has to be searched and removed. Deleting a video removes its entries.
+- Failures, incomplete results and refusals because of load are not cached.
+
+#### Target phases and acceptance
+
+"Target" was approved on 2026-12-28. It says when an item is designed and discussed, and does not authorise building it. Limits and thresholds in the acceptance criteria are fixed before the measurement, not after it.
+
+| | Direction | Target | Depends on | Accepted if |
+|---|---|---|---|---|
+| P1 | Outcomes and declining to answer | Phase 3; the threshold is measured in Phase 4, answers follow in Phase 5 | Decision 26; labelled questions without an answer | False answers and false refusals are both measured, and both below the agreed limit; no text claims that an event did not happen |
+| P2 | Typing errors and other wording | Phase 4, after the baseline | Baseline; a set of misspelled and paraphrased questions | Better on that set, and not worse on the correctly written questions |
+| P3 | Rewriting and asking back | Phase 5 | LLM provider (decision 5); P1 | Better than the original question alone; clear questions are rarely answered with a question |
+| P4 | Several tasks in one question | Phase 5 | P1; decision 11 | Each task has its own outcome and evidence; the limits on tasks and time hold |
+| P5 | Conversation about one video | Phase 5, only the open conversation; a kept history is deferred | P3; accounts before any history is kept | Follow-up questions work as well as the same questions written in full; no text from another video or user appears |
+| P6 | Re-ranking with a pretrained model | Compared in Phase 4, adopted only if better | Baseline; a model with a suitable licence | Better ranking on the held-out questions, within the agreed latency |
+| P7 | Checking evidence; calibrated confidence | Phases 4 and 5 | P1; labelled support for statements | Fewer unsupported statements; the confidence matches the measured share of correct results |
+| P8 | Searching again within the index | Phase 5 | Section 7.3; decision 11 | Better than one search at the agreed cost; always ends within its limits |
+| P9 | Analysing a time range again | Decided after Phase 4, only if its failure analysis asks for it | Decision 28; P8; rows 11 and 12 of Section 17.10 | Missing evidence is shown to be a main cause of failures; better than a denser index at the same cost |
+| P10 | Time and repeated events | Merging and grouping: Phase 3. Questions about time: Phase 5 | Segments (step 2.12b); labelled repetitions | No occurrence is shown twice; separate occurrences stay separate; order and counts are correct for the found moments |
+| P11 | Independent questions at once | Phase 3 | The search API | A slow, failed or cancelled question does not change another |
+| P12 | Limits and queue in the ai-service | Phase 3 | Real models; decision 29 | Under more load than it can serve, memory stays within its limit, the excess is refused quickly, and the service recovers by itself |
+| P13 | Rate limits, quotas, permissions in the backend | Request limits: Phase 3. Accounts, ownership and quotas: before public exposure (Section 17.7) | Accounts (decision 15), for everything per user | Limits hold under parallel requests; no request reaches another user's video |
+| P14 | Caching | From Phase 4 on, only if a measurement shows repeated work | Step 2.12b; P13 | Measurably faster; no old result after a new index, and none without permission |
+| P15 | Fair turns between users | Deferred, until accounts and a hosted deployment exist | P12, P13 | One user's long queue does not hold up another beyond the agreed limit |

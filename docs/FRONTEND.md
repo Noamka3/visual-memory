@@ -50,7 +50,7 @@ Versions were checked against the npm registry on 2026-12-26. Exact versions are
 | A player library | The browser's `<video controls>` |
 | eslint-plugin-jsx-a11y | It does not support ESLint 10. Accessibility is checked by role and name in component tests, and with the keyboard in browser tests |
 
-**Later, only with the feature that needs them, and each with its own approval:** Embla Carousel (search results, Phase 3; check CSS scroll snap first), Recharts (learning analytics), PDF export. Tauri is a possible desktop package, not a decision. It needs a static build without server-side rendering, which is what Vite produces here.
+**Later, only with the feature that needs them, and each with its own approval:** Embla Carousel (search results, Phase 3; check CSS scroll snap first; Section 7), Recharts (learning analytics), PDF export. Tauri is a possible desktop package, not a decision. It needs a static build without server-side rendering, which is what Vite produces here.
 
 ## 3. Structure
 
@@ -187,3 +187,44 @@ Browser tests are written in Python because the end-to-end harness of `ai-servic
 5. **Done:** upload, one video at a time. It goes on while the user moves between pages. The open folder is offered as the destination. The title written by AI is shown disabled.
 6. **Done:** watch page with the player. Summary, transcript, notes, bookmarks, questions and chapters show that they are empty. The progress and settings pages were added too.
 7. **Done:** browser tests and an accessibility check (PROCESS.md, 1.11).
+
+## 7. Planned: questions and moments
+
+> **Status: direction approved on 2026-12-28. Not built, and no approval to build.** What the user should experience is in [PRODUCT.md, Sections 5.3 and 5.6](PRODUCT.md#53-watching-and-finding); target phases and acceptance criteria are in [ARCHITECTURE.md, Section 17.11](ARCHITECTURE.md#1711-planned-directions-questions-evidence-and-load). This section says only what the interface would need.
+
+The approved design stays: the same shell, colors from `tokens.css`, panels, buttons and tabs, and the places that the watch page already has for questions. No new visual language, and nothing here is shown before the backend can do it.
+
+**Each question is a unit of its own.** It has its own state, and a list of questions is not one big "loading":
+
+| State | What is shown | What the user can do |
+|---|---|---|
+| Waiting, searching, answering | The question and its present step, without an invented percentage | Cancel |
+| Answered | The answer, marked as AI-generated, and its moments | Jump to a moment; ask a follow-up |
+| Partly answered | The finished parts, and a line for each part without a result | Try the missing part again |
+| Needs a clarification | A short question with options as buttons, and "Show all" | Choose, skip, or write anew |
+| Not enough evidence | The relevant moments, and that they do not answer the question | Watch them; ask more exactly |
+| Nothing relevant found | "Not found in what was analysed", and what was searched | Ask in other words |
+| Not analysed or incomplete | Which kind of content or time is missing | Use what exists |
+| Limit reached | When the next question is possible (`Retry-After`) | Wait; the text stays |
+| Overloaded, or not reachable | That it is temporary | Try again |
+| Cancelled | The question, quietly | Ask again |
+
+Rules:
+
+- **Cancel** ends the waiting in the browser at once (`AbortSignal`, which every `GET` has already). That does not stop the calculation on the server (ARCHITECTURE 17.11), so the interface says "Cancelled" and does not promise that the work stopped or that the limit is free again. An answer that still arrives is dropped. Cancelling a question does not touch the others.
+- **Try again** is the user's decision after a limit or an overload. TanStack Query's automatic repetition (Section 4) would repeat a `503` three times and add to the overload, so questions need a rule of their own. A `429` is a `4xx` and is not repeated today. `ApiError` does not keep `Retry-After` yet.
+- **Results and suggestions are apart.** Related moments have their own heading below the results, and look different without color alone. If there are only suggestions, the page says first that there is no clear match.
+- **No percentage of confidence.** Scores of the search only order the results. A number is shown only if the backend sends a calibrated one. "Matched in: speech, on-screen text" is shown instead.
+- **A correction is visible:** "Showing results for *rotation*. Search for *rotaton* instead."
+- **Texts by `code`,** as for all errors. No message says that something is not in the video.
+- Questions, answers and text from the video are shown as text (Section 4, *Untrusted text*).
+
+**Several moments: a horizontal row.** Cards with a frame, the time and the signals that matched, in the order of the video, with "3 of 7 found".
+
+- Previous and Next buttons, the arrow keys and swiping do the same. The active moment is marked, and choosing it moves the player.
+- Occurrences of the same event are one group. Moving between them does not change the question.
+- The number is the number of moments *found*.
+- Try CSS scroll snap before adding Embla Carousel (Section 2). Logical properties, so that the row works from right to left.
+- Reduced motion is respected. New results are announced to screen readers without moving the focus.
+
+**Tests it would need:** two questions that end in the opposite order; cancelling one of them; every state of the table in `/preview` and in a component test; the row with the keyboard only; texts for `429` and `503`.

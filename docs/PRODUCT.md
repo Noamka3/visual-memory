@@ -29,7 +29,9 @@ Every capability and use case in this document carries one of these labels.
 | **Future** | Wanted, but not assigned to any phase. Its order and design need a separate approval. |
 | **Deferred** | Future, and deliberately postponed until a named condition is met. |
 
-Nothing labelled Future or Deferred may be built as a side effect of other work.
+| **Planned** | The direction and a target phase are approved (2026-12-28, ARCHITECTURE 17.11). The design and the building are not: each still needs its own approval. |
+
+Nothing labelled Planned, Future or Deferred may be built as a side effect of other work.
 
 ## 2. Vision
 
@@ -76,6 +78,7 @@ The system should understand the content itself. It should not depend on file na
 | Hebrew and cross-language support | **Deferred** until the English pipeline is built and measured | Section 6; ARCHITECTURE 17.2 |
 | Knowledge assessment (quiz) and adaptive practice | **Deferred** until retrieval and evidence grounding are validated | Section 5.5; ARCHITECTURE 17.4 |
 | External sources, including YouTube | **Deferred** until the core pipeline is built and validated | Section 7; ARCHITECTURE 17.5 |
+| Asking back, several tasks in one question, follow-up questions, repeated events, clear outcomes when there is no answer | **Planned** (2026-12-28) | Sections 5.3 and 5.6; ARCHITECTURE 17.11 |
 | Hosted deployment | **Deferred** until the product works locally | ARCHITECTURE 17.6 |
 
 ## 4. User experience
@@ -175,6 +178,7 @@ A use case labelled Approved is approved as far as its phase goes. Some scenario
 - **Preconditions:** the video was uploaded (UC-02).
 - **Main scenario:** the system shows the current state in the user terms of Section 4.2, and updates it as indexing progresses.
 - **Alternatives and failures:** when processing fails, the user sees a safe explanation and the recovery options that exist. The option is "Try again", which processes the video once more (approved on 2026-12-27, ARCHITECTURE 5.7).
+- **Planned:** a video that was processed only in part says which part is missing, for example "on-screen text was not analysed". "Ready" alone would promise too much.
 - **Outcome:** the user knows when the video can be searched.
 - **Depends on:** the job lifecycle (ARCHITECTURE 5 and 6).
 
@@ -226,6 +230,11 @@ A use case labelled Approved is approved as far as its phase goes. Some scenario
 - **Preconditions:** the video is indexed.
 - **Main scenario:** the system returns ranked moments with start and end times, and shows which signal matched: the picture, the speech or the on-screen text. Choosing a result jumps the player to its start.
 - **Alternatives and failures:** when nothing relevant is found, the system says so and does not return weak matches as if they were good ones.
+- **Planned:**
+  - *Several occurrences:* "when does the red car appear?" returns every occurrence that was found, in the order of the video, and the user can go from one to the next. One occurrence is shown once, although the picture and the speech both matched. The number is presented as "found", because there can be more.
+  - *Typing errors and other words:* the search still looks for what was typed. If a correction was used, the user sees it and can undo it.
+  - *Nothing clear:* related moments may be offered, separately and under their own heading, never mixed with the results.
+  - *Not found, not analysed, incomplete, and a failure of the system:* these are different messages (Section 5.6).
 - **Outcome:** the user is at the relevant moment.
 - **Depends on:** the indexing pipeline and baseline retrieval (ARCHITECTURE 6 and 7).
 
@@ -236,6 +245,7 @@ A use case labelled Approved is approved as far as its phase goes. Some scenario
 - **Preconditions:** at least one indexed video.
 - **Main scenario:** as UC-06, with each result also naming its video.
 - **Alternatives and failures:** videos that are not indexed yet are not searched, and the interface makes that visible.
+- **Planned:** a search that could cover only some of the videos in time shows the results it has, and names what was not searched.
 - **Outcome:** the user opens the right video at the right moment.
 - **Depends on:** as UC-06. Restricting results to the user's own videos depends on UC-01.
 
@@ -266,6 +276,12 @@ A use case labelled Approved is approved as far as its phase goes. Some scenario
 - **Preconditions:** the video is indexed.
 - **Main scenario:** the system retrieves the relevant moments, writes an answer from them, and cites the moments it used. The answer is marked as AI-generated, and the user can jump to each cited moment.
 - **Alternatives and failures:** when the evidence is insufficient, the system says so and does not guess. If the answering component is unavailable, plain search still works.
+- **Planned:**
+  - *Several questions at once:* the user can ask another question while the first is still being answered. Each has its own progress, answer and error, and can be cancelled or repeated on its own.
+  - *Several tasks in one question:* "When is rotation explained, and what is the difference between LL and LR?" is answered in parts, each with its own moments. A part without evidence says so, and the others are still answered.
+  - *An ambiguous question:* "when does he talk about the tree?" in a video about two kinds of tree gets a short question back, with options from this video. The user can also skip it and see the results for all of them.
+  - *A follow-up question:* "and what comes after that?" is understood from the conversation about **this video**. The user can see how the question was understood, and can start anew. The conversation is not kept after the page is closed. A conversation never brings in content from another video.
+  - *No evidence:* the answer says what was searched and that nothing was found there. It offers related moments, if there are any.
 - **Outcome:** an answer the user can verify against the video.
 - **Depends on:** retrieval (Phase 3) and the grounded answering mode (ARCHITECTURE 7.3).
 
@@ -342,6 +358,25 @@ These use cases are deferred until retrieval and evidence grounding are validate
 
 **What all learning use cases depend on:** validated retrieval and grounding; quality checks of questions, reference answers and grading (ambiguity, factual support, consistency, relevance); and stored per-user learning data, which depends on UC-01. See ARCHITECTURE 17.4.
 
+### 5.6 What the system says when it has no full answer
+
+**The first rule is already in force** (ARCHITECTURE 6.3): the system never claims that something did not happen because it was not found. Pictures are samples, some seconds can be missing, and models make mistakes. It says "I did not find this in what was analysed", and never "this is not in the video".
+
+The rest is **Planned** (2026-12-28). It applies to UC-06, UC-07 and UC-10.
+
+| Situation | What the user learns | What the user can do |
+|---|---|---|
+| Nothing was found | Which kinds of content were searched: picture, speech, on-screen text | Ask in other words; look at related moments, if there are any |
+| Something relevant was found, but it does not answer the question | The moments, and that they are no answer | Watch them; ask more exactly |
+| The question can be understood in several ways | The options | Choose one, or see all |
+| A kind of content was not analysed | Which one | Use the others; process the video again, if that would help |
+| A part of the video is missing | Which part of the time | Watch that part |
+| The answer is incomplete, because time ran out | What is there, and what is not | Try again |
+| Too many requests from this user | That it is a limit, and when to try again | Wait; the text of the question stays |
+| The system is overloaded | That the problem is temporary and not the question | Try again; watching the video still works |
+
+An overload is never shown as "nothing found".
+
 ## 6. Languages
 
 **English comes first** (approved direction, 2026-12-22). The first AI pipeline is built, tested and measured in English only. Hebrew is added after that, based on measured results.
@@ -405,3 +440,6 @@ Each needs approval before the related work starts. Architectural open decisions
 7. Which external sources are supported first, and with which capabilities.
 8. Hosted service, self-hosted option, or both.
 9. How the scenarios that the approved design does not define yet are specified: "nothing relevant found" in search, "not enough evidence" in answers, marking of generated text, and the explanation shown for a failed video (ARCHITECTURE 17.10, row 9).
+10. ~~Which of the proposals of 2026-12-28 are adopted.~~ Decided on 2026-12-28: directions and target phases are in [ARCHITECTURE.md, Section 17.11](ARCHITECTURE.md#1711-planned-directions-questions-evidence-and-load).
+11. Whether conversations are ever kept. Decided on 2026-12-28 for now: only the open conversation, about the current video.
+12. Whether a question may start a new analysis of a part of the video, which can take minutes and costs computing time. Not before the failure analysis of Phase 4.

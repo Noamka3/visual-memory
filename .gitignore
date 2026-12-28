@@ -56,7 +56,8 @@ data/*
 /design-references/
 
 # ============ Private documents (local only) ============
-/docs/Visual_Memory_Research_Plan_HE.pdf
+/docs/**/*.pdf
+/docs/RESEARCH.md
 
 # ============ Infra ============
 .terraform/
