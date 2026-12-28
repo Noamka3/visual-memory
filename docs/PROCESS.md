@@ -457,6 +457,7 @@ The lessons of the interface and of folders are in the steps above. From the bro
 | 2.10 | `72ba354`, corrected in `c1ee8ba` | [52109771644](https://github.com/Noamka3/visual-memory/actions/runs/52109771644) **failed** in the end-to-end job, see step 2.10; [52111892820](https://github.com/Noamka3/visual-memory/actions/runs/52111892820) green |
 | 2.11 | `2f0fe15` | [52183348457](https://github.com/Noamka3/visual-memory/actions/runs/52183348457) |
 | 2.12a | `59674f0` | [52272806303](https://github.com/Noamka3/visual-memory/actions/runs/52272806303) **failed** in one browser test, because of an older defect in the frontend, see step 2.12a; [52275895655](https://github.com/Noamka3/visual-memory/actions/runs/52275895655) green with `db6e46b` |
+| Correction: changed pictures | `838b701` | [52290462620](https://github.com/Noamka3/visual-memory/actions/runs/52290462620) |
 
 **Goal:** an uploaded video is processed in the background, and no job is lost or done twice when a service stops. The duration, the thumbnail, the segments and the pictures are real. Speech, on-screen text and embeddings come from stand-ins, *since step 2.11 only in the tests*; the real models are Phase 3.
 
@@ -627,6 +628,12 @@ Step 2.12 was divided into three parts after a research of its own. The design i
 - **Now** the SHA-256 is compared at the beginning of every further attempt and after every batch (ARCHITECTURE §6.4, with the limits). The version of the method was raised, so earlier results are not used again.
 - **The independent review** of the correction found one more case: a picture that cannot be read at all made every attempt stop at the same place, until the job failed for good. Now it is collected again.
 - **Lesson:** a test can compare with the damaged thing itself. The first version of one new test passed on the faulty code, because it calculated the expected result from the file that had been changed. Running new tests on the old code first showed it.
+
+#### Correction after 2.12a: an upload that was cancelled too late
+
+- **Found by a review**, and reproduced in a real browser: in 4 of 24 tries the server had saved the video although the user cancelled, and the page neither showed it nor said anything. The shown progress is behind: Axios reports it about three times a second.
+- **Now** a message says that the video may still appear, and the library is loaded again (FRONTEND §4, with the limit). Nothing is deleted automatically.
+- **Lesson:** the obvious correction did not work. Loading the list right after cancelling showed none of 7 saved videos, because the server finished a moment later. Only measuring this moment gave the right time.
 
 #### Upload security review
 

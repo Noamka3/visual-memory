@@ -8,6 +8,11 @@ import { UploadStatus } from './UploadStatus'
 import { UploadContext, type NewVideo, type Upload } from './useUpload'
 import { useWarnBeforeLeaving } from './useWarnBeforeLeaving'
 
+/**
+ * After cancelling, the server can still finish saving. It took up to 0.4 seconds in an experiment.
+ * A slower server is no problem: the library is loaded again when the message is closed too.
+ */
+const WAIT_FOR_THE_SERVER_MS = 2000
 const FOLDER_IS_GONE = 'The chosen folder no longer exists, so the video is in My Library.'
 
 type UploadProviderProps = {
@@ -48,13 +53,25 @@ export function UploadProvider({ children }: UploadProviderProps) {
       setUpload({ step: 'done', title, note: isElsewhere ? FOLDER_IS_GONE : null })
     } catch (error) {
       if (controller.signal.aborted) {
-        setUpload(null)
-        return
+        setUpload({ step: 'cancelled', title })
+        await wait(WAIT_FOR_THE_SERVER_MS)
+      } else {
+        setUpload({ step: 'failed', title, reason: uploadErrorMessage(error, wasFullySent) })
       }
-      setUpload({ step: 'failed', title, reason: uploadErrorMessage(error, wasFullySent) })
     }
-    // After a failure too: the video may have been saved although the answer was lost.
+    // Always: the video may have been saved although the answer was lost or not waited for.
+    await loadLibraryAgain()
+  }
+
+  async function loadLibraryAgain() {
     await Promise.all([loadAgain(queryClient, 'videos'), loadAgain(queryClient, 'folders')])
+  }
+
+  function dismissUpload() {
+    setUpload(null)
+    if (upload?.step === 'cancelled') {
+      void loadLibraryAgain()
+    }
   }
 
   const value = {
@@ -62,7 +79,7 @@ export function UploadProvider({ children }: UploadProviderProps) {
     isUploading,
     startUpload,
     cancelUpload: () => abortController.current?.abort(),
-    dismissUpload: () => setUpload(null),
+    dismissUpload,
     openDialog: () => setIsDialogOpen(true),
   }
 
@@ -79,4 +96,8 @@ export function UploadProvider({ children }: UploadProviderProps) {
       )}
     </UploadContext>
   )
+}
+
+function wait(milliseconds: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, milliseconds))
 }

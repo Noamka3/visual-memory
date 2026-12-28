@@ -1,17 +1,23 @@
 import { act, fireEvent, screen } from '@testing-library/react'
-import { beforeEach, expect, test, vi } from 'vitest'
+import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { ApiError } from '../../api/ApiError'
 import { fetchFolders, type Folder } from '../../api/folders'
 import { uploadVideo } from '../../api/uploadVideo'
+import { fetchVideoPage, type VideoPage } from '../../api/videos'
+import { useVideoPage } from '../../components/video/useVideoPage'
 import { renderWithProviders } from '../../test/renderWithProviders'
 import { UploadButton } from './UploadButton'
 import { UploadProvider } from './UploadProvider'
 
 vi.mock('../../api/uploadVideo')
 vi.mock('../../api/folders', { spy: true })
+vi.mock('../../api/videos', { spy: true })
 
 const uploadVideoMock = vi.mocked(uploadVideo)
 const lectureFile = new File(['content'], 'AVL Trees.mp4', { type: 'video/mp4' })
+
+// The list is loaded again two seconds after cancelling, and the answer needs a moment.
+const LONG_ENOUGH_MS = 2100
 
 const algebra: Folder = {
   folderId: 'algebra',
@@ -20,10 +26,21 @@ const algebra: Folder = {
   videoCount: 0,
 }
 
+function pageWith(totalItems: number): VideoPage {
+  return { items: [], totalItems, totalPages: 1 }
+}
+
+/** Stands for every list of videos. */
+function VideoCount() {
+  const { data } = useVideoPage(1, {})
+  return <p>Videos: {data?.totalItems}</p>
+}
+
 async function openDialog(address = '/') {
   renderWithProviders(
     <UploadProvider>
       <UploadButton />
+      <VideoCount />
     </UploadProvider>,
     address,
   )
@@ -54,8 +71,14 @@ function lastUpload() {
 
 beforeEach(() => {
   vi.mocked(fetchFolders).mockResolvedValue([algebra])
+  vi.mocked(fetchVideoPage).mockReset()
+  vi.mocked(fetchVideoPage).mockResolvedValue(pageWith(0))
   uploadVideoMock.mockReset()
   uploadVideoMock.mockReturnValue(new Promise(() => {}))
+})
+
+afterEach(() => {
+  vi.useRealTimers()
 })
 
 test('without a title the video gets the name of its file, and each step is shown', async () => {
@@ -124,22 +147,64 @@ test('a file can be dropped', async () => {
   expect(screen.getByText(/AVL Trees\.mp4/)).toBeTruthy()
 })
 
-test('cancelling stops the request and removes the status', async () => {
+/** Starts an upload that runs until it is cancelled, and cancels it. */
+async function cancelAnUpload() {
   uploadVideoMock.mockImplementation(({ signal }) => {
     return new Promise((_resolve, reject) => {
       signal.addEventListener('abort', () => reject(new Error('cancelled')))
     })
   })
-  await openDialog()
   choose(lectureFile)
   submit()
-
   await act(async () => {
     fireEvent.click(screen.getByRole('button', { name: 'Cancel upload' }))
   })
+}
 
-  expect(screen.queryByRole('region', { name: 'Upload status' })).toBeNull()
+test('cancelling stops the request and says that the video may still have been saved', async () => {
+  await openDialog()
+
+  await cancelAnUpload()
+
+  expect(lastUpload().signal.aborted).toBe(true)
+  expect(screen.getByRole('status').textContent).toBe('Upload cancelled')
+  expect(screen.getByText(/the video may still appear in your library/)).toBeTruthy()
   expect(screen.getByRole('button', { name: 'Upload video' }).matches(':disabled')).toBe(false)
+
+  fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+  expect(screen.queryByRole('region', { name: 'Upload status' })).toBeNull()
+})
+
+test('a video that the server saves just after the cancelling is shown without closing the message', async () => {
+  let videosOnTheServer = 0
+  vi.mocked(fetchVideoPage).mockImplementation(() => Promise.resolve(pageWith(videosOnTheServer)))
+  await openDialog()
+  vi.useFakeTimers()
+  await cancelAnUpload()
+
+  videosOnTheServer = 1
+  await act(() => vi.advanceTimersByTimeAsync(LONG_ENOUGH_MS))
+
+  expect(screen.getByText('Videos: 1')).toBeTruthy()
+  expect(screen.getByRole('status').textContent).toBe('Upload cancelled')
+})
+
+test('a video that a slow server saves after the list was loaded again is shown on closing', async () => {
+  let videosOnTheServer = 0
+  vi.mocked(fetchVideoPage).mockImplementation(() => Promise.resolve(pageWith(videosOnTheServer)))
+  await openDialog()
+  vi.useFakeTimers()
+  await cancelAnUpload()
+  await act(() => vi.advanceTimersByTimeAsync(LONG_ENOUGH_MS))
+  expect(screen.getByText('Videos: 0')).toBeTruthy()
+
+  videosOnTheServer = 1
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+    await vi.advanceTimersByTimeAsync(0)
+  })
+
+  expect(screen.getByText('Videos: 1')).toBeTruthy()
 })
 
 test('explains why the server refused the video', async () => {

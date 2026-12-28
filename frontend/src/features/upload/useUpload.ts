@@ -6,6 +6,7 @@ export type Upload =
   | { step: 'saving'; title: string }
   | { step: 'done'; title: string; note: string | null }
   | { step: 'failed'; title: string; reason: string }
+  | { step: 'cancelled'; title: string }
 
 /** What the user chose in the upload dialog. */
 export type NewVideo = {

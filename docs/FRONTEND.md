@@ -105,6 +105,8 @@ frontend/src/
 1. The file is passed to the request as a `File`. It is never read into JavaScript memory.
 2. Progress reaches 100% when the bytes were sent, **not** when the video was saved. From then until the `201`, the interface shows that the video is being saved.
 3. The user can cancel until all bytes were sent. After that the video may already be saved, so cancelling is not offered.
+   - **Cancelling does not promise that nothing is saved.** The progress that is shown is a little behind, so the server can have the whole file already. The message says so. Nothing is deleted automatically: a wrong guess would delete a video.
+   - The library is loaded again two seconds after cancelling, and once more when the message is closed. At once would be too early: in an experiment on one computer the server finished 0.02 to 0.4 seconds after the click. *Limit:* if a server needs longer than two seconds and the message stays open, the list is out of date until the message is closed or the page loads its data again.
 4. After `UPLOAD_OUTCOME_UNKNOWN`, or a connection lost after the bytes were sent, the user is asked to check the library before trying again.
 5. An upload is never repeated automatically, and it has no time limit: a large file can take long.
 

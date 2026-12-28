@@ -2,6 +2,8 @@ import { X } from 'lucide-react'
 import { ProgressBar } from '../../components/ui/ProgressBar'
 import type { Upload } from './useUpload'
 
+const MAY_BE_SAVED = 'If it was almost finished, the video may still appear in your library.'
+
 type UploadStatusProps = {
   upload: Upload
   onCancel: () => void
@@ -26,7 +28,7 @@ export function UploadStatus({ upload, onCancel, onDismiss }: UploadStatusProps)
         </div>
         {upload.step === 'sending' && <CornerButton label="Cancel upload" onClick={onCancel} />}
         {/* While saving there is no button: the video may already be stored. */}
-        {(upload.step === 'done' || upload.step === 'failed') && (
+        {(upload.step === 'done' || upload.step === 'failed' || upload.step === 'cancelled') && (
           <CornerButton label="Close" onClick={onDismiss} />
         )}
       </div>
@@ -39,6 +41,7 @@ export function UploadStatus({ upload, onCancel, onDismiss }: UploadStatusProps)
       )}
       {upload.step === 'done' && upload.note && <p className="mt-2 text-sm">{upload.note}</p>}
       {upload.step === 'failed' && <p className="mt-2 text-sm">{upload.reason}</p>}
+      {upload.step === 'cancelled' && <p className="mt-2 text-sm">{MAY_BE_SAVED}</p>}
     </section>
   )
 }
@@ -53,6 +56,8 @@ function describeStep(upload: Upload): string {
       return 'The video is in your library'
     case 'failed':
       return 'The upload failed'
+    case 'cancelled':
+      return 'Upload cancelled'
   }
 }
 
