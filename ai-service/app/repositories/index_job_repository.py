@@ -53,6 +53,19 @@ class IndexJobRepository:
         self._save(started_job, expected_status=JobStatus.QUEUED)
         return started_job
 
+    def lock_running(self, job_id: UUID) -> bool:
+        """True if the job runs. It then stays like that until the end of the transaction."""
+        running = (IndexJobRow.id == job_id) & (IndexJobRow.status == JobStatus.RUNNING)
+        return self._session.scalar(select(IndexJobRow.id).where(running).with_for_update()) is not None
+
+    def set_current_step(self, job_id: UUID, step: str) -> None:
+        """Changes nothing else. save_if_running would undo note_progress, with the older job it is given."""
+        self._session.execute(update(IndexJobRow).where(IndexJobRow.id == job_id).values(current_step=step))
+
+    def note_progress(self, job_id: UUID) -> None:
+        """Belongs into the transaction that saves the new results."""
+        self._session.execute(update(IndexJobRow).where(IndexJobRow.id == job_id).values(attempts_without_progress=0))
+
     def save_if_running(self, job: IndexJob) -> bool:
         """Saves what happened to a running job. Returns False, and saves nothing, if it no longer runs."""
         return self._save(job, expected_status=JobStatus.RUNNING)
@@ -79,4 +92,6 @@ def _to_job(row: IndexJobRow) -> IndexJob:
         evidence_settings=row.evidence_settings,
         evidence_until_ms=row.evidence_until_ms,
         evidence_missing_seconds=tuple(row.evidence_missing_seconds),
+        attempts_without_progress=row.attempts_without_progress,
+        video_sha256=row.video_sha256,
     )

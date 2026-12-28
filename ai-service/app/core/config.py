@@ -49,10 +49,11 @@ class Settings(BaseSettings):
     # PostgreSQL stops an application query, or its wait for a lock, after this time. Migrations have no limit.
     db_statement_timeout_ms: int = Field(default=5000, ge=1, le=60000)
 
-    # The background worker: how often a job may be started before it fails for good, and how long
-    # the worker waits before it looks again when no job is waiting.
+    # The background worker: how often in a row a job may be started without getting any further, how
+    # often in all, and how long the worker waits before it looks again when no job is waiting.
     worker_enabled: bool = True
     worker_max_attempts: int = Field(default=3, ge=1, le=10)
+    worker_max_total_attempts: int = Field(default=30, ge=1, le=1000)
     worker_idle_seconds: float = Field(default=1.0, gt=0, le=60)
     # Not a temporary directory: the system cleans those, and a deleted file no longer locks anything.
     worker_lock_dir: Path = Path.home() / ".local" / "state" / "visual-memory"
@@ -114,6 +115,12 @@ class Settings(BaseSettings):
     def _thumbnail_budget_must_leave_time_for_the_jpeg(self) -> Self:
         if self.thumbnail_max_seconds < 2 * self.ffmpeg_timeout_seconds:
             raise ValueError("THUMBNAIL_MAX_SECONDS must be at least twice FFMPEG_TIMEOUT_SECONDS")
+        return self
+
+    @model_validator(mode="after")
+    def _attempt_limits_must_fit(self) -> Self:
+        if self.worker_max_total_attempts < self.worker_max_attempts:
+            raise ValueError("WORKER_MAX_TOTAL_ATTEMPTS must not be smaller than WORKER_MAX_ATTEMPTS")
         return self
 
     @model_validator(mode="after")

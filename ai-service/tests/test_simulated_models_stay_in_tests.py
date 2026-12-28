@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from app.core.config import Settings
-from app.indexing.pipeline import IndexingPipeline
+from app.indexing.analysis_step import AnalysisStep
 from app.main import create_app
 
 APP_DIR = Path(__file__).resolve().parents[1] / "app"
@@ -39,16 +39,27 @@ def test_the_service_makes_no_simulated_model() -> None:
     assert offenders == []
 
 
-def test_the_real_service_analyses_nothing(settings: Settings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    given: list[object] = []
-    original = IndexingPipeline.__init__
+def test_the_service_never_allows_simulated_models() -> None:
+    """AnalysisStep refuses them unless it is told otherwise (tests/indexing/test_analysis_step.py)."""
+    offenders = [
+        file.name
+        for file in APP_DIR.rglob("*.py")
+        if "allow_simulated_models=True" in file.read_text().replace(" ", "")
+    ]
 
-    def remember(pipeline: IndexingPipeline, *arguments: object, **options: object) -> None:
-        given.append(options["analysis_step"])
-        original(pipeline, *arguments, **options)
+    assert offenders == []
 
-    monkeypatch.setattr(IndexingPipeline, "__init__", remember)
+
+def test_the_real_service_has_no_model(settings: Settings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    given: list[dict[str, object]] = []
+    original = AnalysisStep.__init__
+
+    def remember(step: AnalysisStep, **arguments: object) -> None:
+        given.append(arguments)
+        original(step, **arguments)
+
+    monkeypatch.setattr(AnalysisStep, "__init__", remember)
     monkeypatch.setattr("app.main.find_required_program", lambda name: name)
     create_app(settings.model_copy(update={"worker_enabled": True, "evidence_dir": tmp_path}))
 
-    assert given == [None]
+    assert [arguments["stages"] for arguments in given] == [[]]

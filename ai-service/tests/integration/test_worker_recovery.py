@@ -12,7 +12,7 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.jobs.errors import ProcessingError, ProcessingStoppedError, TemporaryProcessingError
-from app.jobs.index_job import INTERRUPTED_TOO_OFTEN, IndexJob, JobStatus
+from app.jobs.index_job import INTERRUPTED_TOO_OFTEN, AttemptLimits, IndexJob, JobStatus
 from app.jobs.worker import IndexJobWorker
 from app.repositories.index_job_repository import IndexJobRepository
 from tests.integration.worker_helpers import (
@@ -107,7 +107,7 @@ def test_a_job_interrupted_too_often_fails_and_is_not_processed(sessions: sessio
     job = interrupted_job(sessions, attempts=3)
     processor = Processor()
 
-    run_cycles(IndexJobWorker(sessions, processor, max_attempts=3))
+    run_cycles(IndexJobWorker(sessions, processor, attempt_limits=AttemptLimits(without_progress=3)))
 
     assert processor.jobs == []
     assert stored(sessions, job).status == JobStatus.FAILED
@@ -242,7 +242,7 @@ def test_an_outcome_the_database_refuses_does_not_block_the_queue(sessions: sess
             raise ProcessingError("text with \0 in it")
 
     processor = Processor(fail_the_bad_job)
-    run_cycles(IndexJobWorker(sessions, processor, max_attempts=3), count=10)
+    run_cycles(IndexJobWorker(sessions, processor, attempt_limits=AttemptLimits(without_progress=3)), count=10)
 
     assert [job.id for job in processor.jobs].count(bad.id) == 3
     assert stored(sessions, bad).error_message == INTERRUPTED_TOO_OFTEN

@@ -9,7 +9,18 @@ from typing import Any
 from uuid import UUID
 
 from pgvector.sqlalchemy import Vector
-from sqlalchemy import BigInteger, Computed, DateTime, ForeignKey, Identity, Index, Integer, Text, UniqueConstraint
+from sqlalchemy import (
+    BigInteger,
+    Computed,
+    DateTime,
+    ForeignKey,
+    ForeignKeyConstraint,
+    Identity,
+    Index,
+    Integer,
+    Text,
+    UniqueConstraint,
+)
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB, TSVECTOR
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -36,6 +47,8 @@ class IndexJobRow(Base):
     evidence_settings: Mapped[str | None] = mapped_column(Text)
     evidence_until_ms: Mapped[int | None]
     evidence_missing_seconds: Mapped[list[int]] = mapped_column(ARRAY(Integer), server_default="{}")
+    attempts_without_progress: Mapped[int] = mapped_column(server_default="0")
+    video_sha256: Mapped[str | None] = mapped_column(Text)
 
 
 class ThumbnailRow(Base):
@@ -62,6 +75,102 @@ class VisualEvidenceRow(Base):
     width: Mapped[int]
     height: Mapped[int]
     size_bytes: Mapped[int]
+    sha256: Mapped[str | None] = mapped_column(Text)
+
+
+class AnalysisRunRow(Base):
+    """One model on one video. The columns from video_id to dimensions are its identity."""
+
+    __tablename__ = "analysis_runs"
+    __table_args__ = (
+        UniqueConstraint(
+            *("video_id", "kind", "sound_track", "source", "model_name", "model_version", "model_settings"),
+            *("is_simulated", "method", "dimensions"),
+            name="analysis_runs_identity_key",
+            postgresql_nulls_not_distinct=True,
+        ),
+        UniqueConstraint("id", "dimensions", name="analysis_runs_id_dimensions_key"),
+        UniqueConstraint("id", "kind", "sound_track", name="analysis_runs_id_kind_sound_track_key"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(always=True), primary_key=True)
+    video_id: Mapped[UUID]
+    kind: Mapped[str] = mapped_column(Text)
+    sound_track: Mapped[int]
+    source: Mapped[str] = mapped_column(Text)
+    model_name: Mapped[str] = mapped_column(Text)
+    model_version: Mapped[str] = mapped_column(Text)
+    model_settings: Mapped[str] = mapped_column(Text)
+    is_simulated: Mapped[bool]
+    method: Mapped[str] = mapped_column(Text)
+    dimensions: Mapped[int | None]
+    batch_count: Mapped[int]
+    batches_done: Mapped[int] = mapped_column(server_default="0")
+    missing_seconds: Mapped[list[int]] = mapped_column(ARRAY(Integer), server_default="{}")
+
+
+class SpokenPartRow(Base):
+    __tablename__ = "spoken_parts"
+    __table_args__ = (Index("spoken_parts_run_id_start_ms_idx", "run_id", "start_ms"),)
+
+    run_id: Mapped[int] = mapped_column(
+        ForeignKey("retrieval.analysis_runs.id", name="spoken_parts_run_id_fkey", ondelete="CASCADE"), primary_key=True
+    )
+    batch_number: Mapped[int] = mapped_column(primary_key=True)
+    position: Mapped[int] = mapped_column(primary_key=True)
+    start_ms: Mapped[int]
+    end_ms: Mapped[int]
+    text: Mapped[str] = mapped_column(Text)
+
+
+class PictureTextRow(Base):
+    __tablename__ = "picture_texts"
+
+    run_id: Mapped[int] = mapped_column(
+        ForeignKey("retrieval.analysis_runs.id", name="picture_texts_run_id_fkey", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    time_ms: Mapped[int] = mapped_column(primary_key=True)
+    lines: Mapped[Any] = mapped_column(JSONB)
+
+
+class PictureVectorRow(Base):
+    __tablename__ = "picture_vectors"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["run_id", "dimensions"],
+            ["retrieval.analysis_runs.id", "retrieval.analysis_runs.dimensions"],
+            name="picture_vectors_run_id_dimensions_fkey",
+            ondelete="CASCADE",
+        ),
+    )
+
+    run_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    time_ms: Mapped[int] = mapped_column(primary_key=True)
+    dimensions: Mapped[int]
+    embedding: Mapped[Any] = mapped_column(Vector)
+
+
+class JobAnalysisRow(Base):
+    """What became of one kind of analysis in one job, and which run it used."""
+
+    __tablename__ = "job_analyses"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["run_id", "kind", "sound_track"],
+            [f"retrieval.analysis_runs.{column}" for column in ("id", "kind", "sound_track")],
+            name="job_analyses_run_id_fkey",
+        ),
+        Index("job_analyses_run_id_idx", "run_id"),
+    )
+
+    job_id: Mapped[UUID] = mapped_column(
+        ForeignKey("retrieval.index_jobs.id", name="job_analyses_job_id_fkey", ondelete="CASCADE"), primary_key=True
+    )
+    kind: Mapped[str] = mapped_column(Text, primary_key=True)
+    sound_track: Mapped[int] = mapped_column(primary_key=True)
+    run_id: Mapped[int | None] = mapped_column(BigInteger)
+    outcome: Mapped[str | None] = mapped_column(Text)
 
 
 class SegmentRow(Base):

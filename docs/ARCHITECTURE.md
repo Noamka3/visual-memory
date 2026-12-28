@@ -10,7 +10,7 @@
 > - **Phase 1, steps 1.1 to 1.9: complete**, committed and green in GitHub Actions (latest commit `52f078e`): the `core` schema migrations, the domain model, persistence, local file storage, upload validation, the upload service, the upload endpoint (Section 11.5), the catalog endpoints `GET /api/v1/videos` and `GET /api/v1/videos/{id}` (Section 11.6) and the content endpoint `GET` and `HEAD /api/v1/videos/{id}/content` with HTTP Range (Sections 8.1 and 11.7).
 > - **Phase 1, step 1.10: complete**, committed and green in GitHub Actions (latest commit `280cdc2`): the final verification, plus the backend's JSON logs and `X-Request-ID` (Section 14.2).
 > - **Phase 1, step 1.11 (web frontend): approved on 2026-12-26, implemented.** Its design is in [FRONTEND.md](FRONTEND.md). Steps 1.12 and 1.13 (Sections 11.8, 11.10 and 11.11) followed. Committed and green in GitHub Actions (`23220d2`). **Phase 1 is complete.**
-> - **Phase 2: in progress** (plan approved on 2026-12-27). Built: steps 2.1 to 2.11, the ai-service's side up to the analysis without real models (Sections 5.4, 5.5, 6.2 to 6.4 and 11.9). Not built: saving the analysis and the segments, and everything in the backend and the frontend. Its 22 steps are in [PROCESS.md](PROCESS.md#phase-2--background-processing-and-indexing); the decisions made with it are in Section 5.7.
+> - **Phase 2: in progress** (plan approved on 2026-12-27). Built: steps 2.1 to 2.12a, the ai-service's side up to the analysis without real models and its results in PostgreSQL (Sections 5.4, 5.5, 6.2 to 6.4 and 11.9). Not built: saving the segments, and everything in the backend and the frontend. Its 22 steps are in [PROCESS.md](PROCESS.md#phase-2--background-processing-and-indexing); the decisions made with it are in Section 5.7.
 > - **Phases 3 to 7: not started.** The ai-service skeleton and its health checks were delivered early, in Phase 0. Everything else this document says about them is design.
 
 ## Table of Contents
@@ -434,7 +434,7 @@ Safe because, with a single worker, any job still `RUNNING` at startup must be o
 *As built in step 2.6:*
 
 - **When.** Before the first job, and again after every database failure. Recovery runs in the worker's own thread, between two jobs, so it can never touch a job that is being processed.
-- **Attempts.** `WORKER_MAX_ATTEMPTS`, 3 by default. Only a claim counts, never a recovery or a failed connection. If the connection breaks while a claim is committed and the claim was saved, it counts although nothing was processed. This is a known limitation: in the worst case a job fails with fewer real attempts than allowed. The other choice, not counting, could repeat a job without end.
+- **Attempts** (*changed in step 2.12a*). A job fails after `WORKER_MAX_ATTEMPTS` attempts in a row, 3 by default, in which not one new batch of an analysis was saved, or after `WORKER_MAX_TOTAL_ATTEMPTS` in all, 30 by default. So a long video that gets further each time is finished, and a mistake that makes useless progress for ever still ends. Parts of the visual evidence do not count as progress. Only a claim counts, never a recovery or a failed connection. If the connection breaks while a claim is committed and the claim was saved, it counts although nothing was processed. This is a known limitation: in the worst case a job fails with fewer real attempts than allowed. The other choice, not counting, could repeat a job without end.
 - **An outcome that may not have been saved** is kept in memory and saved again when the database is back, so the video is not processed twice and a permanent failure is not tried again. The save is conditional on `RUNNING`, so repeating it changes nothing if the first try succeeded. If the process ends before that, the outcome is lost and the job is processed again.
 - **At least once, not exactly once.** The processing of a video can run more than once: after a crash, or when the process ends before an outcome is saved. What is exactly one is the *result*: each transaction is conditional on the job's status, and results replace the earlier ones of the same video (idempotent persistence). So a step of the pipeline must have no lasting effect outside that transaction, or one that is safe to repeat.
 - **An outcome that the database refuses for good** (invalid data, a violated constraint) is dropped, because it would block the queue. The job is recovered, and fails when its attempts are used up.
@@ -576,7 +576,7 @@ Each step is a small class/function with a clear input/output, so it can be unit
 |---------------|---------|-----|
 | Damaged, not supported, no picture, over a limit, file missing | `FAILED`, after the whole file could be read once | Another attempt would end the same way |
 | ffprobe passed its time limit, although the file could then be read | `FAILED` | The file is the reason. Trying again could block the single worker for up to three times the limit |
-| Storage not available, disk or memory error, disk that hangs, ffprobe killed, not startable or without a proper answer | back to the queue, at most `WORKER_MAX_ATTEMPTS`; not before `retry_at`, 30 s later (`WORKER_RETRY_DELAY_SECONDS`) | Usually the computer. The time is saved with the job, so it holds after a restart, and other jobs go first |
+| Storage not available, disk or memory error, disk that hangs, ffprobe killed, not startable or without a proper answer | back to the queue, within the limits of Section 5.5; not before `retry_at`, 30 s later (`WORKER_RETRY_DELAY_SECONDS`) | Usually the computer. The time is saved with the job, so it holds after a restart, and other jobs go first |
 | The service is shut down | back to the queue, and the attempt does not count. If that cannot be saved before the process ends, it counts | Not the video's fault |
 | The service crashes | recovered at the next start; the attempt counts (Section 5.5) | It could be the video that caused the crash |
 
@@ -754,23 +754,56 @@ So the gain is shown only for quiet videos; for the others it is neither better 
 
 ### 6.4 Analysis: what the models have to deliver (step 2.11)
 
-> **Status: approved on 2026-12-27, built in Phase 2, step 2.11.** No model is chosen or installed, so the running service analyses nothing. The way through the pipeline is tested with simulated models that exist only in `tests/`.
+> **Status: built in Phase 2, step 2.11 (the way through the pipeline) and step 2.12a (keeping the results in PostgreSQL).** No model is chosen or installed, so the running service analyses nothing and notes that. Everything is tested with simulated models that exist only in `tests/`.
 
 | Part | Knows | Does not know |
 |---|---|---|
 | **Model** (`app/ml/contracts.py`: `SpeechRecognizer`, `TextDetector`, `ImageEncoder`) | files in, evidence out | jobs, database, segments |
 | **Stage** (`analysis_stages.py`), one for each kind | how a video is divided into batches, the clock of the video | how results are kept |
 | **`AnalysisStep`** | the order, going on after an interruption, stopping | which model runs |
-| **`AnalysisResults`** (an interface; its tables come in step 2.12) | how evidence and progress are saved | models |
+| **`AnalysisResults`** (an interface; `DatabaseAnalysisResults` implements it) | how evidence and progress are saved | models |
 | **`AudioExtractor`** | ffmpeg and the clock | speech |
 
 The order is speech, on-screen text, visual vectors, one after the other in the worker's thread. A model is given to its stage once and not for every batch. *Changes to earlier sections:* Section 4.3 planned loading all models at the start and a thread pool. Instead a model is to be loaded when it is first needed, and nothing runs in parallel until a measurement asks for it. Both are Phase 3.
 
-**Batches.** Five minutes of sound, or 16 pictures; starting values, set where the stages are made. They become settings of the service together with the first model. A batch is identified by job, kind and number, never by its time alone. Pictures are handed over as paths of the visual evidence, so the video is not decoded again, and nothing here knows the search segments.
+**Batches.** Five minutes of sound, or 16 pictures; starting values, set where the stages are made. They become settings of the service together with the first model. A batch is identified by its run (below) and its number, never by its time alone. Pictures are handed over as paths of the visual evidence, so the video is not decoded again, and nothing here knows the search segments.
 
-**Saving in the middle: decided.** Evidence is saved after each batch, together with the note that the batch is done. The segments, which are what a search sees, are written only at the end and all at once. So a long video does not start from the beginning, and an index that is not complete is never visible. *Until step 2.12 this holds only within the memory of the tests.*
+**Saving in the middle: decided.** Evidence is saved after each batch, together with the note that the batch is done. The segments, which are what a search sees, are written only at the end and all at once. So a long video does not start from the beginning, and an index that is not complete is never visible.
 
-**What the results depend on** (`Provenance`): the model with its version and settings, the way of dividing, and the source. If one changes, only the analyses that depend on it begin anew. The source of the pictures is a fingerprint of their times and file sizes, so collecting the same pictures again keeps their results. Results of experiments must be kept apart from those of the product; no such place exists yet.
+**Runs.** A run (`analysis_runs`) is one model on one video. It belongs to the video and not to a job, so a second job finds it and goes on with it, or has nothing left to do. Its identity is all of the following together, and the database allows each combination only once:
+
+| | |
+|---|---|
+| Video, kind of analysis, sound track | the track is always 0 today |
+| Source of speech | SHA-256 of the video, the stream, start and end |
+| Source of text and vectors | SHA-256 of the times and the contents of all pictures, in their order |
+| Model | name, version, settings, and whether it is simulated |
+| Method | how the video is divided into batches |
+| Size of the vectors | a run cannot contain vectors of two sizes; the database refuses them |
+
+If one part changes, it is another run, and the earlier one stays as it is. So replacing a model repeats only its own analysis, results are never mixed, and models can be compared later. `job_analyses` says which run a job has used, and how it ended; a run that a job refers to cannot be deleted. Which results are the active ones of the product is decided in step 2.12b. Nothing removes old runs yet (step 2.18). A newer ffmpeg does not repeat the speech; for that, `AUDIO_METHOD_VERSION` is raised.
+
+**Saving a batch** is one transaction (`DatabaseAnalysisResults.save_batch`):
+
+1. The job is locked, and must still be running.
+2. `batches_done` moves from n to n + 1, only if it is n. If the batch is counted already, nothing happens. So a save whose outcome is unknown can be repeated, and if a model answers differently the second time, the first answer stays.
+3. The results are added.
+4. `attempts_without_progress` of the job becomes 0 (Section 5.5).
+
+No transaction is open while a model or ffmpeg works. **A result is saved once, but it can be calculated more than once:** if the process ends before the commit, the next attempt gives this batch to the model again. This is at-least-once execution with idempotent saving, and not exactly-once execution.
+
+*Measured on the developer's Mac:* the 1,350 batches of twelve hours, with 21,600 made-up vectors of 768 numbers, are saved in 8.4 s, the slowest batch in 25 ms.
+
+**If the file of a video changes.** The backend never replaces a file. It is checked all the same:
+
+| When | How it is noticed | What happens |
+|---|---|---|
+| Between two attempts, also in the middle of the pictures | size, modification time and status change time of the file, saved with `evidence_settings` | the evidence starts anew |
+| Between two attempts, if these do not show it | SHA-256 of the whole file, once it is known | the evidence starts anew |
+| While it is read, or by a model | the state of the file before and after | nothing is saved from it; the job is tried again |
+| If it looks damaged because it is just being replaced | the same | the job is tried again and does not fail for good |
+
+The SHA-256 is calculated while the file is read to its end anyway (Section 6.3), 0.1 s more for 571 MB. *Not noticed:* on a file system that does not keep reliable times, a change of the content with the same size, if it happens before the SHA-256 is saved for the first time, or after it was calculated in the same attempt. Copying or renaming the file, or changing its permissions, repeats the pictures without need, but not the analysis.
 
 **How an analysis can end:**
 
@@ -793,15 +826,15 @@ A job without models ends as `SUCCEEDED`, as before. This means that the job is 
 - *It must not move.* Sound can begin later than the picture or have a gap. A plain extraction leaves these out: in an experiment, sound that begins one second late came one second too early. They are filled with silence. In the tests, tones at known times are found within 40 ms, for MP4 and WebM.
 - *Damaged sound looks like silence.* So ffmpeg also lists the packets in the file and the pieces that it decoded. A second with packets and nothing decoded is saved as missing. The limits are those of the pictures (Section 6.3): 5%, and five in a row, also across batches.
 - *Sound whose kind changes in the middle*, for example from mono to stereo, makes ffmpeg fill in the silence twice, and everything after it moves. This is noticed by the length of the file, and refused.
-- *Several sound tracks and languages* are not supported yet, and need no new design: the facts of a video already list every track with its stated language, the extractor takes the track from one place (tried with a video that has two), and the language a model is set to belongs to its `settings`. What is missing is the choice of the track, and its number in the identity of the saved results.
+- *Several sound tracks and languages* are not supported yet, and need no new design: the facts of a video already list every track with its stated language, the extractor takes the track from one place (tried with a video that has two), the language a model is set to belongs to its `settings`, and a run has a number for the track. What is missing is the choice of the track.
 - *Limits:* only the first sound track is used. If ffmpeg is killed together with the service in the last attempt of a job, its temporary directory stays; the clean-up belongs to step 2.18.
 
-**Why text vectors are not here.** A vector of text describes the words of one search segment. So it depends on the length of the segments, while everything here depends only on the video. If they were made here, another segment length would mean running this step again. They come in step 2.12 with the segments, from the saved words and lines.
+**Why text vectors are not here.** A vector of text describes the words of one search segment. So it depends on the length of the segments, while everything here depends only on the video. If they were made here, another segment length would mean running this step again. They come in step 2.12c, after the segments, from the saved words and lines.
 
 **Required of the later steps:**
 
-- *Step 2.12:* evidence and progress in one transaction; saving a batch again changes nothing; another provenance is refused; `segments` has one `model_version` for all kinds and needs one for each. The tables should leave room for more than one sound track in a video, because results are identified by job and kind alone today. Rows of text and vectors must not vanish together with rows of `visual_evidence` that are only collected again, while their progress stays.
-- *Before Phase 3:* three attempts are few for a job of many hours that gets further each time. Proposed, not decided: an attempt that has saved at least one new batch does not count.
+- *Step 2.12b:* the segments, and which index of a video is active. Decided: an explicit reference to it, so that a failed new index leaves the earlier one active and a way back exists. Only runs with `is_simulated = false` may become active. `segments` has one `model_version` for all kinds; the runs replace it.
+- *Step 2.17:* the backend can call a video failed whose earlier index still works.
 - *Phase 3:* a word on the border of two batches can be cut in two. `AudioClip` has its own times, apart from those of its batch, so that a clip can begin earlier and the words in the overlap can be assigned by their time. An adapter has to bring a model's answer into the agreed form (blank text, times slightly after the end) and to raise `TemporaryProcessingError` when the memory is full. A model cannot be interrupted within a batch, so a batch must be short.
 
 ---
@@ -1014,7 +1047,7 @@ flowchart LR
 | Schema | Owner (only writer) | Tables (initial) | Migrations |
 |--------|---------------------|------------------|-----------|
 | `core` | backend | `videos`, `ingestion_jobs` | Flyway (in backend) |
-| `retrieval` | ai-service | `index_jobs`, `segments`, `thumbnails`, `visual_evidence` | Alembic (in ai-service) |
+| `retrieval` | ai-service | `index_jobs`, `segments`, `thumbnails`, `visual_evidence`, `analysis_runs`, `spoken_parts`, `picture_texts`, `picture_vectors`, `job_analyses` | Alembic (in ai-service) |
 
 - Each service connects with its **own DB user** that has write access only to its schema.
 - **No cross-schema joins or foreign keys.** Services refer to each other's data only by `video_id` / `job_id` (UUIDs), and talk through REST.
@@ -1060,6 +1093,8 @@ erDiagram
         text evidence_settings
         int evidence_until_ms
         int_array evidence_missing_seconds
+        int attempts_without_progress
+        text video_sha256
     }
     INDEX_JOBS ||--o| THUMBNAILS : has
     THUMBNAILS {
@@ -1074,6 +1109,54 @@ erDiagram
         int width
         int height
         int size_bytes
+        text sha256 "empty for old rows"
+    }
+    INDEX_JOBS ||--o{ JOB_ANALYSES : has
+    ANALYSIS_RUNS |o--o{ JOB_ANALYSES : "is used by"
+    JOB_ANALYSES {
+        uuid job_id PK, FK
+        text kind PK
+        int sound_track PK
+        bigint run_id FK "empty if there was nothing to analyse or no model"
+        text outcome "empty while it is not finished"
+    }
+    ANALYSIS_RUNS {
+        bigint id PK
+        uuid video_id "logical ref, no FK"
+        text kind
+        int sound_track
+        text source "SHA-256 of what was analysed"
+        text model_name
+        text model_version
+        text model_settings
+        boolean is_simulated
+        text method
+        int dimensions "only for vectors"
+        int batch_count
+        int batches_done
+        int_array missing_seconds
+    }
+    ANALYSIS_RUNS ||--o{ SPOKEN_PARTS : has
+    SPOKEN_PARTS {
+        bigint run_id PK, FK
+        int batch_number PK
+        int position PK
+        int start_ms
+        int end_ms
+        text text
+    }
+    ANALYSIS_RUNS ||--o{ PICTURE_TEXTS : has
+    PICTURE_TEXTS {
+        bigint run_id PK, FK
+        int time_ms PK
+        jsonb lines "text, confidence"
+    }
+    ANALYSIS_RUNS ||--o{ PICTURE_VECTORS : has
+    PICTURE_VECTORS {
+        bigint run_id PK, FK
+        int time_ms PK
+        int dimensions FK
+        vector embedding
     }
     SEGMENTS {
         bigint id PK

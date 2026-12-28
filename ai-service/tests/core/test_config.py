@@ -77,6 +77,7 @@ def test_settings_reject_a_blank_database_password(monkeypatch: pytest.MonkeyPat
         pytest.param("DB_STATEMENT_TIMEOUT_MS", "0", id="query limit of zero, which PostgreSQL reads as no limit"),
         pytest.param("DB_STATEMENT_TIMEOUT_MS", "60001", id="query limit above the 60 s cap"),
         pytest.param("WORKER_MAX_ATTEMPTS", "0", id="worker that never tries"),
+        pytest.param("WORKER_MAX_TOTAL_ATTEMPTS", "1001", id="nearly endless attempts"),
         pytest.param("WORKER_RETRY_DELAY_SECONDS", "0", id="retry without a delay"),
         pytest.param("FFPROBE_TIMEOUT_SECONDS", "0", id="no time for ffprobe"),
         pytest.param("FFPROBE_TIMEOUT_SECONDS", "301", id="ffprobe limit above the 300 s cap"),
@@ -209,3 +210,14 @@ def test_segment_settings_are_whole_milliseconds(monkeypatch: pytest.MonkeyPatch
     monkeypatch.setenv("SEGMENT_LENGTH_MS", "2000")
     monkeypatch.setenv("SEGMENT_OVERLAP_MS", "1000")
     assert (Settings().segment_length_ms, Settings().segment_overlap_ms) == (2000, 1000)
+
+
+def test_the_attempts_in_all_cannot_be_fewer_than_those_without_progress(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AI_DB_PASSWORD", SECRET)
+    monkeypatch.setenv("WORKER_MAX_ATTEMPTS", "5")
+    monkeypatch.setenv("WORKER_MAX_TOTAL_ATTEMPTS", "5")
+    assert Settings().worker_max_total_attempts == 5
+
+    monkeypatch.setenv("WORKER_MAX_TOTAL_ATTEMPTS", "4")
+    with pytest.raises(pydantic.ValidationError, match="WORKER_MAX_TOTAL_ATTEMPTS"):
+        Settings()

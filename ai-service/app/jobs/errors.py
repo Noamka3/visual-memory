@@ -13,5 +13,9 @@ class TemporaryProcessingError(Exception):
     """The computer is the problem, for example a disk that does not answer. The job is tried again."""
 
 
+class JobNotRunningError(Exception):
+    """The job was ended or removed in the meantime. Nothing more may be saved for it."""
+
+
 class ProcessingStoppedError(Exception):
     """The service is shutting down. The job goes back to the queue, and the attempt does not count."""

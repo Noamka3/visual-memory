@@ -5,6 +5,7 @@ rows that refer to them together with the note that the part is done. So a row n
 that is missing, and after a crash the work goes on with the first part that is not done.
 """
 
+import hashlib
 import logging
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -18,9 +19,11 @@ from app.indexing.frame_selection import ChosenPicture, SelectionRule, choose_pi
 from app.indexing.jpeg import read_jpeg_size
 from app.indexing.missing_seconds import MAX_MISSING_IN_A_ROW, MAX_MISSING_SHARE, is_too_much_missing
 from app.indexing.video_facts import VideoFacts
+from app.indexing.video_files import VIDEO_CHANGED, SourceVideo
 from app.indexing.video_probe import VideoProbe
-from app.jobs.errors import ProcessingError, TemporaryProcessingError
+from app.jobs.errors import JobNotRunningError, ProcessingError, TemporaryProcessingError
 from app.jobs.index_job import IndexJob
+from app.ml.contracts import Picture
 from app.repositories.index_job_repository import IndexJobRepository
 from app.repositories.visual_evidence_repository import VisualEvidence, VisualEvidenceRepository
 
@@ -49,6 +52,14 @@ class EvidenceLimits:
         return max(self.bytes_per_hour, self.bytes_per_hour * duration_ms // 3_600_000)
 
 
+@dataclass(frozen=True)
+class CollectedPictures:
+    # In the order of time.
+    pictures: tuple[Picture, ...]
+    # Of the times and the content of all pictures, in this order.
+    sha256: str
+
+
 class EvidenceStep:
     def __init__(
         self,
@@ -70,56 +81,72 @@ class EvidenceStep:
         rule_text = f"still={rule.still_ms} moving={rule.moving_ms} after_cut={rule.after_cut_ms}"
         self._settings = f"v{ALGORITHM_VERSION} part={PART_MS} {extractor.description} {rule_text}"
 
-    def run(self, job: IndexJob, video: Path, facts: VideoFacts, stop_requested: Event) -> IndexJob:
+    def run(self, job: IndexJob, source: SourceVideo, facts: VideoFacts, stop_requested: Event) -> IndexJob:
         """Returns the job once the evidence is complete. Otherwise it raises, and never returns a part."""
+        video = source.file
+        settings = f"{self._settings} file={source.state}"
         try:
             seconds_with_pictures = self._find_seconds_with_pictures(video, facts, stop_requested)
-            job = self._prepare(job, facts)
+            job = self._prepare(job, facts, settings)
             while job.evidence_until_ms < facts.duration_ms:
                 job = self._finish_part(job, video, facts, seconds_with_pictures, stop_requested)
-            self._check_the_disk_at_the_end(job, video, facts, stop_requested)
-            return job
+            return self._confirm_the_video(job, source, facts, stop_requested)
         except ExtractionError:
             # The video is blamed only if neither of the two disks can be the reason.
             self._check_free_disk()
             self._probe.check_that_the_disk_works(video, stop_requested)
-            self._start_anew(job, facts)
+            self._start_anew(job, facts, settings)
             raise ProcessingError(NOT_DECODABLE) from None
         except OSError as error:
             raise TemporaryProcessingError(NOT_STORED) from error
         finally:
             self._files.remove_incoming(job.id)
 
-    def _prepare(self, job: IndexJob, facts: VideoFacts) -> IndexJob:
-        """Goes on where an earlier attempt stopped, or starts anew if its settings were different."""
-        can_go_on = job.evidence_settings == self._settings and self._reconcile(job)
+    def collected_pictures(self, job: IndexJob) -> CollectedPictures:
+        """Call it after run. The same pictures give the same SHA-256, whichever job collected them."""
+        with self._sessions.begin() as session:
+            evidence = VisualEvidenceRepository(session).find_all(job.id)
+        pictures = tuple(Picture(kept.time_ms, self._files.path(job.id, kept.time_ms)) for kept in evidence)
+        content = "\n".join(f"{kept.time_ms} {kept.sha256}" for kept in evidence)
+        return CollectedPictures(pictures, hashlib.sha256(content.encode()).hexdigest())
+
+    def _prepare(self, job: IndexJob, facts: VideoFacts, settings: str) -> IndexJob:
+        """Goes on where an earlier attempt stopped. Starts anew if the settings or the file were different."""
+        can_go_on = job.evidence_settings == settings and self._reconcile(job)
         if can_go_on:
             return job
-        return self._start_anew(job, facts)
+        return self._start_anew(job, facts, settings)
 
     def _reconcile(self, job: IndexJob) -> bool:
-        """Removes files without a row, which an interrupted attempt left. False if a file is missing.
+        """Removes files without a row, which an interrupted attempt left.
+
+        False if a file is missing or has another size than when it was saved.
 
         The rows are read first, from the database: they alone decide which files belong to the job.
         """
         with self._sessions.begin() as session:
-            times_of_rows = VisualEvidenceRepository(session).times(job.id)
-        times_of_files = self._files.times_of_files(job.id)
-        self._files.remove(job.id, times_of_files - times_of_rows)
-        return times_of_rows <= times_of_files
+            evidence = VisualEvidenceRepository(session).find_all(job.id)
+        sizes_in_rows = {kept.time_ms: kept.size_bytes for kept in evidence}
+        sizes_of_files = self._files.sizes(job.id)
+        self._files.remove(job.id, sizes_of_files.keys() - sizes_in_rows.keys())
+        return all(sizes_of_files.get(time_ms) == size for time_ms, size in sizes_in_rows.items())
 
-    def _start_anew(self, job: IndexJob, facts: VideoFacts) -> IndexJob:
+    def _start_anew(self, job: IndexJob, facts: VideoFacts, settings: str) -> IndexJob:
         """Removes all evidence of the job.
 
         The rows go first. If the service stops before the files are gone, _reconcile removes them.
         """
         job = replace(
-            job, evidence_settings=self._settings, evidence_until_ms=facts.start_ms, evidence_missing_seconds=()
+            job,
+            evidence_settings=settings,
+            evidence_until_ms=facts.start_ms,
+            evidence_missing_seconds=(),
+            video_sha256=None,
         )
         with self._sessions.begin() as session:
             VisualEvidenceRepository(session).remove_all(job.id)
-            IndexJobRepository(session).save_if_running(job)
-        self._files.remove(job.id, self._files.times_of_files(job.id))
+            _save_job(session, job)
+        self._files.remove(job.id, set(self._files.sizes(job.id)))
         return job
 
     def _find_seconds_with_pictures(self, video: Path, facts: VideoFacts, stop_requested: Event) -> set[int]:
@@ -171,7 +198,7 @@ class EvidenceStep:
         job = replace(job, evidence_until_ms=end_ms, evidence_missing_seconds=all_missing)
         with self._sessions.begin() as session:
             VisualEvidenceRepository(session).add(job.id, evidence)
-            IndexJobRepository(session).save_if_running(job)
+            _save_job(session, job)
         logger.info("Job %s: %s pictures kept up to %s ms", job.id, len(evidence), end_ms)
         if missing:
             logger.warning("Job %s: %s seconds could not be seen up to %s ms", job.id, len(missing), end_ms)
@@ -192,16 +219,38 @@ class EvidenceStep:
             saved_bytes = VisualEvidenceRepository(session).total_bytes(job.id)
         new_bytes = sum(picture.size_bytes for picture in new_evidence)
         if saved_bytes + new_bytes > self._limits.for_video(facts.duration_ms):
-            self._start_anew(job, facts)
+            self._start_anew(job, facts, job.evidence_settings)
             raise ProcessingError(TOO_LARGE)
 
-    def _check_the_disk_at_the_end(self, job: IndexJob, video: Path, facts: VideoFacts, stop_requested: Event) -> None:
-        """ffmpeg takes a disk that fails for the end of the video, and pictures would be missing."""
+    def _confirm_the_video(
+        self, job: IndexJob, source: SourceVideo, facts: VideoFacts, stop_requested: Event
+    ) -> IndexJob:
+        """Reads the whole file once, for two reasons.
+
+        ffmpeg takes a disk that fails for the end of the video, and pictures would be missing. And the
+        SHA-256 tells later whether results belong to this video.
+        """
         try:
-            self._probe.check_that_the_disk_works(video, stop_requested)
+            sha256 = self._probe.calculate_sha256(source.file, stop_requested)
         except TemporaryProcessingError:
-            self._start_anew(job, facts)
+            self._start_anew(job, facts, job.evidence_settings)
             raise
+        if source.has_changed():
+            # The next attempt sees another state of the file, and so it starts anew.
+            raise TemporaryProcessingError(VIDEO_CHANGED)
+        if job.video_sha256 not in (None, sha256):
+            self._start_anew(job, facts, job.evidence_settings)
+            raise TemporaryProcessingError(VIDEO_CHANGED)
+
+        job = replace(job, video_sha256=sha256)
+        with self._sessions.begin() as session:
+            _save_job(session, job)
+        return job
+
+
+def _save_job(session: Session, job: IndexJob) -> None:
+    if not IndexJobRepository(session).save_if_running(job):
+        raise JobNotRunningError
 
 
 def _describe(picture: ChosenPicture, file: Path) -> VisualEvidence:
@@ -209,4 +258,6 @@ def _describe(picture: ChosenPicture, file: Path) -> VisualEvidence:
     if size is None:
         raise ExtractionError
     width, height = size
-    return VisualEvidence(picture.time_ms, picture.observed_until_ms, width, height, file.stat().st_size)
+    content = file.read_bytes()
+    sha256 = hashlib.sha256(content).hexdigest()
+    return VisualEvidence(picture.time_ms, picture.observed_until_ms, width, height, len(content), sha256)

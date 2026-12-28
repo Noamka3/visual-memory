@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.db.models import IndexJobRow
 from app.jobs.errors import ProcessingError, ProcessingStoppedError, TemporaryProcessingError
-from app.jobs.index_job import IndexJob, JobStatus
+from app.jobs.index_job import AttemptLimits, IndexJob, JobStatus
 from app.jobs.worker import UNEXPECTED_FAILURE, IndexJobWorker
 from tests.integration.worker_helpers import (
     NOON,
@@ -183,7 +183,9 @@ TEMPORARY_PROBLEM = TemporaryProcessingError("The video storage is not available
 def test_a_temporary_problem_is_tried_again_until_the_attempts_are_used_up(sessions: sessionmaker[Session]) -> None:
     job = add_job(sessions)
     processor = Processor(fail_with(TEMPORARY_PROBLEM))
-    worker = IndexJobWorker(sessions, processor, max_attempts=3, retry_delay_seconds=0)
+    worker = IndexJobWorker(
+        sessions, processor, attempt_limits=AttemptLimits(without_progress=3), retry_delay_seconds=0
+    )
 
     worker.run_once()
     assert stored(sessions, job).status == JobStatus.QUEUED

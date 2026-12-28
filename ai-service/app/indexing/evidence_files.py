@@ -1,7 +1,7 @@
 """The picture files of the visual evidence, in a directory that only this service writes.
 
     <root>/<job id>/<time in ms>.jpg    complete files, which the database refers to
-    <root>/.incoming/<job id>/          files that ffmpeg is writing
+    <root>/.incoming/<job id>/<random>/ files that ffmpeg is writing, for one run of ffmpeg
 
 A file gets its final name by a rename, which happens completely or not at all. So a crash of the
 service never leaves a half-written file under a final name. Files and names are also handed to the
@@ -11,7 +11,7 @@ disk (fsync), but whether they survive a loss of power depends on the disk and t
 import os
 import shutil
 from pathlib import Path
-from uuid import UUID
+from uuid import UUID, uuid4
 
 
 class EvidenceFiles:
@@ -19,9 +19,13 @@ class EvidenceFiles:
         self._root = root
 
     def new_incoming_dir(self, job_id: UUID) -> Path:
-        """An empty directory for ffmpeg. What an interrupted attempt left there is removed."""
-        incoming = self._root / ".incoming" / str(job_id)
-        shutil.rmtree(incoming, ignore_errors=True)
+        """An empty directory for ffmpeg. What an interrupted attempt left behind is removed.
+
+        The name is always new: after a crash of the service, its ffmpeg can still run, and would write
+        into a directory of the same name.
+        """
+        self.remove_incoming(job_id)
+        incoming = self._root / ".incoming" / str(job_id) / uuid4().hex
         incoming.mkdir(parents=True)
         return incoming
 
@@ -40,8 +44,9 @@ class EvidenceFiles:
             os.replace(incoming, self.path(job_id, time_ms))
         _hand_to_the_disk(final_dir)
 
-    def times_of_files(self, job_id: UUID) -> set[int]:
-        return {int(file.stem) for file in (self._root / str(job_id)).glob("*.jpg")}
+    def sizes(self, job_id: UUID) -> dict[int, int]:
+        """The size in bytes of every file, by its time."""
+        return {int(file.stem): file.stat().st_size for file in (self._root / str(job_id)).glob("*.jpg")}
 
     def remove(self, job_id: UUID, times_ms: set[int]) -> None:
         for time_ms in times_ms:

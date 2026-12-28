@@ -25,6 +25,10 @@ pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("migrated_databas
 
 PROBE_TABLE = "autogen_probe"
 UNMANAGED_TABLE = "unmanaged_probe"
+ALL_TABLES = {
+    *("alembic_version", "index_jobs", "thumbnails", "visual_evidence", "segments"),
+    *("analysis_runs", "spoken_parts", "picture_texts", "picture_vectors", "job_analyses"),
+}
 
 
 @pytest.fixture(scope="module")
@@ -66,8 +70,7 @@ def test_the_migrations_create_their_tables_inside_retrieval_only(admin_engine: 
             text("SELECT schemaname, tablename FROM pg_tables WHERE tableowner = 'ai_app' ORDER BY tablename")
         ).all()
 
-    expected_tables = ("alembic_version", "index_jobs", "segments", "thumbnails", "visual_evidence")
-    assert tables == [(DB_SCHEMA, table) for table in expected_tables]
+    assert tables == [(DB_SCHEMA, table) for table in sorted(ALL_TABLES)]
 
 
 def test_the_migrations_can_be_reverted_and_applied_again(migration_engine: Engine) -> None:
@@ -81,7 +84,7 @@ def test_the_migrations_can_be_reverted_and_applied_again(migration_engine: Engi
         transaction.rollback()
 
     assert tables_after_revert == {"alembic_version"}
-    assert tables_after_upgrade == {"alembic_version", "index_jobs", "segments", "thumbnails", "visual_evidence"}
+    assert tables_after_upgrade == ALL_TABLES
 
 
 def test_an_upgrade_keeps_the_jobs_that_exist_already(migration_engine: Engine) -> None:
@@ -113,6 +116,49 @@ def test_an_upgrade_keeps_the_jobs_that_exist_already(migration_engine: Engine) 
     assert after == before
     assert added == [(None, None)] * 4
     assert after_going_back == before
+
+
+def test_jobs_and_pictures_from_before_the_analysis_stay_and_stay_valid(migration_engine: Engine) -> None:
+    """Every job in the state in which version 0005 can have left it, with two pictures each."""
+    add_jobs = text("""
+        INSERT INTO retrieval.index_jobs
+            (id, video_id, storage_key, status, attempts, started_at, created_at, evidence_settings, evidence_until_ms)
+        SELECT gen_random_uuid(), video_id, 'videos/' || video_id || '.mp4', status, attempts, now(), now(), 'v1', 10
+        FROM (
+            SELECT gen_random_uuid() AS video_id, status, attempts
+            FROM unnest(ARRAY['QUEUED', 'RUNNING', 'SUCCEEDED', 'FAILED'], ARRAY[0, 2, 1, 3]) AS old (status, attempts)
+        )
+    """)
+    add_pictures = text("""
+        INSERT INTO retrieval.visual_evidence (job_id, time_ms, observed_until_ms, width, height, size_bytes)
+        SELECT id, time_ms, time_ms + 5, 1, 1, 1 FROM retrieval.index_jobs, unnest(ARRAY[0, 5]) AS time_ms
+    """)
+    pictures = text("""
+        SELECT job_id, time_ms, observed_until_ms, width, height, size_bytes
+        FROM retrieval.visual_evidence ORDER BY job_id, time_ms
+    """)
+    counters = text(
+        "SELECT attempts, attempts_without_progress, video_sha256 FROM retrieval.index_jobs ORDER BY attempts"
+    )
+    with migration_engine.connect() as connection:
+        transaction = connection.begin()
+        command.downgrade(alembic_config(connection), "0005")
+        connection.execute(add_jobs)
+        connection.execute(add_pictures)
+        before = connection.execute(pictures).all()
+
+        command.upgrade(alembic_config(connection), "head")
+        after = connection.execute(pictures).all()
+        counters_after = connection.execute(counters).all()
+        hashes = connection.execute(text("SELECT DISTINCT sha256 FROM retrieval.visual_evidence")).all()
+        command.downgrade(alembic_config(connection), "0005")
+        after_going_back = connection.execute(pictures).all()
+        transaction.rollback()
+
+    assert len(before) == 8
+    assert before == after == after_going_back
+    assert counters_after == [(number, number, None) for number in range(4)]
+    assert hashes == [(None,)], "unknown, and not made up"
 
 
 def test_check_reports_no_pending_changes(migration_engine: Engine, foreign_tables: None) -> None:

@@ -5,7 +5,6 @@ interrupted analysis can go on with the first batch that is not done.
 """
 
 from dataclasses import dataclass, replace
-from pathlib import Path
 from threading import Event
 from typing import Protocol
 from uuid import UUID
@@ -13,6 +12,7 @@ from uuid import UUID
 from app.indexing.analysis_results import AnalysedBatch, AnalysisKind, Provenance
 from app.indexing.audio_extractor import AUDIO_METHOD_VERSION, AudioExtractor
 from app.indexing.video_facts import VideoFacts
+from app.indexing.video_files import SourceVideo
 from app.ml.answer_checks import check_picture_texts, check_picture_vectors, check_spoken_parts
 from app.ml.contracts import (
     ImageEncoder,
@@ -30,12 +30,14 @@ PICTURES_PER_BATCH = 16
 @dataclass(frozen=True)
 class VideoToAnalyse:
     job_id: UUID
-    file: Path
+    video_id: UUID
+    source: SourceVideo
+    sha256: str
     facts: VideoFacts
     # The visual evidence, in the order of time. Only the paths: a model opens the pictures of its batch.
     pictures: tuple[Picture, ...]
-    # Changes when the video has other pictures than before.
-    pictures_version: str
+    # Of their times and their content, in this order.
+    pictures_sha256: str
 
 
 class AnalysisStage(Protocol):
@@ -65,7 +67,7 @@ class SpeechStage:
         return Provenance(
             self._recognizer.identity,
             method=f"v{AUDIO_METHOD_VERSION} batch={self._batch_ms}",
-            source=f"sound={facts.sound_index} start={facts.start_ms} end={facts.duration_ms}",
+            source=f"video={video.sha256} stream={facts.sound_index} start={facts.start_ms} end={facts.duration_ms}",
         )
 
     def count_batches(self, video: VideoToAnalyse) -> int:
@@ -76,7 +78,9 @@ class SpeechStage:
     def analyse(self, video: VideoToAnalyse, number: int, stop_requested: Event) -> AnalysedBatch:
         start_ms = self._starts_ms(video.facts)[number]
         end_ms = min(start_ms + self._batch_ms, video.facts.duration_ms)
-        with self._audio.extract(video.job_id, video.file, video.facts, start_ms, end_ms, stop_requested) as sound:
+        with self._audio.extract(
+            video.job_id, video.source.file, video.facts, start_ms, end_ms, stop_requested
+        ) as sound:
             # Without sound there is only the silence that was filled in, and nothing to ask the model.
             parts = self._recognizer.transcribe(sound.clip) if sound.has_sound else []
             check_spoken_parts(parts, sound.clip)
@@ -123,7 +127,7 @@ class VisualVectorStage:
     def provenance(self, video: VideoToAnalyse) -> Provenance:
         provenance = self._batches.provenance(self._encoder.identity, video)
         # Vectors of different sizes cannot be compared with each other.
-        return replace(provenance, method=f"{provenance.method} dimensions={self._encoder.dimensions}")
+        return replace(provenance, dimensions=self._encoder.dimensions)
 
     def count_batches(self, video: VideoToAnalyse) -> int:
         return self._batches.count(video)
@@ -152,7 +156,7 @@ class PictureBatches:
         return list(video.pictures[first : first + self._size])
 
     def provenance(self, model: ModelIdentity, video: VideoToAnalyse) -> Provenance:
-        return Provenance(model, method=f"batch={self._size}", source=video.pictures_version)
+        return Provenance(model, method=f"batch={self._size}", source=f"pictures={video.pictures_sha256}")
 
 
 def _check_batch_size(size: int) -> None:

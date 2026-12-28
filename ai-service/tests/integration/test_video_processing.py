@@ -18,6 +18,8 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.db.models import ThumbnailRow
 from app.indexing import pipeline as pipeline_module
+from app.indexing.analysis_step import AnalysisStep
+from app.indexing.database_analysis_results import DatabaseAnalysisResults
 from app.indexing.evidence_files import EvidenceFiles
 from app.indexing.evidence_step import EvidenceLimits, EvidenceStep
 from app.indexing.external_program import RequiredProgramMissingError, find_required_program
@@ -27,7 +29,8 @@ from app.indexing.pipeline import IndexingPipeline
 from app.indexing.thumbnail_maker import ThumbnailMaker, is_acceptable_jpeg
 from app.indexing.video_files import FILE_MISSING, VideoFiles
 from app.indexing.video_probe import DAMAGED, VideoProbe
-from app.jobs.index_job import IndexJob, JobStatus
+from app.jobs.errors import JobNotRunningError
+from app.jobs.index_job import AttemptLimits, IndexJob, JobStatus
 from app.jobs.worker import IndexJobWorker
 from app.main import create_app
 from app.repositories.index_job_repository import IndexJobRepository
@@ -85,8 +88,9 @@ def pipeline(
         EvidenceLimits(min_free_disk_bytes=0),
         60,
     )
+    analysis = AnalysisStep(stages=[], results=DatabaseAnalysisResults(sessions))
     maker = thumbnail_maker or ThumbnailMaker(real_ffmpeg, 20, 60)
-    return IndexingPipeline(sessions, VideoFiles(storage), real_probe(), maker, evidence_step, 10_000, 2000, None)
+    return IndexingPipeline(sessions, VideoFiles(storage), real_probe(), maker, evidence_step, 10_000, 2000, analysis)
 
 
 def evidence_dir(storage: Path) -> Path:
@@ -290,10 +294,22 @@ def test_a_job_that_no_longer_runs_gets_no_thumbnail(
 ) -> None:
     not_claimed = stored(sessions, job)
 
-    pipeline(sessions, storage).process(not_claimed, Event())
+    with pytest.raises(JobNotRunningError):
+        pipeline(sessions, storage).process(not_claimed, Event())
 
     assert stored(sessions, job) == not_claimed
     assert thumbnail_of(sessions, job) is None
+
+
+def test_the_attempt_limits_of_the_settings_reach_the_worker(
+    migrated_database: IsolatedDatabase, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    given: list[AttemptLimits] = []
+    monkeypatch.setattr("app.main.IndexJobWorker", lambda sessions, pipeline, limits, *_: given.append(limits))
+
+    create_app(migrated_database.ai_settings(worker_enabled=True, worker_max_attempts=2, worker_max_total_attempts=7))
+
+    assert given == [AttemptLimits(without_progress=2, total=7)]
 
 
 # --- Segments --------------------------------------------------------------------------------------

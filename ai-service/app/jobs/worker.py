@@ -6,6 +6,7 @@ SingleWorkerLock enforces this on one computer.
 
 import logging
 import traceback
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from threading import Event, Thread
 from typing import Protocol
@@ -13,12 +14,13 @@ from typing import Protocol
 from sqlalchemy.exc import DataError, IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.jobs.errors import ProcessingError, ProcessingStoppedError, TemporaryProcessingError
-from app.jobs.index_job import INTERRUPTED_TOO_OFTEN, IndexJob, JobStatus
+from app.jobs.errors import JobNotRunningError, ProcessingError, ProcessingStoppedError, TemporaryProcessingError
+from app.jobs.index_job import DEFAULT_ATTEMPT_LIMITS, INTERRUPTED_TOO_OFTEN, AttemptLimits, IndexJob, JobStatus
 from app.repositories.index_job_repository import IndexJobRepository
 
 logger = logging.getLogger(__name__)
 
+EXPECTED_ERRORS = (ProcessingError, ProcessingStoppedError, TemporaryProcessingError, JobNotRunningError)
 UNEXPECTED_FAILURE = "The video could not be processed."
 
 
@@ -39,13 +41,13 @@ class IndexJobWorker:
         self,
         sessions: sessionmaker[Session],
         processor: VideoProcessor,
-        max_attempts: int = 3,
+        attempt_limits: AttemptLimits = DEFAULT_ATTEMPT_LIMITS,
         idle_seconds: float = 1,
         retry_delay_seconds: float = 30,
     ) -> None:
         self._sessions = sessions
         self._processor = processor
-        self._max_attempts = max_attempts
+        self._attempt_limits = attempt_limits
         self._idle_seconds = idle_seconds
         self._retry_delay = timedelta(seconds=retry_delay_seconds)
         self._stop_requested = Event()
@@ -94,7 +96,7 @@ class IndexJobWorker:
         with self._sessions.begin() as session:
             repository = IndexJobRepository(session)
             for job in repository.find_running():
-                recovered_job = job.retry_or_fail(self._max_attempts, INTERRUPTED_TOO_OFTEN)
+                recovered_job = job.retry_or_fail(self._attempt_limits, INTERRUPTED_TOO_OFTEN)
                 repository.save_if_running(recovered_job)
                 logger.warning("Job %s was interrupted in attempt %s: %s", job.id, job.attempts, recovered_job.status)
 
@@ -121,7 +123,7 @@ class IndexJobWorker:
         try:
             return self._processor.process(job, self._stop_requested), None
         except Exception as error:  # noqa: BLE001 - one bad video must not stop the worker
-            is_expected = isinstance(error, ProcessingError | ProcessingStoppedError | TemporaryProcessingError)
+            is_expected = isinstance(error, EXPECTED_ERRORS)
             if is_expected:
                 logger.info("Job %s ended early: %s", job.id, type(error).__name__)
             else:
@@ -147,7 +149,9 @@ class IndexJobWorker:
         """After an early end, saved_job counts: it has the step and the results that were reached."""
         match error:
             case None:
-                return processed_job.succeed()
+                # Saving a batch has changed the counter meanwhile, only in the database.
+                counter = saved_job.attempts_without_progress
+                return replace(processed_job, attempts_without_progress=counter).succeed()
             case ProcessingError():
                 return saved_job.fail(str(error))
             case ProcessingStoppedError():
@@ -155,7 +159,7 @@ class IndexJobWorker:
             case TemporaryProcessingError():
                 # The time is saved with the job: it holds after a restart, and other jobs can go first.
                 retry_at = datetime.now(UTC) + self._retry_delay
-                return saved_job.retry_or_fail(self._max_attempts, str(error), retry_at)
+                return saved_job.retry_or_fail(self._attempt_limits, str(error), retry_at)
             case _:
                 return saved_job.fail(UNEXPECTED_FAILURE)
 

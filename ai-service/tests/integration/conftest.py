@@ -24,7 +24,7 @@ from testcontainers.community.postgres import PostgresContainer
 from app.core.config import Settings
 from app.db.engine import create_application_engine, create_db_engine
 from app.db.migrations import MIGRATION_SEARCH_PATH
-from app.db.models import IndexJobRow
+from app.db.models import AnalysisRunRow, IndexJobRow
 
 POSTGRES_IMAGE = "pgvector/pgvector:0.8.2-pg17"
 DATABASE_NAME = "visual_memory"
@@ -194,10 +194,11 @@ def migrated_database(isolated_database: IsolatedDatabase, migration_engine: Eng
 
 @pytest.fixture
 def sessions(migrated_database: IsolatedDatabase) -> Iterator[sessionmaker[Session]]:
-    """Opens sessions whose changes are really saved; the jobs are removed after each test."""
+    """Opens sessions whose changes are really saved; the jobs and analyses are removed after each test."""
     engine = create_application_engine(migrated_database.ai_settings())
     session_factory = sessionmaker(engine)
     yield session_factory
     with session_factory.begin() as session:
         session.execute(delete(IndexJobRow))
+        session.execute(delete(AnalysisRunRow))
     engine.dispose()

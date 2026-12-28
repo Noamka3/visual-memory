@@ -18,6 +18,8 @@ class VisualEvidence:
     width: int
     height: int
     size_bytes: int
+    # None only for pictures from before it was calculated.
+    sha256: str | None
 
 
 class VisualEvidenceRepository:
@@ -37,11 +39,9 @@ class VisualEvidenceRepository:
             select(VisualEvidenceRow).where(VisualEvidenceRow.job_id == job_id).order_by(VisualEvidenceRow.time_ms)
         )
         return [
-            VisualEvidence(row.time_ms, row.observed_until_ms, row.width, row.height, row.size_bytes) for row in rows
+            VisualEvidence(row.time_ms, row.observed_until_ms, row.width, row.height, row.size_bytes, row.sha256)
+            for row in rows
         ]
-
-    def times(self, job_id: UUID) -> set[int]:
-        return set(self._session.scalars(select(VisualEvidenceRow.time_ms).where(VisualEvidenceRow.job_id == job_id)))
 
     def total_bytes(self, job_id: UUID) -> int:
         total = select(func.coalesce(func.sum(VisualEvidenceRow.size_bytes), 0))

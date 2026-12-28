@@ -5,13 +5,15 @@ from threading import Event
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
+from app.indexing.analysis_stages import VideoToAnalyse
 from app.indexing.analysis_step import AnalysisStep
 from app.indexing.evidence_step import EvidenceStep
 from app.indexing.segmentation import split_into_segments
 from app.indexing.thumbnail_maker import ThumbnailMaker
-from app.indexing.video_files import VideoFiles
+from app.indexing.video_facts import VideoFacts
+from app.indexing.video_files import VIDEO_CHANGED, SourceVideo, VideoFiles
 from app.indexing.video_probe import VideoProbe
-from app.jobs.errors import TemporaryProcessingError
+from app.jobs.errors import JobNotRunningError, ProcessingError, TemporaryProcessingError
 from app.jobs.index_job import IndexJob
 from app.repositories.index_job_repository import IndexJobRepository
 from app.repositories.thumbnail_repository import ThumbnailRepository
@@ -39,9 +41,8 @@ class IndexingPipeline:
         evidence_step: EvidenceStep,
         segment_length_ms: int,
         segment_overlap_ms: int,
-        analysis_step: AnalysisStep | None,
+        analysis_step: AnalysisStep,
     ) -> None:
-        """analysis_step is None as long as no model exists: nothing is analysed then."""
         self._sessions = sessions
         self._files = files
         self._probe = probe
@@ -53,12 +54,22 @@ class IndexingPipeline:
 
     def process(self, job: IndexJob, stop_requested: Event) -> IndexJob:
         """Returns the job with what was found out. Raises one of the errors in app.jobs.errors."""
-        video = self._files.find(job.storage_key)
-        facts = self._probe.read(video, stop_requested)
+        # Before anything is read, so that a later change is noticed.
+        source = SourceVideo.look_at(self._files.find(job.storage_key))
+        try:
+            return self._process(job, source, stop_requested)
+        except ProcessingError:
+            # A file that is being replaced looks damaged. That says nothing about the new one.
+            if source.has_changed():
+                raise TemporaryProcessingError(VIDEO_CHANGED) from None
+            raise
+
+    def _process(self, job: IndexJob, source: SourceVideo, stop_requested: Event) -> IndexJob:
+        facts = self._probe.read(source.file, stop_requested)
 
         job = replace(job, duration_ms=facts.duration_ms, current_step=THUMBNAIL_STEP)
         self._save(job, jpeg=None)
-        jpeg = self._thumbnail_maker.make(video, facts, stop_requested)
+        jpeg = self._thumbnail_maker.make(source.file, facts, stop_requested)
         if jpeg is None:
             # Not a failure: a video without a picture can still be searched.
             logger.info("Job %s: no thumbnail, because no picture was suitable or readable", job.id)
@@ -68,11 +79,8 @@ class IndexingPipeline:
         job = replace(job, current_step=EVIDENCE_STEP)
         self._save(job, jpeg=None)
         try:
-            job = self._evidence_step.run(job, video, facts, stop_requested)
-            if self._analysis_step is None:
-                logger.info("Job %s: speech, text and pictures are not analysed: no model is configured", job.id)
-            else:
-                job = self._analysis_step.run(job, video, facts, stop_requested)
+            job = self._evidence_step.run(job, source, facts, stop_requested)
+            self._analyse(job, source, facts, stop_requested)
         except SQLAlchemyError as error:
             raise TemporaryProcessingError(NOT_SAVED) from error
 
@@ -81,11 +89,19 @@ class IndexingPipeline:
         logger.info("Job %s: divided into %s segments", job.id, len(segments))
         return job
 
+    def _analyse(self, job: IndexJob, source: SourceVideo, facts: VideoFacts, stop_requested: Event) -> None:
+        collected = self._evidence_step.collected_pictures(job)
+        video = VideoToAnalyse(
+            job.id, job.video_id, source, job.video_sha256, facts, collected.pictures, collected.sha256
+        )
+        self._analysis_step.run(video, stop_requested)
+
     def _save(self, job: IndexJob, jpeg: bytes | None) -> None:
         try:
             with self._sessions.begin() as session:
-                is_running = IndexJobRepository(session).save_if_running(job)
-                if is_running and jpeg is not None:
+                if not IndexJobRepository(session).save_if_running(job):
+                    raise JobNotRunningError
+                if jpeg is not None:
                     ThumbnailRepository(session).save(job.id, jpeg)
         except SQLAlchemyError as error:
             # The database is the problem and not the video.

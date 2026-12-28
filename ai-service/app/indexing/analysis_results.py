@@ -1,7 +1,4 @@
-"""What the analysis produces, and what it needs from the place where results are kept.
-
-The database tables come in step 2.12. Until then only the tests have an implementation.
-"""
+"""What the analysis produces, and what it needs from the place where results are kept."""
 
 from dataclasses import dataclass
 from enum import StrEnum
@@ -32,18 +29,24 @@ class AnalysisOutcome(StrEnum):
 
 @dataclass(frozen=True)
 class Provenance:
-    """Where results come from. Results with another provenance must not be continued or mixed."""
+    """Where results come from. Together with the video and the kind it is the identity of a run.
+
+    Batches are only continued, and results only used again, if all of this is the same.
+    """
 
     model: ModelIdentity
-    # How the video is divided and prepared for the model.
+    # How the video is divided into batches and prepared for the model.
     method: str
-    # Which sound or pictures were analysed.
+    # The content that was analysed: a SHA-256, and which part of it.
     source: str
+    sound_track: int = 0
+    # Of the vectors. None for everything else.
+    dimensions: int | None = None
 
 
 @dataclass(frozen=True)
 class AnalysedBatch:
-    # Job, kind of analysis and number identify a batch. The times only say what it covers.
+    # Run and number identify a batch. The times only say what it covers.
     number: int
     start_ms: int
     end_ms: int
@@ -55,7 +58,10 @@ class AnalysedBatch:
 
 
 @dataclass(frozen=True)
-class SavedProgress:
+class SavedRun:
+    """One model on one video, as far as it is saved."""
+
+    id: int
     # Counted from the first batch, without a gap.
     batches_done: int = 0
     # Of all these batches together.
@@ -63,15 +69,28 @@ class SavedProgress:
 
 
 class AnalysisResults(Protocol):
-    def begin(self, job_id: UUID, kind: AnalysisKind, provenance: Provenance) -> SavedProgress:
-        """Returns what is done already. Results with another provenance are removed, and do not count."""
+    """Every method is one transaction, and raises JobNotRunningError if the job no longer runs.
 
-    def save_batch(self, job_id: UUID, kind: AnalysisKind, batch: AnalysedBatch) -> None:
-        """Saves the evidence and the note that the batch is done together: both or neither.
+    A result is saved once, but it can be calculated more than once: after a crash, the batch that was
+    not saved yet is given to the model again.
+    """
 
-        Saving a batch again changes nothing, so a save whose outcome is unknown can be repeated. A
-        batch with another provenance than the one in begin is refused.
+    def begin(
+        self, job_id: UUID, video_id: UUID, kind: AnalysisKind, provenance: Provenance, batch_count: int
+    ) -> SavedRun:
+        """Finds the run with exactly this provenance, also that of an earlier job, or makes a new one.
+
+        Runs with another provenance stay as they are.
         """
 
-    def finish(self, job_id: UUID, kind: AnalysisKind, outcome: AnalysisOutcome) -> None:
-        """After any outcome but COMPLETED, there is no evidence of this kind."""
+    def save_batch(self, job_id: UUID, run_id: int, batch: AnalysedBatch) -> None:
+        """Saves the evidence together with the note that the batch is done: both or neither.
+
+        Saving a batch again changes nothing, so a save whose outcome is unknown can be repeated.
+        """
+
+    def complete(self, job_id: UUID, run_id: int) -> None:
+        """Refuses a run in which a batch is missing."""
+
+    def skip(self, job_id: UUID, kind: AnalysisKind, outcome: AnalysisOutcome) -> None:
+        """Notes why there is no run."""

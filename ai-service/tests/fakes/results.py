@@ -1,48 +1,57 @@
-"""AnalysisResults in the memory of the test. It survives a new attempt, and not the end of the process."""
+"""AnalysisResults in the memory of the test, for fast tests without a database.
+
+tests/integration/test_analysis_results.py checks that it follows the same rules as the real one.
+"""
 
 from dataclasses import dataclass, field
 from uuid import UUID
 
-from app.indexing.analysis_results import AnalysedBatch, AnalysisKind, AnalysisOutcome, Provenance, SavedProgress
+from app.indexing.analysis_results import AnalysedBatch, AnalysisKind, AnalysisOutcome, Provenance, SavedRun
 
 
 @dataclass
-class _Analysis:
-    provenance: Provenance
-    batches: dict[int, AnalysedBatch] = field(default_factory=dict)
+class _Run:
+    kind: AnalysisKind
+    batch_count: int
+    batches: list[AnalysedBatch] = field(default_factory=list)
 
 
 class InMemoryAnalysisResults:
     def __init__(self) -> None:
-        self._analyses: dict[tuple[UUID, AnalysisKind], _Analysis] = {}
-        self.outcomes: dict[tuple[UUID, AnalysisKind], AnalysisOutcome] = {}
+        self._run_ids: dict[tuple[UUID, AnalysisKind, Provenance], int] = {}
+        self._runs: dict[int, _Run] = {}
+        self._outcomes: dict[tuple[UUID, AnalysisKind], tuple[int | None, AnalysisOutcome | None]] = {}
 
-    def begin(self, job_id: UUID, kind: AnalysisKind, provenance: Provenance) -> SavedProgress:
-        analysis = self._analyses.get((job_id, kind))
-        if analysis is None or analysis.provenance != provenance:
-            self._analyses[job_id, kind] = _Analysis(provenance)
-            self.outcomes.pop((job_id, kind), None)
-            return SavedProgress()
-        missing = [second for batch in analysis.batches.values() for second in batch.missing_seconds]
-        return SavedProgress(len(analysis.batches), tuple(missing))
+    def begin(
+        self, job_id: UUID, video_id: UUID, kind: AnalysisKind, provenance: Provenance, batch_count: int
+    ) -> SavedRun:
+        run_id = self._run_ids.setdefault((video_id, kind, provenance), len(self._run_ids) + 1)
+        run = self._runs.setdefault(run_id, _Run(kind, batch_count))
+        if run.batch_count != batch_count:
+            raise ValueError("the same video and method gave another number of batches than before")
+        self._outcomes[job_id, kind] = (run_id, None)
+        missing = [second for batch in run.batches for second in batch.missing_seconds]
+        return SavedRun(run_id, len(run.batches), tuple(missing))
 
-    def save_batch(self, job_id: UUID, kind: AnalysisKind, batch: AnalysedBatch) -> None:
-        analysis = self._analyses[job_id, kind]
-        if batch.provenance != analysis.provenance:
-            raise ValueError("the batch was made in another way than the ones before")
-        if batch.number > len(analysis.batches):
+    def save_batch(self, job_id: UUID, run_id: int, batch: AnalysedBatch) -> None:
+        batches = self._runs[run_id].batches
+        if batch.number > len(batches):
             raise ValueError("a batch before this one is missing")
-        # The evidence is also the note that the batch is done, so there cannot be one without the other.
-        analysis.batches[batch.number] = batch
+        if batch.number == len(batches):
+            batches.append(batch)
 
-    def finish(self, job_id: UUID, kind: AnalysisKind, outcome: AnalysisOutcome) -> None:
-        if outcome != AnalysisOutcome.COMPLETED:
-            self._analyses.pop((job_id, kind), None)
-        self.outcomes[job_id, kind] = outcome
+    def complete(self, job_id: UUID, run_id: int) -> None:
+        run = self._runs[run_id]
+        if len(run.batches) != run.batch_count:
+            raise ValueError("a batch is missing")
+        self._outcomes[job_id, run.kind] = (run_id, AnalysisOutcome.COMPLETED)
 
-    def batches(self, job_id: UUID, kind: AnalysisKind) -> list[AnalysedBatch]:
-        analysis = self._analyses.get((job_id, kind))
-        return [] if analysis is None else [analysis.batches[number] for number in sorted(analysis.batches)]
+    def skip(self, job_id: UUID, kind: AnalysisKind, outcome: AnalysisOutcome) -> None:
+        self._outcomes[job_id, kind] = (None, outcome)
+
+    def outcome(self, job_id: UUID, kind: AnalysisKind) -> AnalysisOutcome | None:
+        return self._outcomes.get((job_id, kind), (None, None))[1]
 
     def evidence(self, job_id: UUID, kind: AnalysisKind) -> list:
-        return [item for batch in self.batches(job_id, kind) for item in batch.evidence]
+        run_id = self._outcomes.get((job_id, kind), (None, None))[0]
+        return [] if run_id is None else [item for batch in self._runs[run_id].batches for item in batch.evidence]

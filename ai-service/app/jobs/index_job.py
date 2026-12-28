@@ -40,6 +40,17 @@ class InvalidJobTransitionError(Exception):
 
 
 @dataclass(frozen=True)
+class AttemptLimits:
+    # In a row, without a single new batch of results in between.
+    without_progress: int = 3
+    # Of the whole job. Ends a job that would otherwise make useless progress for ever, because of a mistake.
+    total: int = 30
+
+
+DEFAULT_ATTEMPT_LIMITS = AttemptLimits()
+
+
+@dataclass(frozen=True)
 class IndexJob:
     """One processing job. It never changes: every action returns a new job."""
 
@@ -59,6 +70,10 @@ class IndexJob:
     evidence_until_ms: int | None = None
     # Seconds of the video in which nothing could be seen. That something is not found there proves nothing.
     evidence_missing_seconds: tuple[int, ...] = ()
+    # Set to 0 in the transaction that saves a new batch of results, and nowhere else.
+    attempts_without_progress: int = 0
+    # Of the whole file, once it has been read to its end.
+    video_sha256: str | None = None
 
     @classmethod
     def queued(cls, job_id: UUID, video_id: UUID, storage_key: str, now: datetime) -> Self:
@@ -68,7 +83,12 @@ class IndexJob:
     def start(self, now: datetime) -> Self:
         """The worker took the job. Every start counts as an attempt."""
         return self._move_to(
-            JobStatus.RUNNING, attempts=self.attempts + 1, started_at=now, current_step=FIRST_STEP, retry_at=None
+            JobStatus.RUNNING,
+            attempts=self.attempts + 1,
+            attempts_without_progress=self.attempts_without_progress + 1,
+            started_at=now,
+            current_step=FIRST_STEP,
+            retry_at=None,
         )
 
     def succeed(self) -> Self:
@@ -84,11 +104,17 @@ class IndexJob:
 
     def give_back(self) -> Self:
         """The service was shut down properly. That is not the video's fault, so the attempt does not count."""
-        return replace(self.requeue(), attempts=self.attempts - 1)
+        return replace(
+            self.requeue(),
+            attempts=self.attempts - 1,
+            # It is 0 already if this attempt made progress.
+            attempts_without_progress=max(0, self.attempts_without_progress - 1),
+        )
 
-    def retry_or_fail(self, max_attempts: int, reason: str, retry_at: datetime | None = None) -> Self:
+    def retry_or_fail(self, limits: AttemptLimits, reason: str, retry_at: datetime | None = None) -> Self:
         """After a problem that may pass: another attempt, if one is left."""
-        if self.attempts >= max_attempts:
+        is_stuck = self.attempts_without_progress >= limits.without_progress
+        if is_stuck or self.attempts >= limits.total:
             return self.fail(reason)
         return self.requeue(retry_at)
 

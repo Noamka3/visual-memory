@@ -1,6 +1,10 @@
 """EvidenceStep with a real database, real files and the real ffmpeg: storage, limits and crashes."""
 
+import hashlib
+import os
 import shutil
+import subprocess
+import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import replace
@@ -8,9 +12,10 @@ from datetime import UTC, datetime
 from functools import cache
 from pathlib import Path
 from threading import Event
+from uuid import UUID
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -23,14 +28,15 @@ from app.indexing.frame_extractor import DifferentPictures, FrameExtractor
 from app.indexing.frame_selection import SelectionRule
 from app.indexing.jpeg import read_jpeg_size
 from app.indexing.video_facts import VideoFacts
+from app.indexing.video_files import VIDEO_CHANGED, FileState, SourceVideo
 from app.indexing.video_probe import VideoProbe
-from app.jobs.errors import ProcessingError, ProcessingStoppedError, TemporaryProcessingError
+from app.jobs.errors import JobNotRunningError, ProcessingError, ProcessingStoppedError, TemporaryProcessingError
 from app.jobs.index_job import IndexJob
 from app.repositories.index_job_repository import IndexJobRepository
 from app.repositories.visual_evidence_repository import VisualEvidenceRepository
 from tests.indexing.media import ffmpeg
 from tests.indexing.pictures import make_video_of, plain, slide
-from tests.integration.worker_helpers import add_job, stored
+from tests.integration.worker_helpers import add_job, stored, wait_until
 
 pytestmark = pytest.mark.integration
 
@@ -61,6 +67,10 @@ def video(tmp_path: Path) -> Path:
 
 @pytest.fixture
 def job(sessions: sessionmaker[Session]) -> IndexJob:
+    return claimed_job(sessions)
+
+
+def claimed_job(sessions: sessionmaker[Session]) -> IndexJob:
     add_job(sessions)
     with sessions.begin() as session:
         return IndexJobRepository(session).claim_next(datetime.now(UTC))
@@ -89,7 +99,7 @@ def facts_of(video: Path) -> VideoFacts:
 
 
 def run(a_step: EvidenceStep, job: IndexJob, video: Path, stop_requested: Event | None = None) -> IndexJob:
-    return a_step.run(job, video, facts_of(video), stop_requested or Event())
+    return a_step.run(job, SourceVideo.look_at(video), facts_of(video), stop_requested or Event())
 
 
 def rows(sessions: sessionmaker[Session], job: IndexJob) -> list[VisualEvidenceRow]:
@@ -252,8 +262,8 @@ def test_an_uncertain_commit_is_settled_by_what_the_database_says(
     run(step(sessions, root), known, video)
 
     assert_complete(sessions, root, job)
-    for time, inode in kept_before.items():
-        assert (root / str(job.id) / f"{time}.jpg").stat().st_ino == inode, "files of saved rows are not touched"
+    for time_ms, inode in kept_before.items():
+        assert (root / str(job.id) / f"{time_ms}.jpg").stat().st_ino == inode, "files of saved rows are not touched"
 
 
 def test_a_finished_step_can_run_again_and_changes_nothing(
@@ -304,6 +314,143 @@ def test_other_settings_make_the_evidence_start_anew(
     assert {row.width for row in rows(sessions, job)} == {200}, "no picture made with the old settings is left"
     assert "side=1280" in first_settings
     assert "side=200" in stored(sessions, job).evidence_settings
+
+
+@pytest.mark.parametrize("new_content", [b"", b"more than before" * 5000])
+def test_a_picture_of_another_size_than_saved_makes_the_evidence_start_anew(
+    sessions: sessionmaker[Session], root: Path, video: Path, job: IndexJob, new_content: bytes
+) -> None:
+    finished = run(step(sessions, root), job, video)
+    (root / str(job.id) / "3000.jpg").write_bytes(new_content)
+
+    run(step(sessions, root), finished, video)
+
+    assert_complete(sessions, root, job)
+
+
+def test_the_same_video_gives_the_same_identity_and_another_picture_another_one(
+    sessions: sessionmaker[Session], root: Path, video: Path, job: IndexJob
+) -> None:
+    a_step = step(sessions, root)
+    first = a_step.collected_pictures(run(a_step, job, video))
+    # A missing file makes the evidence start anew.
+    (root / str(job.id) / "3000.jpg").unlink()
+    second = a_step.collected_pictures(run(a_step, stored(sessions, job), video))
+    assert first == second
+
+    with sessions.begin() as session:
+        session.execute(text("UPDATE visual_evidence SET time_ms = 3001 WHERE time_ms = 3000"))
+    at_another_time = a_step.collected_pictures(job)
+    with sessions.begin() as session:
+        session.execute(
+            text("UPDATE visual_evidence SET time_ms = 3000, sha256 = repeat('0', 64) WHERE time_ms = 3001")
+        )
+    with_other_content = a_step.collected_pictures(job)
+    assert len({first.sha256, at_another_time.sha256, with_other_content.sha256}) == 3
+
+
+def test_a_video_that_changes_between_two_attempts_starts_anew(
+    sessions: sessionmaker[Session], root: Path, video: Path, job: IndexJob
+) -> None:
+    run(step(sessions, root), job, video)
+    video.write_bytes(video.read_bytes() + b"\0")
+
+    finished = run(step(sessions, root), stored(sessions, job), video)
+
+    assert_complete(sessions, root, job)
+    assert finished.video_sha256 == hashlib.sha256(video.read_bytes()).hexdigest()
+
+
+def test_a_video_replaced_in_the_middle_of_the_work_is_not_mixed_with_the_earlier_one(
+    sessions: sessionmaker[Session], root: Path, video: Path, job: IndexJob, tmp_path: Path
+) -> None:
+    """The first part is saved, and the SHA-256 is not known yet. Size and modification time are restored."""
+    stop_requested = Event()
+
+    class StopsAfterThePart(EvidenceFiles):
+        def publish(self, incoming_files: dict[int, Path], job_id: UUID) -> None:
+            super().publish(incoming_files, job_id)
+            stop_requested.set()
+
+    with pytest.raises(ProcessingStoppedError):
+        run(step(sessions, root, files=StopsAfterThePart(root)), job, video, stop_requested)
+    assert times(sessions, job) == [0, 1000, 2000, 3000]
+    before = video.stat()
+    others = make_video_of(
+        [(slide(paper=250, ink=20, seed=50 + number), 1) for number in range(10)], tmp_path / "o.mp4"
+    )
+    content = others.read_bytes()
+    # The box "free" may contain anything, so both files can be made equally long.
+    size = max(before.st_size, len(content) + 8)
+    video.write_bytes(content + (size - len(content)).to_bytes(4, "big") + b"free" + bytes(size - len(content) - 8))
+    os.utime(video, ns=(before.st_atime_ns, before.st_mtime_ns))
+
+    finished = run(step(sessions, root), stored(sessions, job), video)
+
+    undisturbed = claimed_job(sessions)
+    expected = run(step(sessions, root), undisturbed, video)
+    a_step = step(sessions, root)
+    assert a_step.collected_pictures(finished).sha256 == a_step.collected_pictures(expected).sha256
+
+
+def test_the_sha256_finds_a_change_that_the_state_of_the_file_does_not_show(
+    sessions: sessionmaker[Session], root: Path, video: Path, job: IndexJob, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On a file system with unreliable times, for example."""
+    monkeypatch.setattr("app.indexing.video_files._state_of", lambda file: FileState(1, 1, 1))
+    finished = run(step(sessions, root), job, video)
+    video.write_bytes(video.read_bytes() + bytes(8))
+
+    with pytest.raises(TemporaryProcessingError, match=VIDEO_CHANGED):
+        run(step(sessions, root), finished, video)
+    assert (times(sessions, job), stored(sessions, job).video_sha256) == ([], None)
+
+    run(step(sessions, root), stored(sessions, job), video)
+    assert_complete(sessions, root, job)
+
+
+def test_a_video_that_changes_while_it_is_read_is_a_temporary_problem(
+    sessions: sessionmaker[Session], root: Path, video: Path, job: IndexJob
+) -> None:
+    class ChangesTheVideo(FrameExtractor):
+        def extract(self, *arguments: object, **options: object) -> DifferentPictures:
+            pictures = super().extract(*arguments, **options)
+            video.write_bytes(video.read_bytes() + b"\0")
+            return pictures
+
+    a_step = step(sessions, root)
+    a_step._extractor = ChangesTheVideo(find_required_program("ffmpeg"), 500, 1280)
+    with pytest.raises(TemporaryProcessingError, match=VIDEO_CHANGED):
+        run(a_step, job, video)
+
+    run(step(sessions, root), stored(sessions, job), video)
+    assert_complete(sessions, root, job)
+
+
+def test_nothing_is_saved_for_a_job_that_no_longer_runs(
+    sessions: sessionmaker[Session], root: Path, video: Path, job: IndexJob
+) -> None:
+    with sessions.begin() as session:
+        IndexJobRepository(session).save_if_running(job.fail("made up"))
+
+    with pytest.raises(JobNotRunningError):
+        run(step(sessions, root), job, video)
+
+    assert times(sessions, job) == []
+
+
+def test_an_ffmpeg_that_outlives_the_service_cannot_reach_the_next_attempt(root: Path, job: IndexJob) -> None:
+    files = EvidenceFiles(root)
+    picture_source = ["-re", "-f", "lavfi", "-i", "testsrc=size=64x48:rate=20:duration=30"]
+    command = ["ffmpeg", "-v", "quiet", "-nostdin", *picture_source, f"{files.new_incoming_dir(job.id)}/%d.jpg"]
+    with subprocess.Popen(command) as orphan:
+        try:
+            wait_until(lambda: len(list(root.rglob("*.jpg"))) > 0)
+            next_attempt = files.new_incoming_dir(job.id)
+            time.sleep(0.5)
+            assert list(next_attempt.iterdir()) == []
+        finally:
+            orphan.kill()
 
 
 def test_the_files_of_another_job_are_not_touched(
@@ -538,11 +685,11 @@ def test_a_video_that_was_cut_off_shortly_before_its_end_is_noticed(
     facts = replace(facts_of(tmp_path / "video.webm"), duration_ms=stated_seconds * 1000)
 
     if is_accepted:
-        finished = step(sessions, root).run(job, tmp_path / "video.webm", facts, Event())
+        finished = step(sessions, root).run(job, SourceVideo.look_at(tmp_path / "video.webm"), facts, Event())
         assert finished.evidence_until_ms == stated_seconds * 1000
         return
     with pytest.raises(ProcessingError, match=NOT_DECODABLE):
-        step(sessions, root).run(job, tmp_path / "video.webm", facts, Event())
+        step(sessions, root).run(job, SourceVideo.look_at(tmp_path / "video.webm"), facts, Event())
 
 
 def test_unchanged_pictures_are_not_missing(
@@ -599,7 +746,7 @@ def test_a_failing_disk_is_a_temporary_problem_and_its_pictures_are_not_trusted(
 ) -> None:
     source = damage_the_second_half(video, tmp_path / "damaged.mp4") if is_damaged else video
     with monkeypatch.context() as patch:
-        patch.setattr(real_probe(), "check_that_the_disk_works", failing_disk)
+        patch.setattr(real_probe(), "calculate_sha256", failing_disk)
         with pytest.raises(TemporaryProcessingError):
             run(step(sessions, root), job, source)
 

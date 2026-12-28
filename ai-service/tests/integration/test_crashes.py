@@ -1,0 +1,246 @@
+"""The worker is really killed (SIGKILL), or PostgreSQL is, and a new process has to finish the job.
+
+Afterwards the results must be those of a video that was analysed without an interruption. How often each
+model was asked is counted too: a batch is saved once, but after a crash it can be calculated twice.
+"""
+
+import os
+import shutil
+import signal
+import subprocess
+import sys
+from collections import Counter
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+from alembic import command
+from sqlalchemy import text
+from sqlalchemy.exc import OperationalError
+from sqlalchemy.orm import Session, sessionmaker
+
+from app.db.engine import create_application_engine, create_db_engine
+from app.db.migrations import MIGRATION_SEARCH_PATH
+from app.indexing.analysis_results import AnalysisKind
+from app.jobs.index_job import INTERRUPTED_TOO_OFTEN, IndexJob, JobStatus
+from app.jobs.worker import IndexJobWorker
+from tests.fakes.models import FakeTextDetector
+from tests.integration.conftest import DATABASE_NAME, SERVICE_ROOT, IsolatedDatabase, alembic_config, started_database
+from tests.integration.crashing_worker import AFTER_AN_ANALYSIS, AFTER_COMMIT, BEFORE_COMMIT, NOWHERE
+from tests.integration.test_analysis import (
+    SPEECH,
+    TEXT,
+    VECTORS,
+    Service,
+    assert_complete,
+    calls,
+    silent_video,  # noqa: F401 - a fixture that video needs
+    video,  # noqa: F401 - a fixture
+)
+from tests.integration.worker_helpers import stored, wait_until
+
+pytestmark = pytest.mark.integration
+
+BATCHES = {SPEECH: 3, TEXT: 3, VECTORS: 3}
+KILLED = -signal.SIGKILL
+
+
+class WorkerProcess:
+    def __init__(self, database: IsolatedDatabase, directory: Path) -> None:
+        self._directory = directory
+        self._environment = {
+            "PATH": os.environ["PATH"],
+            "DB_HOST": database.host,
+            "DB_PORT": str(database.port),
+            "DB_NAME": DATABASE_NAME,
+            "AI_DB_PASSWORD": database.ai_password,
+        }
+
+    def start(self, place: str = NOWHERE, number: int = 1, ffmpeg: str = "ffmpeg") -> subprocess.Popen:
+        command = [sys.executable, "-m", "tests.integration.crashing_worker", str(self._directory), ffmpeg, place]
+        return subprocess.Popen([*command, str(number)], cwd=SERVICE_ROOT, env=self._environment)
+
+    def run(self, place: str = NOWHERE, number: int = 1) -> int:
+        """Until no job is waiting, or until the process is killed. Returns the exit code."""
+        return self.start(place, number).wait(timeout=60)
+
+    def model_calls(self) -> dict[AnalysisKind, int]:
+        counted = Counter((self._directory / "model-calls.txt").read_text().splitlines())
+        return {kind: counted[kind] for kind in AnalysisKind}
+
+
+@pytest.fixture
+def service(sessions: sessionmaker[Session], tmp_path: Path) -> Service:
+    return Service(sessions, tmp_path)
+
+
+@pytest.fixture
+def worker(migrated_database: IsolatedDatabase, tmp_path: Path) -> WorkerProcess:
+    return WorkerProcess(migrated_database, tmp_path)
+
+
+def assert_the_same_as_without_a_crash(service: Service, job: IndexJob, video: Path) -> None:  # noqa: F811
+    assert_complete(service, job)
+    undisturbed = service.add(video)
+    service.attempt()
+    for kind in AnalysisKind:
+        assert service.results.evidence(job.id, kind) == service.results.evidence(undisturbed.id, kind)
+        [only_run] = service.results.runs_of_video(job.video_id, kind)
+        assert only_run.batches_done == only_run.batch_count == BATCHES[kind]
+
+
+@pytest.mark.parametrize(
+    ("place", "number", "calculated_again"),
+    [
+        pytest.param(SPEECH, 2, SPEECH, id="while the second speech batch is calculated"),
+        pytest.param(TEXT, 1, TEXT, id="while the first text batch is calculated"),
+        pytest.param(VECTORS, 3, VECTORS, id="while the last vector batch is calculated"),
+        pytest.param(BEFORE_COMMIT, 2, SPEECH, id="before the commit of a speech batch"),
+        pytest.param(BEFORE_COMMIT, 5, TEXT, id="before the commit of a text batch"),
+        pytest.param(BEFORE_COMMIT, 9, VECTORS, id="before the last commit"),
+        pytest.param(AFTER_COMMIT, 2, None, id="after the commit of a speech batch"),
+        pytest.param(AFTER_COMMIT, 9, None, id="after the last commit"),
+        pytest.param(AFTER_AN_ANALYSIS, 1, None, id="between two analyses"),
+        pytest.param(AFTER_AN_ANALYSIS, 3, None, id="before the job is marked as finished"),
+    ],
+)
+def test_a_killed_worker_loses_at_most_the_batch_it_was_working_on(
+    service: Service,
+    worker: WorkerProcess,
+    video: Path,  # noqa: F811
+    place: str,
+    number: int,
+    calculated_again: AnalysisKind | None,
+) -> None:
+    job = service.add(video)
+
+    assert worker.run(place, number) == KILLED
+    assert stored(service.sessions, job).status == JobStatus.RUNNING, "nobody could tidy up"
+    assert worker.run() == 0
+
+    repeated = {kind: 1 if kind == calculated_again else 0 for kind in AnalysisKind}
+    assert worker.model_calls() == {kind: BATCHES[kind] + repeated[kind] for kind in AnalysisKind}
+    assert stored(service.sessions, job).attempts == 2
+    assert_the_same_as_without_a_crash(service, job, video)
+
+
+def test_a_job_that_gets_further_survives_more_crashes_than_attempts_without_progress(
+    service: Service,
+    worker: WorkerProcess,
+    video: Path,  # noqa: F811
+) -> None:
+    job = service.add(video)
+
+    crashes = 0
+    while worker.run(AFTER_COMMIT, 1) == KILLED:
+        crashes += 1
+
+    assert crashes == sum(BATCHES.values())
+    assert stored(service.sessions, job).attempts == crashes + 1
+    assert worker.model_calls() == BATCHES
+    assert_the_same_as_without_a_crash(service, job, video)
+
+
+def test_a_job_that_always_crashes_at_the_same_place_fails_after_three_attempts_without_progress(
+    service: Service,
+    worker: WorkerProcess,
+    video: Path,  # noqa: F811
+) -> None:
+    job = service.add(video)
+
+    exit_codes = [worker.run(TEXT, 1) for _ in range(5)]
+
+    # The first attempt made progress with the speech, and the three after it none.
+    failed = stored(service.sessions, job)
+    assert exit_codes == [KILLED] * 4 + [0]
+    assert (failed.status, failed.error_message) == (JobStatus.FAILED, INTERRUPTED_TOO_OFTEN)
+    assert service.results.batches_done(job.id, SPEECH) == BATCHES[SPEECH], "finished results stay"
+
+
+@pytest.mark.parametrize("output", ["decoded.txt", "%d.jpg"], ids=["sound", "pictures"])
+def test_an_ffmpeg_that_outlives_the_worker_does_not_disturb_the_next_one(
+    service: Service,
+    worker: WorkerProcess,
+    video: Path,  # noqa: F811
+    tmp_path: Path,
+    output: str,
+) -> None:
+    """The made-up ffmpeg goes on writing rubbish under the names that the real one uses."""
+    pid_file = tmp_path / "orphan"
+    fake_ffmpeg = tmp_path / "ffmpeg"
+    fake_ffmpeg.write_text(f"""#!/bin/sh
+directory=
+for argument in "$@"; do
+    case "$argument" in */{output}) directory=$(/usr/bin/dirname "$argument");; esac
+done
+[ -n "$directory" ] || exec {shutil.which("ffmpeg")} "$@"
+echo $$ > {pid_file}
+while :; do
+    for name in sound.wav packets.txt decoded.txt 0.jpg 1000.jpg 3000.jpg; do echo bad > "$directory/$name"; done
+    /bin/sleep 0.01
+done 2> /dev/null
+""")
+    fake_ffmpeg.chmod(0o755)
+    job = service.add(video)
+
+    process = worker.start(ffmpeg=str(fake_ffmpeg))
+    wait_until(lambda: pid_file.exists() and pid_file.read_text().endswith("\n"))
+    process.kill()
+    process.wait()
+    orphan = int(pid_file.read_text())
+    try:
+        assert worker.run() == 0
+        os.kill(orphan, 0)  # raises if it had ended, and then this would have shown nothing
+    finally:
+        os.kill(orphan, signal.SIGKILL)
+
+    assert_the_same_as_without_a_crash(service, job, video)
+
+
+@pytest.fixture
+def own_database() -> Iterator[IsolatedDatabase]:
+    """The crash also cuts the connections of everybody else, so this test does not share its database."""
+    with started_database() as database:
+        engine = create_db_engine(database.ai_settings(), search_path=MIGRATION_SEARCH_PATH)
+        with engine.begin() as connection:
+            command.upgrade(alembic_config(connection), "head")
+        engine.dispose()
+        yield database
+
+
+def test_a_crash_of_postgresql_loses_no_saved_batch(
+    own_database: IsolatedDatabase,
+    video: Path,  # noqa: F811
+    tmp_path: Path,
+) -> None:
+    """If one of its processes is killed, PostgreSQL ends all others and recovers from its log."""
+    engine = create_application_engine(own_database.ai_settings())
+    service = Service(sessionmaker(engine), tmp_path)
+    job = service.add(video)
+
+    def kill_a_server_process(call_number: int) -> None:
+        if call_number == 2:
+            with engine.connect() as connection:
+                pid = connection.scalar(text("SELECT pg_backend_pid()"))
+                assert own_database.container.exec(["bash", "-c", f"kill -9 {pid}"]).exit_code == 0
+
+    service.text = FakeTextDetector(before_call=kill_a_server_process)
+    analysis = service.analysis()
+    worker = IndexJobWorker(service.sessions, service.pipeline(analysis), retry_delay_seconds=0)
+
+    def is_finished() -> bool:
+        worker.run_once()
+        return status_if_reachable(service, job) == JobStatus.SUCCEEDED
+
+    wait_until(is_finished)
+
+    assert calls(service) == {SPEECH: 3, TEXT: 4, VECTORS: 3}
+    assert_the_same_as_without_a_crash(service, job, video)
+    engine.dispose()
+
+
+def status_if_reachable(service: Service, job: IndexJob) -> JobStatus | None:
+    try:
+        return stored(service.sessions, job).status
+    except OperationalError:
+        return None

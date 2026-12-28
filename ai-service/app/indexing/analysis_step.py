@@ -1,28 +1,18 @@
 """Analyses a video with the configured models, one after the other (docs/ARCHITECTURE.md, Section 6.4).
 
 This is only the order of the work: what a batch is, is known to the stages, and how it is saved, to
-AnalysisResults. A failure ends the job, but the batches that are done stay, and the next attempt
+AnalysisResults. A failure ends the attempt, but the batches that are saved stay, and the next attempt
 goes on after them.
 """
 
-import hashlib
 import logging
-from dataclasses import replace
-from pathlib import Path
 from threading import Event
 
-from sqlalchemy.orm import Session, sessionmaker
-
-from app.indexing.analysis_results import AnalysisKind, AnalysisOutcome, AnalysisResults
+from app.indexing.analysis_results import AnalysedBatch, AnalysisKind, AnalysisOutcome, AnalysisResults
 from app.indexing.analysis_stages import AnalysisStage, VideoToAnalyse
-from app.indexing.evidence_files import EvidenceFiles
 from app.indexing.missing_seconds import has_too_long_gap
-from app.indexing.video_facts import VideoFacts
+from app.indexing.video_files import VIDEO_CHANGED
 from app.jobs.errors import ProcessingError, ProcessingStoppedError, TemporaryProcessingError
-from app.jobs.index_job import IndexJob
-from app.ml.contracts import Picture
-from app.repositories.index_job_repository import IndexJobRepository
-from app.repositories.visual_evidence_repository import VisualEvidence, VisualEvidenceRepository
 
 logger = logging.getLogger(__name__)
 
@@ -30,74 +20,65 @@ NOT_ANALYSED_NOW = "The video could not be analysed at the moment."
 TOO_MUCH_MISSING = "Too much of the video could not be analysed."
 
 
+class SimulatedModelError(Exception):
+    def __init__(self) -> None:
+        super().__init__("Simulated models are only for tests.")
+
+
 class AnalysisStep:
     def __init__(
-        self,
-        sessions: sessionmaker[Session],
-        files: EvidenceFiles,
-        stages: list[AnalysisStage],
-        results: AnalysisResults,
+        self, stages: list[AnalysisStage], results: AnalysisResults, allow_simulated_models: bool = False
     ) -> None:
-        self._sessions = sessions
-        self._files = files
+        """Only tests allow simulated models. The service refuses them before anything is saved."""
         self._stages = {stage.kind: stage for stage in stages}
         self._results = results
+        self._allow_simulated_models = allow_simulated_models
 
-    def run(self, job: IndexJob, file: Path, facts: VideoFacts, stop_requested: Event) -> IndexJob:
-        """Returns the job when every analysis has an outcome. Otherwise raises one of app.jobs.errors."""
-        video = self._describe(job, file, facts)
+    def run(self, video: VideoToAnalyse, stop_requested: Event) -> None:
+        """Returns when every analysis has an outcome. Otherwise raises one of app.jobs.errors."""
         for kind in AnalysisKind:
             stage = self._stages.get(kind)
             if stage is None:
                 outcome = AnalysisOutcome.NOT_AVAILABLE
+                self._results.skip(video.job_id, kind, outcome)
+            elif stage.count_batches(video) == 0:
+                outcome = AnalysisOutcome.NOTHING_TO_ANALYSE
+                self._results.skip(video.job_id, kind, outcome)
             else:
-                job = self._save_current_step(job, kind)
-                outcome = self._run_stage(stage, video, stop_requested)
-            self._results.finish(job.id, kind, outcome)
-            logger.info("Job %s: %s: %s", job.id, kind, outcome)
-        return job
+                outcome = AnalysisOutcome.COMPLETED
+                self._run_stage(stage, video, stop_requested)
+            logger.info("Job %s: %s: %s", video.job_id, kind, outcome)
 
-    def _run_stage(self, stage: AnalysisStage, video: VideoToAnalyse, stop_requested: Event) -> AnalysisOutcome:
+    def _run_stage(self, stage: AnalysisStage, video: VideoToAnalyse, stop_requested: Event) -> None:
+        provenance = stage.provenance(video)
+        if provenance.model.is_simulated and not self._allow_simulated_models:
+            raise SimulatedModelError
+
         batch_count = stage.count_batches(video)
-        if batch_count == 0:
-            return AnalysisOutcome.NOTHING_TO_ANALYSE
-
-        progress = self._results.begin(video.job_id, stage.kind, stage.provenance(video))
-        missing_seconds = set(progress.missing_seconds)
-        for number in range(progress.batches_done, batch_count):
+        run = self._results.begin(video.job_id, video.video_id, stage.kind, provenance, batch_count)
+        missing_seconds = set(run.missing_seconds)
+        for number in range(run.batches_done, batch_count):
             if stop_requested.is_set():
                 raise ProcessingStoppedError
-            try:
-                batch = stage.analyse(video, number, stop_requested)
-            except OSError as error:
-                # A picture or the sound could not be read. The disk is the problem and not the video.
-                raise TemporaryProcessingError(NOT_ANALYSED_NOW) from error
+            batch = self._analyse(stage, video, number, stop_requested)
+            if batch.provenance != provenance:
+                raise ValueError("the model changed while it was used")
             # A stage knows only its batch, and a gap can cross the border of two.
             missing_seconds.update(batch.missing_seconds)
             if has_too_long_gap(missing_seconds):
                 raise ProcessingError(TOO_MUCH_MISSING)
-            self._results.save_batch(video.job_id, stage.kind, batch)
-        return AnalysisOutcome.COMPLETED
+            self._results.save_batch(video.job_id, run.id, batch)
+        self._results.complete(video.job_id, run.id)
 
-    def _describe(self, job: IndexJob, file: Path, facts: VideoFacts) -> VideoToAnalyse:
-        with self._sessions.begin() as session:
-            evidence = VisualEvidenceRepository(session).find_all(job.id)
-        pictures = tuple(Picture(kept.time_ms, self._files.path(job.id, kept.time_ms)) for kept in evidence)
-        return VideoToAnalyse(job.id, file, facts, pictures, _version_of(job, evidence))
-
-    def _save_current_step(self, job: IndexJob, kind: AnalysisKind) -> IndexJob:
-        job = replace(job, current_step=kind)
-        with self._sessions.begin() as session:
-            IndexJobRepository(session).save_if_running(job)
-        return job
-
-
-def _version_of(job: IndexJob, evidence: list[VisualEvidence]) -> str:
-    """Collecting the same pictures again gives the same version, so their analysis stays valid.
-
-    The sizes of the files stand for their content: another version of ffmpeg, for example, writes
-    files of other sizes.
-    """
-    pictures = ",".join(f"{kept.time_ms}:{kept.size_bytes}" for kept in evidence)
-    fingerprint = hashlib.sha256(pictures.encode()).hexdigest()
-    return f"{job.evidence_settings} pictures={fingerprint}"
+    def _analyse(
+        self, stage: AnalysisStage, video: VideoToAnalyse, number: int, stop_requested: Event
+    ) -> AnalysedBatch:
+        """What comes out of a file that changes meanwhile is not used."""
+        try:
+            batch = stage.analyse(video, number, stop_requested)
+        except OSError as error:
+            # A picture or the sound could not be read. The disk is the problem and not the video.
+            raise TemporaryProcessingError(NOT_ANALYSED_NOW) from error
+        if video.source.has_changed():
+            raise TemporaryProcessingError(VIDEO_CHANGED)
+        return batch

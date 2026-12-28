@@ -1,6 +1,7 @@
 """Reads the facts about a video with ffprobe, without decoding it (docs/ARCHITECTURE.md, Section 6.2)."""
 
 import errno
+import hashlib
 import json
 import re
 from collections.abc import Callable
@@ -152,19 +153,25 @@ class VideoProbe:
         return timeline
 
     def check_that_the_disk_works(self, video: Path, stop_requested: Event) -> None:
-        """Reads the whole file once. ffprobe calls a file damaged when the disk fails in the middle of it.
+        """ffprobe calls a file damaged when the disk fails in the middle of it."""
+        self.calculate_sha256(video, stop_requested)
+
+    def calculate_sha256(self, video: Path, stop_requested: Event) -> str:
+        """Reads the whole file once. Raises TemporaryProcessingError if the disk fails.
 
         A program of its own does the reading, so a disk that hangs cannot block the service. What it
         reads arrives in small pieces, and each is forgotten at once.
         """
+        sha256 = hashlib.sha256()
         command = [CAT, str(video)]
         try:
-            exit_code = _run(command, self._time_to_read_all(video), lambda piece: None, stop_requested)
+            exit_code = _run(command, self._time_to_read_all(video), sha256.update, stop_requested)
         except _SuspectedDamageError:
             # Plain reading depends only on the disk, so here a passed time limit is the disk's fault.
             raise TemporaryProcessingError(NOT_READABLE_NOW) from None
         if exit_code != 0:
             raise TemporaryProcessingError(NOT_READABLE_NOW)
+        return sha256.hexdigest()
 
     def _time_to_read_all(self, video: Path) -> float:
         try:

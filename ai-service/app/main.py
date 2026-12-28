@@ -9,6 +9,8 @@ from app.api.problems import install_error_handlers
 from app.core.config import Settings
 from app.db.engine import create_application_engine
 from app.db.health import create_database_health_check
+from app.indexing.analysis_step import AnalysisStep
+from app.indexing.database_analysis_results import DatabaseAnalysisResults
 from app.indexing.evidence_files import EvidenceFiles
 from app.indexing.evidence_step import EvidenceLimits, EvidenceStep
 from app.indexing.external_program import find_required_program
@@ -18,6 +20,7 @@ from app.indexing.pipeline import IndexingPipeline
 from app.indexing.thumbnail_maker import ThumbnailMaker
 from app.indexing.video_files import VideoFiles
 from app.indexing.video_probe import VideoProbe
+from app.jobs.index_job import AttemptLimits
 from app.jobs.intake import IndexJobIntake
 from app.jobs.single_worker_lock import create_single_worker_lock
 from app.jobs.worker import IndexJobWorker
@@ -97,10 +100,10 @@ def _create_worker(settings: Settings, sessions: sessionmaker[Session]) -> Index
             evidence_step,
             settings.segment_length_ms,
             settings.segment_overlap_ms,
-            # The models come in Phase 3. Simulated ones exist only in the tests.
-            analysis_step=None,
+            # The models come in Phase 3. Until then every analysis is noted as not available.
+            AnalysisStep(stages=[], results=DatabaseAnalysisResults(sessions)),
         ),
-        settings.worker_max_attempts,
+        AttemptLimits(settings.worker_max_attempts, settings.worker_max_total_attempts),
         settings.worker_idle_seconds,
         settings.worker_retry_delay_seconds,
     )

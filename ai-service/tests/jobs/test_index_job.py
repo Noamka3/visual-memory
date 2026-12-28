@@ -5,7 +5,14 @@ from uuid import uuid4
 
 import pytest
 
-from app.jobs.index_job import INTERRUPTED_TOO_OFTEN, MAX_ERROR_LENGTH, IndexJob, InvalidJobTransitionError, JobStatus
+from app.jobs.index_job import (
+    INTERRUPTED_TOO_OFTEN,
+    MAX_ERROR_LENGTH,
+    AttemptLimits,
+    IndexJob,
+    InvalidJobTransitionError,
+    JobStatus,
+)
 
 CREATED_AT = datetime(2026, 1, 1, 10, 0, tzinfo=UTC)
 STARTED_AT = CREATED_AT + timedelta(minutes=5)
@@ -82,8 +89,8 @@ def test_a_job_is_tried_again_until_its_attempts_are_used_up() -> None:
     first_attempt = queued_job().start(STARTED_AT)
     second_attempt = first_attempt.requeue().start(STARTED_AT)
 
-    after_the_first = first_attempt.retry_or_fail(2, INTERRUPTED_TOO_OFTEN)
-    after_the_second = second_attempt.retry_or_fail(2, INTERRUPTED_TOO_OFTEN)
+    after_the_first = first_attempt.retry_or_fail(AttemptLimits(without_progress=2), INTERRUPTED_TOO_OFTEN)
+    after_the_second = second_attempt.retry_or_fail(AttemptLimits(without_progress=2), INTERRUPTED_TOO_OFTEN)
 
     assert after_the_first.status == JobStatus.QUEUED
     assert after_the_second.status == JobStatus.FAILED
@@ -100,7 +107,7 @@ def test_a_job_that_is_given_back_is_as_if_it_never_started() -> None:
 def test_only_a_running_job_can_be_tried_again(job: IndexJob) -> None:
     for max_attempts in (1, 3):
         with pytest.raises(InvalidJobTransitionError):
-            job.retry_or_fail(max_attempts, "reason")
+            job.retry_or_fail(AttemptLimits(without_progress=max_attempts), "reason")
 
 
 @pytest.mark.parametrize(
@@ -136,3 +143,37 @@ def test_a_change_returns_a_new_job_and_leaves_the_old_one_as_it_was() -> None:
     assert waiting.status == JobStatus.QUEUED
     with pytest.raises(FrozenInstanceError):
         waiting.status = JobStatus.RUNNING
+
+
+def interrupted_attempts(job: IndexJob, limits: AttemptLimits, makes_progress: bool) -> int:
+    """How often the job is started until it fails."""
+    attempts = 0
+    while job.status == JobStatus.QUEUED:
+        assert attempts < 100, "this would go on for ever"
+        job = job.start(STARTED_AT)
+        attempts += 1
+        if makes_progress:
+            job = replace(job, attempts_without_progress=0)
+        job = job.retry_or_fail(limits, INTERRUPTED_TOO_OFTEN)
+    return attempts
+
+
+@pytest.mark.parametrize(("makes_progress", "attempts"), [(False, 3), (True, 30)])
+def test_progress_allows_more_attempts_but_never_without_end(makes_progress: bool, attempts: int) -> None:
+    assert interrupted_attempts(queued_job(), AttemptLimits(without_progress=3, total=30), makes_progress) == attempts
+
+
+def test_the_failures_without_progress_have_to_follow_each_other() -> None:
+    limits = AttemptLimits(without_progress=2, total=30)
+    after_one = running_job().retry_or_fail(limits, "reason")
+    with_progress = replace(after_one.start(STARTED_AT), attempts_without_progress=0).retry_or_fail(limits, "reason")
+    after_another = with_progress.start(STARTED_AT).retry_or_fail(limits, "reason")
+    assert after_another.status == JobStatus.QUEUED
+    assert after_another.start(STARTED_AT).retry_or_fail(limits, "reason").status == JobStatus.FAILED
+
+
+@pytest.mark.parametrize("without_progress", [1, 0])
+def test_a_shutdown_counts_neither_attempt_whether_there_was_progress_or_not(without_progress: int) -> None:
+    given_back = replace(running_job(), attempts_without_progress=without_progress).give_back()
+
+    assert (given_back.attempts, given_back.attempts_without_progress) == (0, 0)

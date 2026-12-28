@@ -443,9 +443,9 @@ The lessons of the interface and of folders are in the steps above. From the bro
 
 ## Phase 2 — Background processing and indexing
 
-**Status:** in progress. The plan was approved on 2026-12-27. Steps 2.1 to 2.11 are built.
+**Status:** in progress. The plan was approved on 2026-12-27. Steps 2.1 to 2.12a are built.
 
-**What works after step 2.11:** the ai-service accepts a job, and its worker reads the video, chooses a thumbnail, divides the time into segments and collects pictures as evidence. It survives crashes, restarts and a database that goes away. **Not yet:** the backend sends no jobs (from step 2.13 on), so nothing of this happens for an uploaded video and the user sees no change. No model exists, so speech, text and pictures are not analysed; the way to do it is built and tested with simulated models.
+**What works after step 2.12a:** the ai-service accepts a job, and its worker reads the video, chooses a thumbnail, divides the time into segments and collects pictures as evidence. It survives crashes, restarts and a database that goes away. **Not yet:** the backend sends no jobs (from step 2.13 on), so nothing of this happens for an uploaded video and the user sees no change. No model exists, so speech, text and pictures are not analysed; the way to do it is built and tested with simulated models.
 
 | Steps | Commit | CI |
 |-------|--------|----|
@@ -455,6 +455,7 @@ The lessons of the interface and of folders are in the steps above. From the bro
 | 2.8 | `5c23544` | [52099858171](https://github.com/Noamka3/visual-memory/actions/runs/52099858171) |
 | 2.9 | `1578bfd` | [52102188256](https://github.com/Noamka3/visual-memory/actions/runs/52102188256) |
 | 2.10 | `72ba354`, corrected in `c1ee8ba` | [52109771644](https://github.com/Noamka3/visual-memory/actions/runs/52109771644) **failed** in the end-to-end job, see step 2.10; [52111892820](https://github.com/Noamka3/visual-memory/actions/runs/52111892820) green |
+| 2.11 | `2f0fe15` | [52183348457](https://github.com/Noamka3/visual-memory/actions/runs/52183348457) |
 
 **Goal:** an uploaded video is processed in the background, and no job is lost or done twice when a service stops. The duration, the thumbnail, the segments and the pictures are real. Speech, on-screen text and embeddings come from stand-ins, *since step 2.11 only in the tests*; the real models are Phase 3.
 
@@ -477,7 +478,9 @@ The decisions approved with the plan are in ARCHITECTURE.md, Section 5.7. The pl
 | [2.9](#29-dividing-the-video-into-segments) | Processing a video | Dividing the video into segments | implemented |
 | [2.10](#210-visual-evidence) | Processing a video | Sampling frames along the video, independent of the segments (ARCHITECTURE §6.3). One every 2 s, and skipping frames that show nothing new | implemented |
 | [2.11](#211-analysis-without-real-models) | Processing a video | Pipeline for speech, on-screen text and visual vectors in batches, tested with simulated models; real extraction of the sound | implemented |
-| 2.12 | Processing a video | Saving the results in PostgreSQL, **with the segment settings and a version of the method**. Also the progress of the analysis, a model version for each kind of result, and the vectors of text (requirements in ARCHITECTURE §6.4) | not started |
+| [2.12a](#212a-keeping-the-results) | Processing a video | Saving the results and the progress of every analysis in PostgreSQL, and going on after a crash | implemented |
+| 2.12b | Processing a video | Building the segments, **with their settings and a version of the method**, and an explicit reference to the active index of a video | not started |
+| 2.12c | Processing a video | Vectors of text for the segments, with a simulated model in the tests | not started |
 | 2.13 | Connecting the backend | New calls from the backend to the ai-service, including fetching and storing the thumbnail | not started |
 | 2.14 | Connecting the backend | Dispatcher that sends waiting jobs | not started |
 | 2.15 | Connecting the backend | Retries with exponential backoff and jitter; built together with 2.14 | not started |
@@ -599,8 +602,20 @@ The design and what the later steps have to do are in ARCHITECTURE §6.4. `app/m
 - **30 deliberate defects in the critical rules.** Five were not noticed at first. One changes nothing, because ffmpeg turns the option on by itself. For the other four, tests were added, and they are noticed now, as are six further ones in the corrected code.
 - **A focused check before the commit, asked for by the developer,** found two weak tests and no fault in the product code. The test for twelve hours looked only at vectors, so speech or text that piles up would have passed; it now counts the results of every kind that exist in memory. The end times of the batches were not checked. 11 more deliberate defects were noticed in the end. All 16 end-to-end tests also passed on Ubuntu with ffmpeg.
 - **The protection of the `data` directory worked:** it stopped a new test that had no directory of its own.
-- **Not shown yet:** going on after the end of the process. The results are in the memory of the tests until step 2.12.
+- **Not shown in this step:** going on after the end of the process. That came with step 2.12a.
 - **Lesson:** all tests of the sound passed at the first run, and the sound could still move. The tests had varied when the sound begins, and not whether it changes. A reviewer who does not know the reasons for a design tries other files.
+
+#### 2.12a Keeping the results
+
+Step 2.12 was divided into three parts after a research of its own. The design is in ARCHITECTURE §6.4, the attempts in §5.5. Migration `0006_create_analysis_runs.py` (not applied to the development database, which is still at `0004`).
+
+- **What the research changed.** Results of step 2.11 belonged to a job. A second job for the same video, needed to replace one model, would have repeated all three analyses. They now belong to the video, with their full identity, and nothing is deleted when it changes. Tried out before the decision: 47 killed processes and 6 crashes of PostgreSQL on a prototype of the save, a model of the retry rule that never ended as soon as old results were deleted, and a replaced file that size alone did not show.
+- **No new infrastructure.** RabbitMQ, Celery and Temporal were compared. The difficult part, saving the same result only once, would have stayed ours with each of them.
+- **Crashes are real now.** `tests/integration/test_crashes.py` starts the worker as its own process and kills it with SIGKILL while a model works, before and after commits, and between analyses; it leaves a running ffmpeg behind that goes on writing; and it kills a process of PostgreSQL. Afterwards the results must equal those of an undisturbed video, and the calls of each model are counted.
+- **Found by the independent review, and fixed:** a file replaced in the middle of the pictures, with the same size and a restored time, gave a job with pictures of both files; a file that was just being replaced could fail the job for good; the end of a job wrote an old counter back; a job could refer to a run of another kind.
+- **35 deliberate defects.** One was not noticed at first, and an important one: saving the counter and the results in two transactions. The test killed the process at a place of its own choice and not at the commit. It now watches the commits themselves.
+- **Lesson:** a crash test proves something only about the moment at which it crashes. The moment has to follow from the guarantee, here from the commit.
+- **Lesson:** a test that crashes something shared harms its neighbours. The crash of PostgreSQL has a database of its own.
 
 #### Upload security review
 
