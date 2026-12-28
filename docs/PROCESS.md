@@ -456,6 +456,7 @@ The lessons of the interface and of folders are in the steps above. From the bro
 | 2.9 | `1578bfd` | [52102188256](https://github.com/Noamka3/visual-memory/actions/runs/52102188256) |
 | 2.10 | `72ba354`, corrected in `c1ee8ba` | [52109771644](https://github.com/Noamka3/visual-memory/actions/runs/52109771644) **failed** in the end-to-end job, see step 2.10; [52111892820](https://github.com/Noamka3/visual-memory/actions/runs/52111892820) green |
 | 2.11 | `2f0fe15` | [52183348457](https://github.com/Noamka3/visual-memory/actions/runs/52183348457) |
+| 2.12a | `59674f0` | [52272806303](https://github.com/Noamka3/visual-memory/actions/runs/52272806303) **failed** in one browser test, because of an older defect in the frontend, see step 2.12a |
 
 **Goal:** an uploaded video is processed in the background, and no job is lost or done twice when a service stops. The duration, the thumbnail, the segments and the pictures are real. Speech, on-screen text and embeddings come from stand-ins, *since step 2.11 only in the tests*; the real models are Phase 3.
 
@@ -616,6 +617,8 @@ Step 2.12 was divided into three parts after a research of its own. The design i
 - **35 deliberate defects.** One was not noticed at first, and an important one: saving the counter and the results in two transactions. The test killed the process at a place of its own choice and not at the commit. It now watches the commits themselves.
 - **Lesson:** a crash test proves something only about the moment at which it crashes. The moment has to follow from the guarantee, here from the commit.
 - **Lesson:** a test that crashes something shared harms its neighbours. The crash of PostgreSQL has a database of its own.
+- **CI failed because of an older defect in the frontend.** A video was uploaded, and its folder still said "No videos here yet". When an upload ended while the list was loading for the first time, TanStack Query waited for that first answer, from before the upload, and sent no new request. The video itself was saved. Holding back the first answer in a real browser gave the same screen as in CI; that this delay happened in CI too is likely, not proven. Running requests are now cancelled before the data is loaded again (`loadAgain.ts`), after uploads and after every change in the library.
+- **Lesson:** a test that fails once in many runs can show a real defect. Running CI again would have hidden it.
 
 #### Upload security review
 

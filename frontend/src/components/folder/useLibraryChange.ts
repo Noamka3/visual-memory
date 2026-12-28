@@ -1,4 +1,5 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { loadAgain } from '../server/loadAgain'
 
 /**
  * Runs a change of folders or videos, and then loads the folders and the videos
@@ -12,10 +13,10 @@ export function useLibraryChange<Input>(change: (input: Input) => Promise<void>)
     // Like the queries: the backend can be on this computer, without an internet connection.
     networkMode: 'always',
     onSettled: () => {
-      void queryClient.invalidateQueries({ queryKey: ['folders'] })
-      void queryClient.invalidateQueries({ queryKey: ['videos'] })
+      void loadAgain(queryClient, 'folders')
+      void loadAgain(queryClient, 'videos')
       // The video that is open on its own page: its name can be changed from the sidebar.
-      void queryClient.invalidateQueries({ queryKey: ['video'] })
+      void loadAgain(queryClient, 'video')
     },
   })
 }

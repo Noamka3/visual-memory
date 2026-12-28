@@ -55,6 +55,9 @@ data/*
 # ============ Design references (local images only) ============
 /design-references/
 
+# ============ Private documents (local only) ============
+/docs/Visual_Memory_Research_Plan_HE.pdf
+
 # ============ Infra ============
 .terraform/
 *.tfstate

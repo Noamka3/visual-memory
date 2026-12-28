@@ -118,7 +118,7 @@ The end of the list is the smaller of `totalPages` and the offset limit of 10,00
 
 - The address holds the open folder too (`/library?folder=<id>&page=2`), so a refresh, a link and the back button keep it. The top level asks for `folder=none`: the other videos are in the courses above them.
 - The API sends all folders in one list. The sidebar, the library, the upload dialog and the dashboard share it (`useFolders`).
-- After every change, successful or not, folders and videos are loaded again. Nothing moves on the screen before the server agreed, so nothing has to move back after a failure.
+- After every change, successful or not, folders and videos are loaded again. Requests that still run are cancelled first (`loadAgain.ts`): their answer can be from before the change. Nothing moves on the screen before the server agreed, so nothing has to move back after a failure.
 - The sidebar shows the folders as a tree. A click on a folder opens its page and shows its folders and videos below it; another click hides them. The arrow does this without leaving the page. "My Library" itself opens and closes in the same way. The videos of a folder are loaded only when it is expanded, at most one page of them.
 - A video in the tree shows a small frame and its length (`VideoFrame`, the same as on the cards). Folders and videos have the same menu there as in the library, so they can be renamed, moved or deleted from every page.
 - Dragging uses the browser's own drag and drop, with a data type of our own, so that a file from the computer cannot be dropped on a folder by mistake. "Move to folder" in the menu does the same with the keyboard and on a phone.

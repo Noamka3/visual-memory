@@ -1,6 +1,7 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { useRef, useState, type ReactNode } from 'react'
 import { uploadVideo } from '../../api/uploadVideo'
+import { loadAgain } from '../../components/server/loadAgain'
 import { UploadDialog } from './UploadDialog'
 import { uploadErrorMessage } from './uploadErrorMessage'
 import { UploadStatus } from './UploadStatus'
@@ -53,10 +54,7 @@ export function UploadProvider({ children }: UploadProviderProps) {
       setUpload({ step: 'failed', title, reason: uploadErrorMessage(error, wasFullySent) })
     }
     // After a failure too: the video may have been saved although the answer was lost.
-    await Promise.all([
-      queryClient.invalidateQueries({ queryKey: ['videos'] }),
-      queryClient.invalidateQueries({ queryKey: ['folders'] }),
-    ])
+    await Promise.all([loadAgain(queryClient, 'videos'), loadAgain(queryClient, 'folders')])
   }
 
   const value = {
