@@ -4,6 +4,8 @@ A batch is identified by its number. The same video and settings always give the
 interrupted analysis can go on with the first batch that is not done.
 """
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from threading import Event
 from typing import Protocol
@@ -13,6 +15,7 @@ from app.indexing.analysis_results import AnalysedBatch, AnalysisKind, Provenanc
 from app.indexing.audio_extractor import AUDIO_METHOD_VERSION, AudioExtractor
 from app.indexing.video_facts import VideoFacts
 from app.indexing.video_files import SourceVideo
+from app.jobs.errors import TemporaryProcessingError
 from app.ml.answer_checks import check_picture_texts, check_picture_vectors, check_spoken_parts
 from app.ml.contracts import (
     ImageEncoder,
@@ -25,6 +28,11 @@ from app.ml.contracts import (
 # Starting values, to be measured with real models in Phase 3.
 AUDIO_BATCH_MS = 5 * 60 * 1000
 PICTURES_PER_BATCH = 16
+
+# To be raised when results that were made from the same pictures must not be used again. 2: since then
+# it is checked that the pictures did not change.
+PICTURE_METHOD_VERSION = 2
+PICTURES_CHANGED = "The pictures of the video changed while they were analysed."
 
 
 @dataclass(frozen=True)
@@ -109,9 +117,9 @@ class OnScreenTextStage:
         return self._batches.count(video)
 
     def analyse(self, video: VideoToAnalyse, number: int, stop_requested: Event) -> AnalysedBatch:
-        pictures = self._batches.pictures(video, number)
-        texts = self._detector.read(pictures)
-        check_picture_texts(texts, pictures)
+        with self._batches.unchanged_pictures(video, number) as pictures:
+            texts = self._detector.read(pictures)
+            check_picture_texts(texts, pictures)
         return AnalysedBatch(
             number, pictures[0].time_ms, pictures[-1].time_ms + 1, self.provenance(video), tuple(texts)
         )
@@ -133,9 +141,9 @@ class VisualVectorStage:
         return self._batches.count(video)
 
     def analyse(self, video: VideoToAnalyse, number: int, stop_requested: Event) -> AnalysedBatch:
-        pictures = self._batches.pictures(video, number)
-        vectors = self._encoder.encode(pictures)
-        check_picture_vectors(vectors, pictures, self._encoder.dimensions)
+        with self._batches.unchanged_pictures(video, number) as pictures:
+            vectors = self._encoder.encode(pictures)
+            check_picture_vectors(vectors, pictures, self._encoder.dimensions)
         return AnalysedBatch(
             number, pictures[0].time_ms, pictures[-1].time_ms + 1, self.provenance(video), tuple(vectors)
         )
@@ -151,12 +159,22 @@ class PictureBatches:
     def count(self, video: VideoToAnalyse) -> int:
         return len(range(0, len(video.pictures), self._size))
 
-    def pictures(self, video: VideoToAnalyse, number: int) -> list[Picture]:
+    @contextmanager
+    def unchanged_pictures(self, video: VideoToAnalyse, number: int) -> Iterator[list[Picture]]:
+        """The pictures of one batch. If one of them has changed, what was made from them is refused."""
         first = number * self._size
-        return list(video.pictures[first : first + self._size])
+        pictures = list(video.pictures[first : first + self._size])
+        try:
+            yield pictures
+        finally:
+            # After a failure too: a damaged picture can be its reason, and then it is no fault of the video.
+            if any(picture.has_changed() for picture in pictures):
+                raise TemporaryProcessingError(PICTURES_CHANGED)
 
     def provenance(self, model: ModelIdentity, video: VideoToAnalyse) -> Provenance:
-        return Provenance(model, method=f"batch={self._size}", source=f"pictures={video.pictures_sha256}")
+        return Provenance(
+            model, method=f"v{PICTURE_METHOD_VERSION} batch={self._size}", source=f"pictures={video.pictures_sha256}"
+        )
 
 
 def _check_batch_size(size: int) -> None:

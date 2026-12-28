@@ -30,7 +30,7 @@ from app.indexing.audio_extractor import ExtractedSound
 from app.indexing.video_facts import AudioTrack, VideoFacts
 from app.indexing.video_files import VIDEO_CHANGED, SourceVideo
 from app.jobs.errors import ProcessingError, ProcessingStoppedError, TemporaryProcessingError
-from app.ml.contracts import AudioClip, Picture, PictureText, PictureVector, SpokenPart
+from app.ml.contracts import AudioClip, Picture, PictureText, PictureVector, SpokenPart, calculate_sha256
 from tests.fakes.models import FakeImageEncoder, FakeSpeechRecognizer, FakeTextDetector, simulated
 from tests.fakes.results import InMemoryAnalysisResults
 
@@ -51,7 +51,9 @@ def video_of(folder: Path, duration_ms: int, picture_count: int, has_sound: bool
         audio_tracks=(AudioTrack(None, None, None),) if has_sound else (),
         subtitle_tracks=(),
     )
-    pictures = tuple(Picture(number * 2000, file) for number in range(picture_count))
+    # Every picture is the same file: only their number and times matter here.
+    file_sha256 = calculate_sha256(file)
+    pictures = tuple(Picture(number * 2000, file, file_sha256) for number in range(picture_count))
     return VideoToAnalyse(uuid4(), uuid4(), SourceVideo.look_at(file), "a" * 64, facts, pictures, "b" * 64)
 
 

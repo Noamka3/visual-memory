@@ -106,9 +106,12 @@ class EvidenceStep:
         """Call it after run. The same pictures give the same SHA-256, whichever job collected them."""
         with self._sessions.begin() as session:
             evidence = VisualEvidenceRepository(session).find_all(job.id)
-        pictures = tuple(Picture(kept.time_ms, self._files.path(job.id, kept.time_ms)) for kept in evidence)
+        pictures = self._pictures(job, evidence)
         content = "\n".join(f"{kept.time_ms} {kept.sha256}" for kept in evidence)
         return CollectedPictures(pictures, hashlib.sha256(content.encode()).hexdigest())
+
+    def _pictures(self, job: IndexJob, evidence: list[VisualEvidence]) -> tuple[Picture, ...]:
+        return tuple(Picture(kept.time_ms, self._files.path(job.id, kept.time_ms), kept.sha256) for kept in evidence)
 
     def _prepare(self, job: IndexJob, facts: VideoFacts, settings: str) -> IndexJob:
         """Goes on where an earlier attempt stopped. Starts anew if the settings or the file were different."""
@@ -120,16 +123,22 @@ class EvidenceStep:
     def _reconcile(self, job: IndexJob) -> bool:
         """Removes files without a row, which an interrupted attempt left.
 
-        False if a file is missing or has another size than when it was saved.
+        False if a file is missing, cannot be read, or is not the picture that was saved.
 
         The rows are read first, from the database: they alone decide which files belong to the job.
         """
         with self._sessions.begin() as session:
             evidence = VisualEvidenceRepository(session).find_all(job.id)
-        sizes_in_rows = {kept.time_ms: kept.size_bytes for kept in evidence}
-        sizes_of_files = self._files.sizes(job.id)
-        self._files.remove(job.id, sizes_of_files.keys() - sizes_in_rows.keys())
-        return all(sizes_of_files.get(time_ms) == size for time_ms, size in sizes_in_rows.items())
+        saved_times = {kept.time_ms for kept in evidence}
+        self._files.remove(job.id, self._files.times(job.id) - saved_times)
+        try:
+            has_changed = any(picture.has_changed() for picture in self._pictures(job, evidence))
+        except OSError:
+            # A file is missing, or the disk has a bad place, which would stop every further attempt too.
+            has_changed = True
+        if has_changed:
+            logger.warning("Job %s: a kept picture is not as it was saved, so all are collected again", job.id)
+        return not has_changed
 
     def _start_anew(self, job: IndexJob, facts: VideoFacts, settings: str) -> IndexJob:
         """Removes all evidence of the job.
@@ -146,7 +155,7 @@ class EvidenceStep:
         with self._sessions.begin() as session:
             VisualEvidenceRepository(session).remove_all(job.id)
             _save_job(session, job)
-        self._files.remove(job.id, set(self._files.sizes(job.id)))
+        self._files.remove(job.id, self._files.times(job.id))
         return job
 
     def _find_seconds_with_pictures(self, video: Path, facts: VideoFacts, stop_requested: Event) -> set[int]:

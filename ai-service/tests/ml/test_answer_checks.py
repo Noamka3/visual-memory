@@ -19,7 +19,7 @@ from app.ml.contracts import AudioClip, Picture, PictureText, PictureVector, Spo
 
 # The clip starts late in the video. The times of an answer count from the start of the clip.
 CLIP = AudioClip(Path("sound.wav"), 60_000, 70_000)
-PICTURES = [Picture(1000, Path("1000.jpg")), Picture(2000, Path("2000.jpg"))]
+PICTURES = [Picture(1000, Path("1000.jpg"), "a" * 64), Picture(2000, Path("2000.jpg"), "b" * 64)]
 
 
 def spoken(start_ms: int, end_ms: int, text: str = "word") -> SpokenPart:

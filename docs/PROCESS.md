@@ -456,7 +456,7 @@ The lessons of the interface and of folders are in the steps above. From the bro
 | 2.9 | `1578bfd` | [52102188256](https://github.com/Noamka3/visual-memory/actions/runs/52102188256) |
 | 2.10 | `72ba354`, corrected in `c1ee8ba` | [52109771644](https://github.com/Noamka3/visual-memory/actions/runs/52109771644) **failed** in the end-to-end job, see step 2.10; [52111892820](https://github.com/Noamka3/visual-memory/actions/runs/52111892820) green |
 | 2.11 | `2f0fe15` | [52183348457](https://github.com/Noamka3/visual-memory/actions/runs/52183348457) |
-| 2.12a | `59674f0` | [52272806303](https://github.com/Noamka3/visual-memory/actions/runs/52272806303) **failed** in one browser test, because of an older defect in the frontend, see step 2.12a |
+| 2.12a | `59674f0` | [52272806303](https://github.com/Noamka3/visual-memory/actions/runs/52272806303) **failed** in one browser test, because of an older defect in the frontend, see step 2.12a; [52275895655](https://github.com/Noamka3/visual-memory/actions/runs/52275895655) green with `db6e46b` |
 
 **Goal:** an uploaded video is processed in the background, and no job is lost or done twice when a service stops. The duration, the thumbnail, the segments and the pictures are real. Speech, on-screen text and embeddings come from stand-ins, *since step 2.11 only in the tests*; the real models are Phase 3.
 
@@ -619,6 +619,14 @@ Step 2.12 was divided into three parts after a research of its own. The design i
 - **Lesson:** a test that crashes something shared harms its neighbours. The crash of PostgreSQL has a database of its own.
 - **CI failed because of an older defect in the frontend.** A video was uploaded, and its folder still said "No videos here yet". When an upload ended while the list was loading for the first time, TanStack Query waited for that first answer, from before the upload, and sent no new request. The video itself was saved. Holding back the first answer in a real browser gave the same screen as in CI; that this delay happened in CI too is likely, not proven. Running requests are now cancelled before the data is loaded again (`loadAgain.ts`), after uploads and after every change in the library.
 - **Lesson:** a test that fails once in many runs can show a real defect. Running CI again would have hidden it.
+
+#### Correction after 2.12a: a picture that changed
+
+- **Found by a review** of the code, and reproduced before anything was changed: a kept picture was replaced by another content of the same size. The job succeeded with the result of the wrong picture, and **a second job, with the right picture, used the wrong result again** without asking the model.
+- **Reason:** only the size of the files was compared, and the identity of a run was calculated from the SHA-256 in the database, not from the files.
+- **Now** the SHA-256 is compared at the beginning of every further attempt and after every batch (ARCHITECTURE §6.4, with the limits). The version of the method was raised, so earlier results are not used again.
+- **The independent review** of the correction found one more case: a picture that cannot be read at all made every attempt stop at the same place, until the job failed for good. Now it is collected again.
+- **Lesson:** a test can compare with the damaged thing itself. The first version of one new test passed on the faulty code, because it calculated the expected result from the file that had been changed. Running new tests on the old code first showed it.
 
 #### Upload security review
 

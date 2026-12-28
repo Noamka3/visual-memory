@@ -328,6 +328,34 @@ def test_a_picture_of_another_size_than_saved_makes_the_evidence_start_anew(
     assert_complete(sessions, root, job)
 
 
+def test_a_changed_picture_of_the_same_size_makes_the_evidence_start_anew(
+    sessions: sessionmaker[Session], root: Path, video: Path, job: IndexJob
+) -> None:
+    finished = run(step(sessions, root), job, video)
+    picture = root / str(job.id) / "3000.jpg"
+    original = picture.read_bytes()
+    picture.write_bytes(original[:-1] + b"?")
+
+    run(step(sessions, root), finished, video)
+
+    assert_complete(sessions, root, job)
+    assert picture.read_bytes() == original
+
+
+def test_a_picture_that_cannot_be_read_makes_the_evidence_start_anew(
+    sessions: sessionmaker[Session], root: Path, video: Path, job: IndexJob
+) -> None:
+    finished = run(step(sessions, root), job, video)
+    picture = root / str(job.id) / "3000.jpg"
+    picture.unlink()
+    # A link to itself exists and cannot be opened, for every user and on every system.
+    picture.symlink_to(picture)
+
+    run(step(sessions, root), finished, video)
+
+    assert_complete(sessions, root, job)
+
+
 def test_the_same_video_gives_the_same_identity_and_another_picture_another_one(
     sessions: sessionmaker[Session], root: Path, video: Path, job: IndexJob
 ) -> None:

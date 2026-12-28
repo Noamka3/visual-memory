@@ -37,6 +37,7 @@ from app.jobs.worker import IndexJobWorker
 from app.ml.answer_checks import INVALID_ANSWER
 from app.ml.contracts import AudioClip, Picture, PictureText, PictureVector, SpokenPart
 from app.repositories.index_job_repository import IndexJobRepository
+from app.repositories.visual_evidence_repository import VisualEvidenceRepository
 from tests.fakes.models import FakeImageEncoder, FakeSpeechRecognizer, FakeTextDetector
 from tests.indexing.media import ffmpeg
 from tests.indexing.pictures import make_video_of, slide
@@ -187,7 +188,7 @@ def test_the_results_say_where_they_come_from(service: Service, video: Path) -> 
     runs = {kind: service.results.run(job.id, kind) for kind in AnalysisKind}
     assert [run.model_name for run in runs.values()] == ["fake-speech", "fake-text", "fake-vectors"]
     assert all(run.is_simulated and run.video_id == job.video_id for run in runs.values())
-    assert [run.method for run in runs.values()] == ["v1 batch=4000", "batch=4", "batch=4"]
+    assert [run.method for run in runs.values()] == ["v1 batch=4000", "v2 batch=4", "v2 batch=4"]
     assert [run.dimensions for run in runs.values()] == [None, None, 8]
     sha256 = hashlib.sha256(video.read_bytes()).hexdigest()
     assert runs[SPEECH].source == f"video={sha256} stream=1 start=0 end=10000"
@@ -682,6 +683,91 @@ def test_pictures_of_another_ffmpeg_repeat_the_text(
 
     assert_complete(service, job)
     assert len(service.text.calls) == 6
+
+
+def damage(picture: Path) -> None:
+    """Changes the content and keeps the size, as a failing disk can do."""
+    content = bytearray(picture.read_bytes())
+    middle = len(content) // 2
+    content[middle] ^= 0xFF
+    picture.write_bytes(content)
+
+
+def assert_results_belong_to_the_pictures(service: Service, job: IndexJob) -> None:
+    assert_complete(service, job)
+    with service.sessions.begin() as session:
+        collected = VisualEvidenceRepository(session).find_all(job.id)
+    pictures = [Picture(kept.time_ms, service.files.path(job.id, kept.time_ms), kept.sha256) for kept in collected]
+    assert not any(picture.has_changed() for picture in pictures), "the files are the pictures that were collected"
+    expected = [vector.values for vector in FakeImageEncoder().encode(pictures)]
+    saved = [vector.values for vector in service.results.evidence(job.id, VECTORS)]
+    assert saved == [pytest.approx(values) for values in expected]
+
+
+def test_a_picture_that_changed_between_two_attempts_is_not_analysed(service: Service, video: Path) -> None:
+    job = stop_before_the_vectors(service, video)
+    damage(service.files.path(job.id, 5000))
+    service.vectors = FakeImageEncoder()
+
+    service.attempt()
+
+    assert_results_belong_to_the_pictures(service, job)
+
+
+@pytest.mark.parametrize("kind", [TEXT, VECTORS])
+def test_what_was_made_from_a_changed_picture_is_not_saved(service: Service, video: Path, kind: AnalysisKind) -> None:
+    """It changes after it was collected, and before or while a model reads it."""
+    job = service.add(video)
+
+    def damage_in_the_second_batch(call_number: int) -> None:
+        if call_number == 2:
+            damage(service.files.path(job.id, 5000))
+
+    model = {TEXT: FakeTextDetector, VECTORS: FakeImageEncoder}[kind]
+    setattr(service, ATTRIBUTES[kind], model(before_call=damage_in_the_second_batch))
+    service.attempt()
+    assert stored(service.sessions, job).status == JobStatus.QUEUED
+    assert service.results.batches_done(job.id, kind) == 1, "only the batch before"
+
+    setattr(service, ATTRIBUTES[kind], model())
+    service.attempt()
+
+    assert_results_belong_to_the_pictures(service, job)
+    assert len(getattr(service, ATTRIBUTES[kind]).calls) == 2, "the batch that was saved is not repeated"
+
+
+def test_a_model_that_fails_because_of_a_changed_picture_does_not_fail_the_job(service: Service, video: Path) -> None:
+    job = service.add(video)
+
+    def damage_and_fail(call_number: int) -> None:
+        damage(service.files.path(job.id, 0))
+        raise ValueError("made up: not a picture")
+
+    service.vectors = FakeImageEncoder(before_call=damage_and_fail)
+    service.attempt()
+    service.vectors = FakeImageEncoder()
+    service.attempt()
+
+    assert_results_belong_to_the_pictures(service, job)
+
+
+def test_results_from_before_the_pictures_were_checked_are_not_used_again(
+    service: Service, video: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with monkeypatch.context() as earlier:
+        earlier.setattr("app.indexing.analysis_stages.PICTURE_METHOD_VERSION", 1)
+        first = service.add(video)
+        service.attempt()
+    service.text, service.vectors = FakeTextDetector(), FakeImageEncoder()
+    speech_calls = len(service.speech.clips)
+
+    second = add_second_job(service, first)
+    service.attempt()
+
+    assert_complete(service, second)
+    assert (len(service.text.calls), len(service.vectors.calls)) == (3, 3)
+    assert len(service.speech.clips) == speech_calls, "the speech does not depend on the pictures"
+    assert service.results.runs_of_video(first.video_id, VECTORS)[0].batches_done == 3, "nothing is deleted"
 
 
 def test_vectors_of_another_size_begin_anew(service: Service, video: Path) -> None:

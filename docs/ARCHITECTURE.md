@@ -675,7 +675,7 @@ Pictures are not refused for being dark or blurred, unlike thumbnails: they can 
 | before the commit | the same | the same |
 | after the commit, also if the answer was lost | rows and their files | goes on with the next part |
 
-Only the database decides which files belong to a job, and it is read anew before anything is removed. `index_jobs.evidence_settings` keeps the settings and `ALGORITHM_VERSION`. If they differ from the present ones, or a file is missing, all evidence of the job is removed, rows first, and made anew: one job never mixes two settings. *Guaranteed* for a crash of the service. *Not guaranteed* for a loss of power: files are handed to the disk with `fsync`, but on macOS and some disks that does not mean that they are written.
+Only the database decides which files belong to a job, and it is read anew before anything is removed. `index_jobs.evidence_settings` keeps the settings and `ALGORITHM_VERSION`. If they differ from the present ones, or a file is missing, cannot be read, or is not the picture that was saved (its SHA-256 is compared), all evidence of the job is removed, rows first, and made anew: one job never mixes two settings. *Guaranteed* for a crash of the service. *Not guaranteed* for a loss of power: files are handed to the disk with `fsync`, but on macOS and some disks that does not mean that they are written.
 
 *Never incomplete without saying so.* The step returns only when the evidence is complete to the end. ffmpeg cannot be asked whether it decoded everything: for the same damaged MP4, version 9.1 fails and 6.1.1 reports a success with three quarters of the pictures missing, and for a damaged WebM both report a success. So ffprobe first lists in which seconds the file has pictures, and every part is compared with the seconds in which ffmpeg saw one.
 
@@ -778,7 +778,7 @@ The order is speech, on-screen text, visual vectors, one after the other in the 
 | Source of speech | SHA-256 of the video, the stream, start and end |
 | Source of text and vectors | SHA-256 of the times and the contents of all pictures, in their order |
 | Model | name, version, settings, and whether it is simulated |
-| Method | how the video is divided into batches |
+| Method | how the video is divided into batches, and the version of the method (`AUDIO_METHOD_VERSION`, `PICTURE_METHOD_VERSION`) |
 | Size of the vectors | a run cannot contain vectors of two sizes; the database refuses them |
 
 If one part changes, it is another run, and the earlier one stays as it is. So replacing a model repeats only its own analysis, results are never mixed, and models can be compared later. `job_analyses` says which run a job has used, and how it ended; a run that a job refers to cannot be deleted. Which results are the active ones of the product is decided in step 2.12b. Nothing removes old runs yet (step 2.18). A newer ffmpeg does not repeat the speech; for that, `AUDIO_METHOD_VERSION` is raised.
@@ -804,6 +804,23 @@ No transaction is open while a model or ffmpeg works. **A result is saved once, 
 | If it looks damaged because it is just being replaced | the same | the job is tried again and does not fail for good |
 
 The SHA-256 is calculated while the file is read to its end anyway (Section 6.3), 0.1 s more for 571 MB. *Not noticed:* on a file system that does not keep reliable times, a change of the content with the same size, if it happens before the SHA-256 is saved for the first time, or after it was calculated in the same attempt. Copying or renaming the file, or changing its permissions, repeats the pictures without need, but not the analysis.
+
+**If a kept picture changes.** Only this service writes the pictures, so the likely reasons are a damaged disk or a change by hand. A wrong result would stay: the next job finds the run and uses it again. So the SHA-256 of the files is compared with the one saved when they were collected:
+
+| When | What happens |
+|---|---|
+| At the beginning of every further attempt, all pictures (`EvidenceStep`) | if one has changed or cannot be read, all are collected again. The same pictures give the same run, so batches that are saved are not repeated |
+| After every batch, its pictures, before the results are saved (`PictureBatches`) | nothing is saved from the batch, and the job is tried again. Also if the model failed: a damaged picture can be the reason |
+
+So a change is noticed whether it happens before the analysis, while a model works, or between two attempts. *Cost, measured on the developer's Mac:* about 0.1 s for 1,800 pictures of 100 KB (180 MB), and 1 ms for a batch.
+
+*Not noticed:*
+
+- **A change that is undone before the next comparison.** If a picture is different only while the model reads it, the result is wrong and is saved. Shown by an experiment. Closing this gap would mean giving the model a copy that was checked, which was not judged worth it.
+- A change after the last batch of a picture is saved. The results are right then; the next attempt of the same job notices it.
+- A change of the SHA-256 in the database itself.
+
+*Results from before 2026-12-28* were made without this comparison. `PICTURE_METHOD_VERSION` was raised from 1 to 2, so they belong to other runs and are not used again. They are not deleted. The speech does not depend on pictures and is not repeated.
 
 **How an analysis can end:**
 

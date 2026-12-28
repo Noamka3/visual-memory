@@ -44,9 +44,9 @@ class EvidenceFiles:
             os.replace(incoming, self.path(job_id, time_ms))
         _hand_to_the_disk(final_dir)
 
-    def sizes(self, job_id: UUID) -> dict[int, int]:
-        """The size in bytes of every file, by its time."""
-        return {int(file.stem): file.stat().st_size for file in (self._root / str(job_id)).glob("*.jpg")}
+    def times(self, job_id: UUID) -> set[int]:
+        """The times of all pictures that have their final name."""
+        return {int(file.stem) for file in (self._root / str(job_id)).glob("*.jpg")}
 
     def remove(self, job_id: UUID, times_ms: set[int]) -> None:
         for time_ms in times_ms:

@@ -8,6 +8,7 @@ TemporaryProcessingError. The job is then tried again. After any other error tha
 app.jobs.errors, except an OSError, the job fails for good.
 """
 
+import hashlib
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
@@ -57,6 +58,12 @@ class Picture:
 
     time_ms: int
     file: Path
+    # Of the file, when the picture was collected.
+    sha256: str
+
+    def has_changed(self) -> bool:
+        """Raises OSError if the file cannot be read."""
+        return calculate_sha256(self.file) != self.sha256
 
 
 @dataclass(frozen=True)
@@ -78,6 +85,11 @@ class PictureText:
 class PictureVector:
     time_ms: int
     values: tuple[float, ...]
+
+
+def calculate_sha256(picture: Path) -> str:
+    with picture.open("rb") as file:
+        return hashlib.file_digest(file, "sha256").hexdigest()
 
 
 class SpeechRecognizer(Protocol):
