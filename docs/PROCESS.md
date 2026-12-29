@@ -443,9 +443,9 @@ The lessons of the interface and of folders are in the steps above. From the bro
 
 ## Phase 2 — Background processing and indexing
 
-**Status:** in progress. The plan was approved on 2026-12-27. Steps 2.1 to 2.12a are built.
+**Status:** in progress. The plan was approved on 2026-12-27. Steps 2.1 to 2.12b are built.
 
-**What works after step 2.12a:** the ai-service accepts a job, and its worker reads the video, chooses a thumbnail, divides the time into segments and collects pictures as evidence. It survives crashes, restarts and a database that goes away. **Not yet:** the backend sends no jobs (from step 2.13 on), so nothing of this happens for an uploaded video and the user sees no change. No model exists, so speech, text and pictures are not analysed; the way to do it is built and tested with simulated models.
+**What works after step 2.12b:** the ai-service accepts a job, and its worker reads the video, chooses a thumbnail and collects pictures as evidence. From results of an analysis it would build a search index and make it the active one of the video. It survives crashes, restarts and a database that goes away. **Not yet:** the backend sends no jobs (from step 2.13 on), so nothing of this happens for an uploaded video and the user sees no change. No model exists, so speech, text and pictures are not analysed; the way to do it is built and tested with simulated models.
 
 | Steps | Commit | CI |
 |-------|--------|----|
@@ -458,6 +458,7 @@ The lessons of the interface and of folders are in the steps above. From the bro
 | 2.11 | `2f0fe15` | [52183348457](https://github.com/Noamka3/visual-memory/actions/runs/52183348457) |
 | 2.12a | `59674f0` | [52272806303](https://github.com/Noamka3/visual-memory/actions/runs/52272806303) **failed** in one browser test, because of an older defect in the frontend, see step 2.12a; [52275895655](https://github.com/Noamka3/visual-memory/actions/runs/52275895655) green with `db6e46b` |
 | Correction: changed pictures | `838b701` | [52290462620](https://github.com/Noamka3/visual-memory/actions/runs/52290462620) |
+| Correction: cancelled uploads | `8a1a764` | [52300269196](https://github.com/Noamka3/visual-memory/actions/runs/52300269196) |
 
 **Goal:** an uploaded video is processed in the background, and no job is lost or done twice when a service stops. The duration, the thumbnail, the segments and the pictures are real. Speech, on-screen text and embeddings come from stand-ins, *since step 2.11 only in the tests*; the real models are Phase 3.
 
@@ -481,7 +482,7 @@ The decisions approved with the plan are in ARCHITECTURE.md, Section 5.7. The pl
 | [2.10](#210-visual-evidence) | Processing a video | Sampling frames along the video, independent of the segments (ARCHITECTURE §6.3). One every 2 s, and skipping frames that show nothing new | implemented |
 | [2.11](#211-analysis-without-real-models) | Processing a video | Pipeline for speech, on-screen text and visual vectors in batches, tested with simulated models; real extraction of the sound | implemented |
 | [2.12a](#212a-keeping-the-results) | Processing a video | Saving the results and the progress of every analysis in PostgreSQL, and going on after a crash | implemented |
-| 2.12b | Processing a video | Building the segments, **with their settings and a version of the method**, and an explicit reference to the active index of a video | not started |
+| [2.12b](#212b-the-search-index) | Processing a video | Building the segments, **with their settings and a version of the method**, and an explicit reference to the active index of a video | implemented |
 | 2.12c | Processing a video | Vectors of text for the segments, with a simulated model in the tests | not started |
 | 2.13 | Connecting the backend | New calls from the backend to the ai-service, including fetching and storing the thumbnail | not started |
 | 2.14 | Connecting the backend | Dispatcher that sends waiting jobs | not started |
@@ -634,6 +635,20 @@ Step 2.12 was divided into three parts after a research of its own. The design i
 - **Found by a review**, and reproduced in a real browser: in 4 of 24 tries the server had saved the video although the user cancelled, and the page neither showed it nor said anything. The shown progress is behind: Axios reports it about three times a second.
 - **Now** a message says that the video may still appear, and the library is loaded again (FRONTEND §4, with the limit). Nothing is deleted automatically.
 - **Lesson:** the obvious correction did not work. Loading the list right after cancelling showed none of 7 saved videos, because the server finished a moment later. Only measuring this moment gave the right time.
+
+#### 2.12b The search index
+
+The design is in ARCHITECTURE §6.5. Migration `0007_create_search_indexes.py` (not applied to the development database, which is still at `0004`).
+
+- **Decided with the developer:** several indexes of one video side by side, with one explicit active one; building and publishing are two transactions; a job accepted earlier never replaces the index of a later one that has published; no index replaces one that has an analysis it lacks; the job succeeds all the same; a picture belongs to every segment in which it was shown.
+- **Simpler or different than planned:** a video without an active index has no row in `active_indexes`, instead of a row with an empty reference. The publishing job is saved, and its place in the order is looked up. A fifth outcome, `SIMULATED`, was added: without it a simulated index would only have been refused by the database, and the job would have been tried again for nothing.
+- **Tried out before the decision:** a comparison in the same statement as the lock let the older job win, because the statement still saw the old state of the other table. In a still video, 11 of 15 segments had no picture when only the moment of the picture counted.
+- **Crashes are real:** the worker is killed before, while and after the index is built, while it is published, and right after the end; PostgreSQL is killed while the index is built. Nothing partial was left, no model was asked again, and the earlier index stayed active.
+- **31 deliberate defects, three not noticed at first:** the missing lock, because the two jobs never met in the short time that the lock protects; publishing the index of a failed job; and a wrong order of the existing jobs, which the test data hid by chance.
+- **Found by the independent review, and fixed:** a kept picture could be in no segment at all. If two parts of the evidence meet in the middle of a second, that second can be noted as missing although a picture of it was kept. The test for "no kept picture is lost" had missed it, because it assumed that this cannot happen. Also, segments without text had the JSON value `null` instead of an empty column. The correction was checked with a real video of 12 minutes, in which nothing had been lost before either, and with a made one of 11 minutes that meets the rare case: one picture was in no segment before, and none after.
+- **Found with it, not corrected here:** the falsely missing second itself comes from step 2.10, and can even make a video with damaged places fail (ARCHITECTURE §6.5, limits). It gets a correction of its own.
+- **Lesson:** a comment "as in reality" in a test is a claim, and needs a check like every other one.
+- **Lesson:** a test with two threads shows only the order that it forces. The test of the lock now stops the older job exactly between its comparison and its change.
 
 #### Upload security review
 

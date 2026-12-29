@@ -28,7 +28,7 @@ class DatabaseAnalysisResults:
             run = analyses.find_or_add_run(video_id, kind, provenance, batch_count)
             if run.batch_count != batch_count:
                 raise ValueError("the same video and method gave another number of batches than before")
-            analyses.set_job_analysis(job_id, kind, provenance.sound_track, run.id, outcome=None)
+            analyses.set_job_analysis(job_id, video_id, kind, provenance.sound_track, run.id, outcome=None)
             return SavedRun(run.id, run.batches_done, tuple(run.missing_seconds))
 
     def save_batch(self, job_id: UUID, run_id: int, batch: AnalysedBatch) -> None:
@@ -50,12 +50,12 @@ class DatabaseAnalysisResults:
             if run.batches_done != run.batch_count:
                 raise ValueError("a batch is missing")
             kind = AnalysisKind(run.kind)
-            analyses.set_job_analysis(job_id, kind, run.sound_track, run_id, AnalysisOutcome.COMPLETED)
+            analyses.set_job_analysis(job_id, run.video_id, kind, run.sound_track, run_id, AnalysisOutcome.COMPLETED)
 
-    def skip(self, job_id: UUID, kind: AnalysisKind, outcome: AnalysisOutcome) -> None:
+    def skip(self, job_id: UUID, video_id: UUID, kind: AnalysisKind, outcome: AnalysisOutcome) -> None:
         with self._sessions.begin() as session:
             _require_running_job(session, job_id)
-            AnalysisRepository(session).set_job_analysis(job_id, kind, FIRST_SOUND_TRACK, None, outcome)
+            AnalysisRepository(session).set_job_analysis(job_id, video_id, kind, FIRST_SOUND_TRACK, None, outcome)
 
 
 def _require_running_job(session: Session, job_id: UUID) -> None:

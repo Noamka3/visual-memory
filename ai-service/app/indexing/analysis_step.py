@@ -40,10 +40,10 @@ class AnalysisStep:
             stage = self._stages.get(kind)
             if stage is None:
                 outcome = AnalysisOutcome.NOT_AVAILABLE
-                self._results.skip(video.job_id, kind, outcome)
+                self._results.skip(video.job_id, video.video_id, kind, outcome)
             elif stage.count_batches(video) == 0:
                 outcome = AnalysisOutcome.NOTHING_TO_ANALYSE
-                self._results.skip(video.job_id, kind, outcome)
+                self._results.skip(video.job_id, video.video_id, kind, outcome)
             else:
                 outcome = AnalysisOutcome.COMPLETED
                 self._run_stage(stage, video, stop_requested)

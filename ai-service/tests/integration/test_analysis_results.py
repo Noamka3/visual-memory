@@ -6,7 +6,7 @@ Rules that need a database, such as transactions and jobs that no longer run, fo
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime
-from uuid import UUID, uuid4
+from uuid import uuid4
 
 import pytest
 from sqlalchemy import update
@@ -28,7 +28,7 @@ from tests.integration.worker_helpers import add_job, stored
 pytestmark = pytest.mark.integration
 
 SPEECH, TEXT, VECTORS = AnalysisKind.SPEECH, AnalysisKind.ON_SCREEN_TEXT, AnalysisKind.VISUAL_VECTORS
-MADE_BY = Provenance(simulated("model"), method="batch=1", source="video=a")
+MADE_BY = Provenance(simulated("model"), method="batch=1", source="video=a", video_sha256="a" * 64)
 Results = InMemoryAnalysisResults | StoredResults
 
 
@@ -48,8 +48,8 @@ def running_job(sessions: sessionmaker[Session]) -> IndexJob:
         return IndexJobRepository(session).claim_next(datetime.now(UTC))
 
 
-def begin(results: Results, job: IndexJob, provenance: Provenance = MADE_BY, video_id: UUID | None = None) -> SavedRun:
-    return results.begin(job.id, video_id or job.video_id, SPEECH, provenance, batch_count=3)
+def begin(results: Results, job: IndexJob, provenance: Provenance = MADE_BY) -> SavedRun:
+    return results.begin(job.id, job.video_id, SPEECH, provenance, batch_count=3)
 
 
 def batch(number: int, text: str = "[simulated]", missing: tuple[int, ...] = ()) -> AnalysedBatch:
@@ -100,6 +100,7 @@ def test_no_batch_can_be_left_out(results: Results, job: IndexJob) -> None:
         lambda made_by: replace(made_by, model=replace(made_by.model, is_simulated=False)),
         lambda made_by: replace(made_by, method="batch=2"),
         lambda made_by: replace(made_by, source="video=b"),
+        lambda made_by: replace(made_by, video_sha256="b" * 64),
         lambda made_by: replace(made_by, sound_track=1),
     ],
 )
@@ -115,8 +116,8 @@ def test_another_origin_is_another_run_and_the_first_one_stays(
     assert begin(results, job) == SavedRun(run.id, 1)
 
 
-def test_another_video_is_another_run(results: Results, job: IndexJob) -> None:
-    assert begin(results, job).id != begin(results, job, video_id=uuid4()).id
+def test_another_video_is_another_run(results: Results, job: IndexJob, sessions: sessionmaker[Session]) -> None:
+    assert begin(results, job).id != begin(results, running_job(sessions)).id
 
 
 def test_another_number_of_batches_for_the_same_origin_is_refused(results: Results, job: IndexJob) -> None:
@@ -127,7 +128,7 @@ def test_another_number_of_batches_for_the_same_origin_is_refused(results: Resul
 
 def test_a_later_attempt_can_find_that_there_is_nothing_to_do(results: Results, job: IndexJob) -> None:
     begin(results, job)
-    results.skip(job.id, SPEECH, AnalysisOutcome.NOT_AVAILABLE)
+    results.skip(job.id, job.video_id, SPEECH, AnalysisOutcome.NOT_AVAILABLE)
 
     assert results.outcome(job.id, SPEECH) == AnalysisOutcome.NOT_AVAILABLE
     assert results.evidence(job.id, SPEECH) == []
@@ -181,7 +182,7 @@ def test_only_a_new_batch_counts_as_progress(
     database_results.save_batch(job.id, run.id, batch(0))
     begin(database_results, job)
     begin(database_results, job, replace(MADE_BY, method="batch=9"))
-    database_results.skip(job.id, TEXT, AnalysisOutcome.NOT_AVAILABLE)
+    database_results.skip(job.id, job.video_id, TEXT, AnalysisOutcome.NOT_AVAILABLE)
     assert attempts_of(sessions, job) == (5, 2)
 
 
@@ -198,6 +199,11 @@ def test_a_batch_the_database_refuses_leaves_no_trace(
     assert begin(database_results, job).batches_done == 0
     assert database_results.evidence(job.id, SPEECH) == []
     assert attempts_of(sessions, job) == (5, 2)
+
+
+def test_a_job_cannot_use_the_analysis_of_another_video(database_results: StoredResults, job: IndexJob) -> None:
+    with pytest.raises(IntegrityError, match="job_analyses_job_id_fkey"):
+        database_results.begin(job.id, uuid4(), SPEECH, MADE_BY, batch_count=1)
 
 
 def test_vectors_of_another_size_are_refused_by_the_database(database_results: StoredResults, job: IndexJob) -> None:
@@ -220,7 +226,7 @@ def test_nothing_is_saved_for_a_job_that_no_longer_runs(
         lambda: begin(database_results, job, replace(MADE_BY, source="new")),
         lambda: database_results.save_batch(job.id, run.id, batch(0)),
         lambda: database_results.complete(job.id, run.id),
-        lambda: database_results.skip(job.id, SPEECH, AnalysisOutcome.NOT_AVAILABLE),
+        lambda: database_results.skip(job.id, job.video_id, SPEECH, AnalysisOutcome.NOT_AVAILABLE),
     ]
     for action in actions:
         with pytest.raises(JobNotRunningError):

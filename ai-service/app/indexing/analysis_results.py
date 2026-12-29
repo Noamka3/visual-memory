@@ -39,6 +39,8 @@ class Provenance:
     method: str
     # The content that was analysed: a SHA-256, and which part of it.
     source: str
+    # Of the whole file, also if source is about its pictures: an index has only results of the same content.
+    video_sha256: str
     sound_track: int = 0
     # Of the vectors. None for everything else.
     dimensions: int | None = None
@@ -92,5 +94,5 @@ class AnalysisResults(Protocol):
     def complete(self, job_id: UUID, run_id: int) -> None:
         """Refuses a run in which a batch is missing."""
 
-    def skip(self, job_id: UUID, kind: AnalysisKind, outcome: AnalysisOutcome) -> None:
+    def skip(self, job_id: UUID, video_id: UUID, kind: AnalysisKind, outcome: AnalysisOutcome) -> None:
         """Notes why there is no run."""

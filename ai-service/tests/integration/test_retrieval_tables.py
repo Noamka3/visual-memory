@@ -21,8 +21,8 @@ INSERT_JOB = text("""
 """)
 
 INSERT_SEGMENT = text("""
-    INSERT INTO segments (video_id, start_ms, end_ms, visual_embedding, transcript, ocr_text, model_version)
-    VALUES (:video_id, :start_ms, :end_ms, :visual_embedding, :transcript, :ocr_text, :model_version)
+    INSERT INTO segments (index_id, start_ms, end_ms, visual_embedding, transcript, ocr_text)
+    VALUES (:index_id, :start_ms, :end_ms, :visual_embedding, :transcript, :ocr_text)
 """)
 
 
@@ -57,16 +57,23 @@ def job(**changes: object) -> dict[str, object]:
     return {**valid_job, **changes}
 
 
-def segment(**changes: object) -> dict[str, object]:
+@pytest.fixture
+def index_id(connection: Connection) -> int:
+    """An index that segments can belong to."""
+    its_job = job()
+    connection.execute(INSERT_JOB, its_job)
+    return add_index(connection, its_job)
+
+
+def segment(index_id: int, **changes: object) -> dict[str, object]:
     """A valid segment, with the given values changed."""
     valid_segment = {
-        "video_id": uuid4(),
+        "index_id": index_id,
         "start_ms": 0,
         "end_ms": 5000,
         "visual_embedding": None,
         "transcript": None,
         "ocr_text": None,
-        "model_version": "test",
     }
     return {**valid_segment, **changes}
 
@@ -147,42 +154,50 @@ def test_the_same_job_cannot_be_stored_twice(connection: Connection) -> None:
         ({"start_ms": 6000, "end_ms": 5000}, "segments_time_range_check"),
     ],
 )
-def test_an_invalid_time_range_is_rejected(connection: Connection, changes: dict[str, object], constraint: str) -> None:
+def test_an_invalid_time_range_is_rejected(
+    connection: Connection, index_id: int, changes: dict[str, object], constraint: str
+) -> None:
     with pytest.raises(IntegrityError) as failure:
-        connection.execute(INSERT_SEGMENT, segment(**changes))
+        connection.execute(INSERT_SEGMENT, segment(index_id, **changes))
 
     assert violated_constraint(failure.value) == constraint
 
 
-@pytest.mark.parametrize("column", ["video_id", "start_ms", "end_ms", "model_version"])
-def test_a_segment_needs_its_required_values(connection: Connection, column: str) -> None:
+@pytest.mark.parametrize("column", ["index_id", "start_ms", "end_ms"])
+def test_a_segment_needs_its_required_values(connection: Connection, index_id: int, column: str) -> None:
     with pytest.raises(IntegrityError) as failure:
-        connection.execute(INSERT_SEGMENT, segment(**{column: None}))
+        connection.execute(INSERT_SEGMENT, {**segment(index_id), column: None})
 
     assert missing_column(failure.value) == column
 
 
-def test_a_video_cannot_have_the_same_segment_twice(connection: Connection) -> None:
-    same_segment = segment()
+def test_an_index_cannot_have_the_same_segment_twice(connection: Connection, index_id: int) -> None:
+    same_segment = segment(index_id)
     connection.execute(INSERT_SEGMENT, same_segment)
 
     with pytest.raises(IntegrityError) as failure:
         connection.execute(INSERT_SEGMENT, same_segment)
 
-    assert violated_constraint(failure.value) == "segments_video_time_range_key"
+    assert violated_constraint(failure.value) == "segments_index_time_range_key"
 
 
-def test_segments_of_one_video_may_overlap(connection: Connection) -> None:
-    video_id = uuid4()
-
-    connection.execute(INSERT_SEGMENT, segment(video_id=video_id, start_ms=0, end_ms=5000))
-    connection.execute(INSERT_SEGMENT, segment(video_id=video_id, start_ms=4000, end_ms=9000))
+def test_segments_of_one_index_may_overlap(connection: Connection, index_id: int) -> None:
+    connection.execute(INSERT_SEGMENT, segment(index_id, start_ms=0, end_ms=5000))
+    connection.execute(INSERT_SEGMENT, segment(index_id, start_ms=4000, end_ms=9000))
 
 
-def test_vectors_of_any_size_can_be_stored(connection: Connection) -> None:
+def test_two_indexes_of_one_video_can_have_the_same_times(connection: Connection) -> None:
+    its_job = job()
+    connection.execute(INSERT_JOB, its_job)
+
+    for identity in ("first", "second"):
+        connection.execute(INSERT_SEGMENT, segment(add_index(connection, its_job, identity=identity)))
+
+
+def test_vectors_of_any_size_can_be_stored(connection: Connection, index_id: int) -> None:
     """The size depends on the model, which is chosen in Phase 3."""
-    connection.execute(INSERT_SEGMENT, segment(visual_embedding="[1,2,3]"))
-    connection.execute(INSERT_SEGMENT, segment(visual_embedding="[1,2,3,4,5]"))
+    connection.execute(INSERT_SEGMENT, segment(index_id, visual_embedding="[1,2,3]"))
+    connection.execute(INSERT_SEGMENT, segment(index_id, start_ms=1, visual_embedding="[1,2,3,4,5]"))
 
     sizes = connection.execute(text("SELECT vector_dims(visual_embedding) FROM segments ORDER BY 1")).scalars()
 
@@ -190,10 +205,10 @@ def test_vectors_of_any_size_can_be_stored(connection: Connection) -> None:
 
 
 @pytest.mark.parametrize("text_column", ["transcript", "ocr_text"])
-def test_the_words_of_a_text_can_be_searched(connection: Connection, text_column: str) -> None:
+def test_the_words_of_a_text_can_be_searched(connection: Connection, index_id: int, text_column: str) -> None:
     """PostgreSQL fills the search column by itself. 'simple' keeps words as they are, in any language."""
     search_column = {"transcript": "transcript_tsv", "ocr_text": "ocr_tsv"}[text_column]
-    connection.execute(INSERT_SEGMENT, segment(**{text_column: "AVL Rotations סיבובים"}))
+    connection.execute(INSERT_SEGMENT, segment(index_id, **{text_column: "AVL Rotations סיבובים"}))
     count_matches = text(f"SELECT count(*) FROM segments WHERE {search_column} @@ to_tsquery('simple', :word)")
 
     def matches(word: str) -> int:
@@ -276,7 +291,9 @@ def test_the_progress_of_the_evidence_needs_its_settings(connection: Connection)
     assert violated_constraint(failure.value) == "index_jobs_evidence_check"
 
 
-@pytest.mark.parametrize("table", ["index_jobs", "segments", "thumbnails", "visual_evidence"])
+@pytest.mark.parametrize(
+    "table", ["index_jobs", "segments", "thumbnails", "visual_evidence", "search_indexes", "active_indexes"]
+)
 def test_the_backend_role_cannot_read_the_tables(migrated_database: IsolatedDatabase, table: str) -> None:
     backend_url = URL.create(
         "postgresql+psycopg",
@@ -298,8 +315,10 @@ def test_the_backend_role_cannot_read_the_tables(migrated_database: IsolatedData
 
 # --- Analysis --------------------------------------------------------------------------------------
 
+SHA256 = "a" * 64
 RUN = {
     "video_id": uuid4(),
+    "video_sha256": SHA256,
     "kind": "speech",
     "sound_track": 0,
     "source": "video=a",
@@ -320,9 +339,29 @@ def add_row(connection: Connection, table: str, values: dict[str, object]) -> No
     connection.execute(text(f"INSERT INTO {table} ({columns}) VALUES ({places})"), values)
 
 
+def speech_of(its_job: dict[str, object]) -> dict[str, object]:
+    return {"job_id": its_job["id"], "video_id": its_job["video_id"], "kind": "speech", "sound_track": 0}
+
+
 def add_run(connection: Connection, **changes: object) -> int:
     add_row(connection, "analysis_runs", {**RUN, **changes})
     return connection.execute(text("SELECT max(id) FROM analysis_runs")).scalar_one()
+
+
+def add_index(connection: Connection, its_job: dict[str, object], **changes: object) -> int:
+    valid_index = {
+        "video_id": its_job["video_id"],
+        "job_id": its_job["id"],
+        "video_sha256": SHA256,
+        "identity": "made up",
+        "is_simulated": False,
+        "segment_length_ms": 5000,
+        "segment_overlap_ms": 1000,
+        "method_version": 1,
+        "missing_picture_seconds": [],
+    }
+    add_row(connection, "search_indexes", {**valid_index, **changes})
+    return connection.execute(text("SELECT max(id) FROM search_indexes")).scalar_one()
 
 
 @pytest.mark.parametrize(
@@ -336,6 +375,7 @@ def add_run(connection: Connection, **changes: object) -> int:
         ({"model_version": "x" * 101}, "analysis_runs_length_check"),
         ({"model_settings": "ש" * 501}, "analysis_runs_length_check"),
         ({"method": "x" * 201}, "analysis_runs_length_check"),
+        ({"video_sha256": "ABC"}, "analysis_runs_video_sha256_check"),
         ({"model_name": " "}, "analysis_runs_model_check"),
         ({"model_version": ""}, "analysis_runs_model_check"),
         ({"dimensions": 3}, "analysis_runs_dimensions_check"),
@@ -358,6 +398,7 @@ def test_an_invalid_run_is_rejected(connection: Connection, changes: dict[str, o
     "difference",
     [
         {"video_id": uuid4()},
+        {"video_sha256": "b" * 64},
         {"kind": "on-screen text"},
         {"sound_track": 1},
         {"source": "video=b"},
@@ -422,9 +463,9 @@ def test_an_invalid_result_is_rejected(
 def test_a_run_goes_with_its_results_but_not_while_a_job_uses_it(connection: Connection) -> None:
     run_id = add_run(connection)
     add_row(connection, "picture_texts", {"run_id": run_id, "time_ms": 0, "lines": "[]"})
-    its_job = job()
+    its_job = job(video_id=RUN["video_id"])
     connection.execute(INSERT_JOB, its_job)
-    add_row(connection, "job_analyses", {"job_id": its_job["id"], "kind": "speech", "sound_track": 0, "run_id": run_id})
+    add_row(connection, "job_analyses", {**speech_of(its_job), "run_id": run_id})
 
     with pytest.raises(IntegrityError) as failure, connection.begin_nested():
         connection.execute(text("DELETE FROM analysis_runs"))
@@ -454,10 +495,10 @@ def test_a_run_goes_with_its_results_but_not_while_a_job_uses_it(connection: Con
 def test_an_outcome_and_a_run_have_to_fit(
     connection: Connection, outcome: str | None, has_run: bool, is_valid: bool
 ) -> None:
-    its_job = job()
+    its_job = job(video_id=RUN["video_id"])
     connection.execute(INSERT_JOB, its_job)
     run_id = add_run(connection) if has_run else None
-    row = {"job_id": its_job["id"], "kind": "speech", "sound_track": 0, "run_id": run_id, "outcome": outcome}
+    row = {**speech_of(its_job), "run_id": run_id, "outcome": outcome}
 
     if is_valid:
         add_row(connection, "job_analyses", row)
@@ -467,16 +508,16 @@ def test_an_outcome_and_a_run_have_to_fit(
     assert violated_constraint(failure.value) == "job_analyses_outcome_check"
 
 
-@pytest.mark.parametrize("difference", [{"kind": "on-screen text"}, {"sound_track": 1}])
-def test_a_job_can_only_refer_to_a_run_of_the_same_kind(connection: Connection, difference: dict[str, object]) -> None:
-    its_job = job()
+@pytest.mark.parametrize("difference", [{"kind": "on-screen text"}, {"sound_track": 1}, {"video_id": uuid4()}])
+def test_a_job_can_only_refer_to_a_run_of_the_same_video_and_kind(
+    connection: Connection, difference: dict[str, object]
+) -> None:
+    its_job = job(video_id=RUN["video_id"])
     connection.execute(INSERT_JOB, its_job)
     run_id = add_run(connection, **difference)
 
     with pytest.raises(IntegrityError) as failure:
-        add_row(
-            connection, "job_analyses", {"job_id": its_job["id"], "kind": "speech", "sound_track": 0, "run_id": run_id}
-        )
+        add_row(connection, "job_analyses", {**speech_of(its_job), "run_id": run_id})
 
     assert violated_constraint(failure.value) == "job_analyses_run_id_fkey"
 
@@ -496,3 +537,180 @@ def test_the_new_values_of_a_job_are_checked(connection: Connection, change: str
         connection.execute(text(f"UPDATE index_jobs SET {change}"))
 
     assert violated_constraint(failure.value) == constraint
+
+
+# --- Search indexes --------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def video_job(connection: Connection) -> dict[str, object]:
+    its_job = job(video_id=RUN["video_id"])
+    connection.execute(INSERT_JOB, its_job)
+    return its_job
+
+
+def index_analysis(index_id: int, run_id: int | None, **changes: object) -> dict[str, object]:
+    valid = {
+        "index_id": index_id,
+        "kind": "speech",
+        "sound_track": 0,
+        "outcome": "COMPLETED",
+        "run_id": run_id,
+        "video_id": RUN["video_id"],
+        "video_sha256": SHA256,
+        "is_simulated": False,
+    }
+    return {**valid, **changes}
+
+
+COMPLETE_RUN = {"batches_done": 2, "is_simulated": False}
+
+
+@pytest.mark.parametrize(
+    ("run", "values", "constraint"),
+    [
+        pytest.param({}, {}, None, id="a complete run of the same content"),
+        pytest.param({"batches_done": 1}, {}, "index_analyses_run_id_fkey", id="a batch is missing"),
+        pytest.param(
+            {"batches_done": 1}, {"run_is_complete": False}, "index_analyses_complete_check", id="and that is admitted"
+        ),
+        pytest.param({"video_id": uuid4()}, {}, "index_analyses_run_id_fkey", id="another video"),
+        pytest.param({"video_sha256": "b" * 64}, {}, "index_analyses_run_id_fkey", id="another content"),
+        pytest.param({"video_sha256": None}, {}, "index_analyses_run_id_fkey", id="an old run of unknown content"),
+        pytest.param({"kind": "on-screen text"}, {}, "index_analyses_run_id_fkey", id="another kind"),
+        pytest.param({"sound_track": 1}, {}, "index_analyses_run_id_fkey", id="another track"),
+        pytest.param({"is_simulated": True}, {}, "index_analyses_run_id_fkey", id="simulated in a real index"),
+        pytest.param(
+            {"is_simulated": True},
+            {"is_simulated": True},
+            "index_analyses_index_id_fkey",
+            id="and that is admitted too",
+        ),
+        pytest.param({}, {"outcome": "NOT_AVAILABLE"}, "index_analyses_outcome_check", id="a run without a use"),
+        pytest.param({}, {"run_id": None}, "index_analyses_outcome_check", id="completed without a run"),
+        pytest.param({}, {"kind": "smell", "run_id": None}, "index_analyses_kind_check", id="unknown kind"),
+    ],
+)
+def test_an_index_has_only_complete_runs_of_its_own_content(
+    connection: Connection,
+    video_job: dict[str, object],
+    run: dict[str, object],
+    values: dict[str, object],
+    constraint: str | None,
+) -> None:
+    index_id = add_index(connection, video_job)
+    row = index_analysis(index_id, add_run(connection, **{**COMPLETE_RUN, **run}))
+
+    if constraint is None:
+        add_row(connection, "index_analyses", {**row, **values})
+        return
+    with pytest.raises(IntegrityError) as failure:
+        add_row(connection, "index_analyses", {**row, **values})
+    assert violated_constraint(failure.value) == constraint
+
+
+@pytest.mark.parametrize(
+    ("changes", "constraint"),
+    [
+        ({}, "search_indexes_identity_key"),
+        ({"identity": "other", "video_id": uuid4()}, "search_indexes_job_id_fkey"),
+        ({"identity": "other", "video_sha256": "ABC"}, "search_indexes_video_sha256_check"),
+        ({"identity": "other", "segment_overlap_ms": 5000}, "search_indexes_segments_check"),
+    ],
+)
+def test_an_invalid_index_is_rejected(
+    connection: Connection, video_job: dict[str, object], changes: dict[str, object], constraint: str
+) -> None:
+    add_index(connection, video_job)
+
+    with pytest.raises(IntegrityError) as failure:
+        add_index(connection, video_job, **changes)
+
+    assert violated_constraint(failure.value) == constraint
+
+
+def test_only_a_real_index_of_the_same_video_can_be_active(
+    connection: Connection, video_job: dict[str, object]
+) -> None:
+    other_job = job()
+    connection.execute(INSERT_JOB, other_job)
+    real, simulated = (
+        add_index(connection, video_job, identity=str(flag), is_simulated=flag) for flag in (False, True)
+    )
+    of_other_video = add_index(connection, other_job)
+    active = {"video_id": video_job["video_id"], "index_id": real, "job_id": video_job["id"]}
+
+    for refused, constraint in (
+        ({"index_id": simulated}, "active_indexes_index_id_fkey"),
+        ({"index_id": simulated, "is_simulated": True}, "active_indexes_real_check"),
+        ({"index_id": of_other_video}, "active_indexes_index_id_fkey"),
+        ({"job_id": other_job["id"]}, "active_indexes_job_id_fkey"),
+    ):
+        with pytest.raises(IntegrityError) as failure, connection.begin_nested():
+            add_row(connection, "active_indexes", {**active, **refused})
+        assert violated_constraint(failure.value) == constraint
+
+    add_row(connection, "active_indexes", active)
+    with pytest.raises(IntegrityError) as failure:
+        add_row(connection, "active_indexes", active)
+    assert violated_constraint(failure.value) == "active_indexes_pkey", "never two active indexes of one video"
+
+
+def test_nothing_that_is_in_use_can_be_deleted(connection: Connection, video_job: dict[str, object]) -> None:
+    run_id = add_run(connection, **COMPLETE_RUN)
+    index_id = add_index(connection, video_job)
+    add_row(connection, "index_analyses", index_analysis(index_id, run_id))
+    connection.execute(INSERT_SEGMENT, segment(index_id))
+    active = {"video_id": video_job["video_id"], "index_id": index_id, "job_id": video_job["id"]}
+    add_row(connection, "active_indexes", active)
+
+    for table in ("search_indexes", "analysis_runs", "index_jobs"):
+        with pytest.raises(IntegrityError), connection.begin_nested():
+            connection.execute(text(f"DELETE FROM {table}"))
+
+    connection.execute(text("DELETE FROM active_indexes"))
+    connection.execute(text("DELETE FROM search_indexes"))
+    for table in ("segments", "index_analyses"):
+        assert connection.execute(text(f"SELECT count(*) FROM {table}")).scalar_one() == 0
+
+
+@pytest.mark.parametrize(
+    ("outcome", "has_index", "is_valid"),
+    [
+        (None, True, True),
+        ("PUBLISHED", True, True),
+        ("NEWER_JOB_PUBLISHED", True, True),
+        ("WOULD_LOSE_ANALYSIS", True, True),
+        ("SIMULATED", True, True),
+        ("NOTHING_ANALYSED", False, True),
+        (None, False, False),
+        ("PUBLISHED", False, False),
+        ("NOTHING_ANALYSED", True, False),
+        ("MAYBE", True, False),
+    ],
+)
+def test_the_outcome_of_a_job_and_its_index_have_to_fit(
+    connection: Connection, video_job: dict[str, object], outcome: str | None, has_index: bool, is_valid: bool
+) -> None:
+    index_id = add_index(connection, video_job) if has_index else None
+    row = {"job_id": video_job["id"], "video_id": video_job["video_id"], "index_id": index_id, "outcome": outcome}
+
+    if is_valid:
+        add_row(connection, "job_indexes", row)
+        return
+    with pytest.raises(IntegrityError) as failure:
+        add_row(connection, "job_indexes", row)
+    assert violated_constraint(failure.value) == "job_indexes_outcome_check"
+
+
+def test_the_database_numbers_the_jobs_in_the_order_in_which_they_arrive(connection: Connection) -> None:
+    """Also if the clock went back between them."""
+    first, second = job(created_at="2026-01-02T10:00:00Z"), job(created_at="2026-01-01T10:00:00Z")
+    for new_job in (first, second):
+        connection.execute(INSERT_JOB, new_job)
+
+    in_order = connection.execute(text("SELECT id FROM index_jobs ORDER BY accepted_order")).scalars().all()
+    assert in_order == [first["id"], second["id"]]
+
+    with pytest.raises(DBAPIError, match="accepted_order"):
+        add_row(connection, "index_jobs", {**job(), "accepted_order": 1})

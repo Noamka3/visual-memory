@@ -46,7 +46,7 @@ class InMemoryAnalysisResults:
             raise ValueError("a batch is missing")
         self._outcomes[job_id, run.kind] = (run_id, AnalysisOutcome.COMPLETED)
 
-    def skip(self, job_id: UUID, kind: AnalysisKind, outcome: AnalysisOutcome) -> None:
+    def skip(self, job_id: UUID, video_id: UUID, kind: AnalysisKind, outcome: AnalysisOutcome) -> None:
         self._outcomes[job_id, kind] = (None, outcome)
 
     def outcome(self, job_id: UUID, kind: AnalysisKind) -> AnalysisOutcome | None:

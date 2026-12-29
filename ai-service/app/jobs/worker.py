@@ -30,6 +30,12 @@ class VideoProcessor(Protocol):
     def process(self, job: IndexJob, stop_requested: Event) -> IndexJob:
         """Returns the job with its results. Ends early, with ProcessingStoppedError, when asked to stop."""
 
+    def finish(self, session: Session, job: IndexJob) -> None:
+        """What has to happen together with the success of the job, in the same transaction.
+
+        The worker decides about the status of the job, so nothing here may change it.
+        """
+
 
 class IndexJobWorker:
     """Everything here runs in one thread, one thing after the other.
@@ -138,9 +144,11 @@ class IndexJobWorker:
             return
         with self._sessions.begin() as session:
             repository = IndexJobRepository(session)
-            saved_job = repository.find(self._ended_job.id)
-            if saved_job is not None and saved_job.status == JobStatus.RUNNING:
+            if repository.lock_running(self._ended_job.id):
+                saved_job = repository.find(self._ended_job.id)
                 final_job = self._decide_the_end(self._ended_job, saved_job, self._ended_with)
+                if final_job.status == JobStatus.SUCCEEDED:
+                    self._processor.finish(session, final_job)
                 repository.save_if_running(final_job)
                 logger.info("Job %s is now %s", final_job.id, final_job.status)
         self._ended_job, self._ended_with = None, None

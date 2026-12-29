@@ -16,7 +16,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.db.models import ThumbnailRow
+from app.db.models import SearchIndexRow, ThumbnailRow
 from app.indexing import pipeline as pipeline_module
 from app.indexing.analysis_step import AnalysisStep
 from app.indexing.database_analysis_results import DatabaseAnalysisResults
@@ -25,7 +25,9 @@ from app.indexing.evidence_step import EvidenceLimits, EvidenceStep
 from app.indexing.external_program import RequiredProgramMissingError, find_required_program
 from app.indexing.frame_extractor import FrameExtractor
 from app.indexing.frame_selection import SelectionRule
+from app.indexing.index_step import IndexStep
 from app.indexing.pipeline import IndexingPipeline
+from app.indexing.search_index import SegmentSettings
 from app.indexing.thumbnail_maker import ThumbnailMaker, is_acceptable_jpeg
 from app.indexing.video_files import FILE_MISSING, VideoFiles
 from app.indexing.video_probe import DAMAGED, VideoProbe
@@ -90,7 +92,8 @@ def pipeline(
     )
     analysis = AnalysisStep(stages=[], results=DatabaseAnalysisResults(sessions))
     maker = thumbnail_maker or ThumbnailMaker(real_ffmpeg, 20, 60)
-    return IndexingPipeline(sessions, VideoFiles(storage), real_probe(), maker, evidence_step, 10_000, 2000, analysis)
+    index = IndexStep(sessions, SegmentSettings(10_000, 2000))
+    return IndexingPipeline(sessions, VideoFiles(storage), real_probe(), maker, evidence_step, analysis, index)
 
 
 def evidence_dir(storage: Path) -> Path:
@@ -312,10 +315,10 @@ def test_the_attempt_limits_of_the_settings_reach_the_worker(
     assert given == [AttemptLimits(without_progress=2, total=7)]
 
 
-# --- Segments --------------------------------------------------------------------------------------
+# --- Search index ----------------------------------------------------------------------------------
 
 
-def test_the_video_is_divided_without_touching_its_file(
+def test_without_a_model_the_job_succeeds_without_an_index_and_leaves_the_file_alone(
     sessions: sessionmaker[Session], storage: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     job = add_job(sessions)
@@ -327,9 +330,22 @@ def test_the_video_is_divided_without_touching_its_file(
         IndexJobWorker(sessions, pipeline(sessions, storage)).run_once()
 
     assert stored(sessions, job).status == JobStatus.SUCCEEDED
-    assert "divided into 3 segments" in caplog.text
+    assert "no search index, because nothing was analysed" in caplog.text
+    with sessions.begin() as session:
+        assert session.scalar(select(func.count()).select_from(SearchIndexRow)) == 0
     assert (video.read_bytes(), video.stat().st_mtime_ns) == (content_before, changed_before)
     assert list(video.parent.iterdir()) == [video]
+
+
+def test_the_segment_settings_of_the_service_reach_the_index_step(
+    migrated_database: IsolatedDatabase, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    given: list[SegmentSettings] = []
+    monkeypatch.setattr("app.main.IndexStep", lambda sessions, settings: given.append(settings))
+
+    create_app(migrated_database.ai_settings(worker_enabled=True, segment_length_ms=6000, segment_overlap_ms=500))
+
+    assert given == [SegmentSettings(length_ms=6000, overlap_ms=500)]
 
 
 # --- Visual evidence -------------------------------------------------------------------------------

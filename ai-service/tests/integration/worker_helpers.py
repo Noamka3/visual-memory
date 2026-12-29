@@ -4,7 +4,7 @@ import time
 from collections.abc import Callable
 from datetime import UTC, datetime
 from threading import Event
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -28,6 +28,9 @@ class Processor:
         self._action(job)
         return job
 
+    def finish(self, session: Session, job: IndexJob) -> None:
+        pass
+
 
 def fail_with(error: Exception) -> Callable[[IndexJob], None]:
     def action(_: IndexJob) -> None:
@@ -36,8 +39,8 @@ def fail_with(error: Exception) -> Callable[[IndexJob], None]:
     return action
 
 
-def add_job(sessions: sessionmaker[Session], created_at: datetime = NOON) -> IndexJob:
-    job = IndexJob.queued(uuid4(), uuid4(), f"videos/{uuid4()}.mp4", created_at)
+def add_job(sessions: sessionmaker[Session], created_at: datetime = NOON, video_id: UUID | None = None) -> IndexJob:
+    job = IndexJob.queued(uuid4(), video_id or uuid4(), f"videos/{uuid4()}.mp4", created_at)
     with sessions.begin() as session:
         IndexJobRepository(session).add_if_absent(job)
     return job

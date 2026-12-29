@@ -76,6 +76,7 @@ class SpeechStage:
             self._recognizer.identity,
             method=f"v{AUDIO_METHOD_VERSION} batch={self._batch_ms}",
             source=f"video={video.sha256} stream={facts.sound_index} start={facts.start_ms} end={facts.duration_ms}",
+            video_sha256=video.sha256,
         )
 
     def count_batches(self, video: VideoToAnalyse) -> int:
@@ -173,7 +174,10 @@ class PictureBatches:
 
     def provenance(self, model: ModelIdentity, video: VideoToAnalyse) -> Provenance:
         return Provenance(
-            model, method=f"v{PICTURE_METHOD_VERSION} batch={self._size}", source=f"pictures={video.pictures_sha256}"
+            model,
+            method=f"v{PICTURE_METHOD_VERSION} batch={self._size}",
+            source=f"pictures={video.pictures_sha256}",
+            video_sha256=video.sha256,
         )
 
 

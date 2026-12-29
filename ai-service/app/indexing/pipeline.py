@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.indexing.analysis_stages import VideoToAnalyse
 from app.indexing.analysis_step import AnalysisStep
 from app.indexing.evidence_step import EvidenceStep
-from app.indexing.segmentation import split_into_segments
+from app.indexing.index_step import IndexStep
 from app.indexing.thumbnail_maker import ThumbnailMaker
 from app.indexing.video_facts import VideoFacts
 from app.indexing.video_files import VIDEO_CHANGED, SourceVideo, VideoFiles
@@ -26,7 +26,7 @@ NOT_SAVED = "The results could not be saved."
 
 
 class IndexingPipeline:
-    """Everything that is done with a video. Saving the segments is added in Phase 2, step 2.12.
+    """Everything that is done with a video.
 
     What a step has found is saved at once, in a short transaction, so the backend does not have to
     wait for the slow steps. Every save can be repeated by a later attempt without harm.
@@ -39,18 +39,16 @@ class IndexingPipeline:
         probe: VideoProbe,
         thumbnail_maker: ThumbnailMaker,
         evidence_step: EvidenceStep,
-        segment_length_ms: int,
-        segment_overlap_ms: int,
         analysis_step: AnalysisStep,
+        index_step: IndexStep,
     ) -> None:
         self._sessions = sessions
         self._files = files
         self._probe = probe
         self._thumbnail_maker = thumbnail_maker
         self._evidence_step = evidence_step
-        self._segment_length_ms = segment_length_ms
-        self._segment_overlap_ms = segment_overlap_ms
         self._analysis_step = analysis_step
+        self._index_step = index_step
 
     def process(self, job: IndexJob, stop_requested: Event) -> IndexJob:
         """Returns the job with what was found out. Raises one of the errors in app.jobs.errors."""
@@ -63,6 +61,10 @@ class IndexingPipeline:
             if source.has_changed():
                 raise TemporaryProcessingError(VIDEO_CHANGED) from None
             raise
+
+    def finish(self, session: Session, job: IndexJob) -> None:
+        """The new index becomes the active one in the same moment in which the job succeeds."""
+        self._index_step.publish(session, job)
 
     def _process(self, job: IndexJob, source: SourceVideo, stop_requested: Event) -> IndexJob:
         facts = self._probe.read(source.file, stop_requested)
@@ -81,12 +83,9 @@ class IndexingPipeline:
         try:
             job = self._evidence_step.run(job, source, facts, stop_requested)
             self._analyse(job, source, facts, stop_requested)
+            self._index_step.build(job)
         except SQLAlchemyError as error:
             raise TemporaryProcessingError(NOT_SAVED) from error
-
-        # Not saved yet: the same video and settings always give the same segments.
-        segments = split_into_segments(facts.duration_ms, self._segment_length_ms, self._segment_overlap_ms)
-        logger.info("Job %s: divided into %s segments", job.id, len(segments))
         return job
 
     def _analyse(self, job: IndexJob, source: SourceVideo, facts: VideoFacts, stop_requested: Event) -> None:

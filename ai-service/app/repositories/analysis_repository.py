@@ -8,7 +8,8 @@ from sqlalchemy.orm import Session
 
 from app.db.models import AnalysisRunRow, JobAnalysisRow, PictureTextRow, PictureVectorRow, SpokenPartRow
 from app.indexing.analysis_results import AnalysedBatch, AnalysisKind, AnalysisOutcome, Provenance
-from app.ml.contracts import PictureText, PictureVector, SpokenPart
+from app.indexing.search_index import UsedAnalysis
+from app.ml.contracts import PictureText, PictureVector, SpokenPart, TextLine
 
 
 class AnalysisRepository:
@@ -22,6 +23,7 @@ class AnalysisRepository:
     ) -> AnalysisRunRow:
         identity = {
             "video_id": video_id,
+            "video_sha256": provenance.video_sha256,
             "kind": kind,
             "sound_track": provenance.sound_track,
             "source": provenance.source,
@@ -69,10 +71,50 @@ class AnalysisRepository:
                 self._session.execute(insert(table), rows)
 
     def set_job_analysis(
-        self, job_id: UUID, kind: AnalysisKind, sound_track: int, run_id: int | None, outcome: AnalysisOutcome | None
+        self,
+        job_id: UUID,
+        video_id: UUID,
+        kind: AnalysisKind,
+        sound_track: int,
+        run_id: int | None,
+        outcome: AnalysisOutcome | None,
     ) -> None:
         """Replaces what an earlier attempt of the job has noted."""
-        key = {"job_id": job_id, "kind": kind, "sound_track": sound_track}
+        key = {"job_id": job_id, "video_id": video_id, "kind": kind, "sound_track": sound_track}
         content = {"run_id": run_id, "outcome": outcome}
         new_row = insert_or_update(JobAnalysisRow).values(**key, **content)
         self._session.execute(new_row.on_conflict_do_update(constraint="job_analyses_pkey", set_=content))
+
+    def find_analyses_of_job(self, job_id: UUID) -> tuple[UsedAnalysis, ...]:
+        """Always in the same order. Refuses a job with an analysis that has not ended."""
+        rows = self._session.execute(
+            select(JobAnalysisRow, AnalysisRunRow.is_simulated)
+            .outerjoin(AnalysisRunRow, AnalysisRunRow.id == JobAnalysisRow.run_id)
+            .where(JobAnalysisRow.job_id == job_id)
+            .order_by(JobAnalysisRow.kind, JobAnalysisRow.sound_track)
+        )
+        analyses = []
+        for row, is_simulated in rows:
+            if row.outcome is None:
+                raise ValueError("an analysis of the job is not finished")
+            outcome = AnalysisOutcome(row.outcome)
+            analyses.append(
+                UsedAnalysis(AnalysisKind(row.kind), row.sound_track, outcome, row.run_id, bool(is_simulated))
+            )
+        return tuple(analyses)
+
+    def find_spoken_parts(self, run_id: int) -> list[SpokenPart]:
+        """In the order in which they were said."""
+        rows = self._session.scalars(
+            select(SpokenPartRow)
+            .where(SpokenPartRow.run_id == run_id)
+            .order_by(SpokenPartRow.start_ms, SpokenPartRow.batch_number, SpokenPartRow.position)
+        )
+        return [SpokenPart(row.start_ms, row.end_ms, row.text) for row in rows]
+
+    def find_picture_texts(self, run_id: int) -> list[PictureText]:
+        """In the order of time."""
+        rows = self._session.scalars(
+            select(PictureTextRow).where(PictureTextRow.run_id == run_id).order_by(PictureTextRow.time_ms)
+        )
+        return [PictureText(row.time_ms, tuple(TextLine(**line) for line in row.lines)) for row in rows]

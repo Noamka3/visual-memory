@@ -20,8 +20,10 @@ from app.core.config import Settings
 from app.db.engine import create_application_engine
 from app.indexing.analysis_results import AnalysedBatch, AnalysisKind
 from app.indexing.analysis_step import AnalysisStep
+from app.indexing.index_step import IndexStep
 from app.jobs.worker import IndexJobWorker
 from app.repositories.index_job_repository import IndexJobRepository
+from app.repositories.search_index_repository import SearchIndexRepository
 from tests.fakes.models import FakeImageEncoder, FakeSpeechRecognizer, FakeTextDetector
 from tests.integration.stored_results import StoredResults
 from tests.integration.test_analysis import Service
@@ -33,6 +35,13 @@ BEFORE_COMMIT = "before commit"
 AFTER_COMMIT = "after commit"
 AFTER_AN_ANALYSIS = "after an analysis"
 # Any AnalysisKind is a place too: while its model works.
+
+# The index of the job: the transaction that builds it, and the one that publishes it and ends the job.
+BEFORE_BUILDING = "before building"
+WHILE_BUILDING = "while building"
+AFTER_BUILDING = "after building"
+WHILE_PUBLISHING = "while publishing"
+AFTER_THE_END = "after the end"
 
 
 class Crash:
@@ -80,6 +89,27 @@ def crash_before_commit(crash: Crash) -> None:
     IndexJobRepository.note_progress = note_progress
 
 
+def crash_around_the_index(crash: Crash) -> None:
+    show_the_step, build, publish = IndexStep._show_the_step, IndexStep.build, IndexStep.publish
+    add_segments = SearchIndexRepository.add_segments
+    save_the_end = IndexJobWorker._save_the_end
+
+    def after(original: Callable, place: str) -> Callable:
+        def run(*arguments: object) -> None:
+            original(*arguments)
+            crash.reach(place)
+
+        return run
+
+    IndexStep._show_the_step = after(show_the_step, BEFORE_BUILDING)
+    # Every row is written, and nothing is committed.
+    SearchIndexRepository.add_segments = after(add_segments, WHILE_BUILDING)
+    IndexStep.build = after(build, AFTER_BUILDING)
+    # The index is active for this transaction only, and the job still runs.
+    IndexStep.publish = after(publish, WHILE_PUBLISHING)
+    IndexJobWorker._save_the_end = after(save_the_end, AFTER_THE_END)
+
+
 def model_that_logs(kind: AnalysisKind, log: Path, crash: Crash) -> Callable[[int], None]:
     def before_call(_: int) -> None:
         with log.open("a") as lines:
@@ -92,6 +122,7 @@ def model_that_logs(kind: AnalysisKind, log: Path, crash: Crash) -> Callable[[in
 def main(directory: Path, ffmpeg: str, place: str, number: int) -> None:
     crash = Crash(place, number)
     crash_before_commit(crash)
+    crash_around_the_index(crash)
     log = directory / "model-calls.txt"
     sessions = sessionmaker(create_application_engine(Settings()))
     service = Service(sessions, directory, ffmpeg)
@@ -100,6 +131,7 @@ def main(directory: Path, ffmpeg: str, place: str, number: int) -> None:
     service.speech = FakeSpeechRecognizer(before_call=model_that_logs(AnalysisKind.SPEECH, log, crash))
     service.text = FakeTextDetector(before_call=model_that_logs(AnalysisKind.ON_SCREEN_TEXT, log, crash))
     service.vectors = FakeImageEncoder(before_call=model_that_logs(AnalysisKind.VISUAL_VECTORS, log, crash))
+    service.pretend_that_the_models_are_real()
 
     analysis = AnalysisStep(service.stages(), service.results, allow_simulated_models=True)
     worker = IndexJobWorker(sessions, service.pipeline(analysis), retry_delay_seconds=0)

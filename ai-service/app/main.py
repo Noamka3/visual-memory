@@ -16,7 +16,9 @@ from app.indexing.evidence_step import EvidenceLimits, EvidenceStep
 from app.indexing.external_program import find_required_program
 from app.indexing.frame_extractor import FrameExtractor
 from app.indexing.frame_selection import SelectionRule
+from app.indexing.index_step import IndexStep
 from app.indexing.pipeline import IndexingPipeline
+from app.indexing.search_index import SegmentSettings
 from app.indexing.thumbnail_maker import ThumbnailMaker
 from app.indexing.video_files import VideoFiles
 from app.indexing.video_probe import VideoProbe
@@ -98,10 +100,9 @@ def _create_worker(settings: Settings, sessions: sessionmaker[Session]) -> Index
             probe,
             thumbnail_maker,
             evidence_step,
-            settings.segment_length_ms,
-            settings.segment_overlap_ms,
             # The models come in Phase 3. Until then every analysis is noted as not available.
             AnalysisStep(stages=[], results=DatabaseAnalysisResults(sessions)),
+            IndexStep(sessions, SegmentSettings(settings.segment_length_ms, settings.segment_overlap_ms)),
         ),
         AttemptLimits(settings.worker_max_attempts, settings.worker_max_total_attempts),
         settings.worker_idle_seconds,

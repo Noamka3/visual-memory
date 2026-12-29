@@ -14,9 +14,11 @@ from threading import Event
 from uuid import UUID, uuid4
 
 import pytest
+from sqlalchemy import select
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
+from app.db.models import ActiveIndexRow, JobIndexRow, SegmentRow
 from app.indexing.analysis_results import AnalysedBatch, AnalysisKind, AnalysisOutcome
 from app.indexing.analysis_stages import AnalysisStage, OnScreenTextStage, SpeechStage, VisualVectorStage
 from app.indexing.analysis_step import NOT_ANALYSED_NOW, TOO_MUCH_MISSING, AnalysisStep
@@ -26,7 +28,9 @@ from app.indexing.evidence_step import EvidenceLimits, EvidenceStep
 from app.indexing.external_program import find_required_program
 from app.indexing.frame_extractor import FrameExtractor
 from app.indexing.frame_selection import SelectionRule
+from app.indexing.index_step import IndexStep
 from app.indexing.pipeline import NOT_SAVED, IndexingPipeline
+from app.indexing.search_index import IndexOutcome, SegmentSettings
 from app.indexing.thumbnail_maker import ThumbnailMaker
 from app.indexing.video_facts import VideoFacts
 from app.indexing.video_files import VideoFiles
@@ -81,9 +85,10 @@ class Service:
         self.speech = FakeSpeechRecognizer()
         self.text = FakeTextDetector()
         self.vectors = FakeImageEncoder()
+        self.segment_settings = SegmentSettings(length_ms=4000, overlap_ms=1000)
 
-    def add(self, video: Path) -> IndexJob:
-        job = add_job(self.sessions)
+    def add(self, video: Path, video_id: UUID | None = None) -> IndexJob:
+        job = add_job(self.sessions, video_id=video_id)
         file = self.storage / job.storage_key
         file.parent.mkdir(parents=True, exist_ok=True)
         file.write_bytes(video.read_bytes())
@@ -116,9 +121,32 @@ class Service:
         )
         thumbnails = ThumbnailMaker(program, 20, 60)
         files = VideoFiles(self.storage)
-        return IndexingPipeline(
-            self.sessions, files, self._probe(), thumbnails, evidence, 10_000, 2000, analysis_step=analysis
-        )
+        index = IndexStep(self.sessions, self.segment_settings)
+        return IndexingPipeline(self.sessions, files, self._probe(), thumbnails, evidence, analysis, index)
+
+    def pretend_that_the_models_are_real(self) -> None:
+        """An index of simulated results is never published. Only for the throwaway database of a test."""
+        for model in (self.speech, self.text, self.vectors):
+            model.identity = replace(model.identity, is_simulated=False)
+
+    def index_outcome(self, job: IndexJob) -> str | None:
+        with self.sessions() as session:
+            return session.scalar(select(JobIndexRow.outcome).where(JobIndexRow.job_id == job.id))
+
+    def segments(self, job: IndexJob) -> list[tuple]:
+        """The content of the job's index, without the numbers that the database gives."""
+        of_the_job = select(JobIndexRow.index_id).where(JobIndexRow.job_id == job.id).scalar_subquery()
+        segments = select(SegmentRow).where(SegmentRow.index_id == of_the_job).order_by(SegmentRow.start_ms)
+        with self.sessions() as session:
+            return [
+                (row.start_ms, row.end_ms, row.transcript, row.ocr_text, row.ocr_lines, tuple(row.visual_embedding))
+                for row in session.scalars(segments)
+            ]
+
+    def active_index(self, job: IndexJob) -> tuple[int, UUID] | None:
+        with self.sessions() as session:
+            row = session.get(ActiveIndexRow, job.video_id)
+            return None if row is None else (row.index_id, row.job_id)
 
     def outcomes(self, job: IndexJob) -> list[AnalysisOutcome | None]:
         return [self.results.outcome(job.id, kind) for kind in AnalysisKind]
@@ -194,6 +222,31 @@ def test_the_results_say_where_they_come_from(service: Service, video: Path) -> 
     assert runs[SPEECH].source == f"video={sha256} stream=1 start=0 end=10000"
     assert runs[TEXT].source == runs[VECTORS].source
     assert stored(service.sessions, job).video_sha256 == sha256
+
+
+def test_the_segments_have_what_was_said_and_shown_in_their_time(service: Service, video: Path) -> None:
+    """The tones are at the beginning of every second, and every second has a slide of its own."""
+    service.pretend_that_the_models_are_real()
+    job = service.add(video)
+
+    service.attempt()
+
+    segments = service.segments(job)
+    assert [(start_ms, end_ms) for start_ms, end_ms, *_ in segments] == [(0, 4000), (3000, 7000), (6000, 10_000)]
+    for start_ms, end_ms, transcript, written, *_ in segments:
+        assert transcript == " ".join(["[simulated speech]"] * 4)
+        assert written.splitlines() == [f"[simulated text at {time_ms}]" for time_ms in range(start_ms, end_ms, 1000)]
+    assert service.index_outcome(job) == IndexOutcome.PUBLISHED
+    assert service.active_index(job)[1] == job.id
+
+
+def test_simulated_results_are_indexed_and_never_become_active(service: Service, video: Path) -> None:
+    job = service.add(video)
+
+    service.attempt()
+
+    assert len(service.segments(job)) == 3
+    assert (service.index_outcome(job), service.active_index(job)) == (IndexOutcome.SIMULATED, None)
 
 
 # --- Videos without something ----------------------------------------------------------------------

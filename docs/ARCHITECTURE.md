@@ -10,7 +10,7 @@
 > - **Phase 1, steps 1.1 to 1.9: complete**, committed and green in GitHub Actions (latest commit `52f078e`): the `core` schema migrations, the domain model, persistence, local file storage, upload validation, the upload service, the upload endpoint (Section 11.5), the catalog endpoints `GET /api/v1/videos` and `GET /api/v1/videos/{id}` (Section 11.6) and the content endpoint `GET` and `HEAD /api/v1/videos/{id}/content` with HTTP Range (Sections 8.1 and 11.7).
 > - **Phase 1, step 1.10: complete**, committed and green in GitHub Actions (latest commit `280cdc2`): the final verification, plus the backend's JSON logs and `X-Request-ID` (Section 14.2).
 > - **Phase 1, step 1.11 (web frontend): approved on 2026-12-26, implemented.** Its design is in [FRONTEND.md](FRONTEND.md). Steps 1.12 and 1.13 (Sections 11.8, 11.10 and 11.11) followed. Committed and green in GitHub Actions (`23220d2`). **Phase 1 is complete.**
-> - **Phase 2: in progress** (plan approved on 2026-12-27). Built: steps 2.1 to 2.12a, the ai-service's side up to the analysis without real models and its results in PostgreSQL (Sections 5.4, 5.5, 6.2 to 6.4 and 11.9). Not built: saving the segments, and everything in the backend and the frontend. Its 22 steps are in [PROCESS.md](PROCESS.md#phase-2--background-processing-and-indexing); the decisions made with it are in Section 5.7.
+> - **Phase 2: in progress** (plan approved on 2026-12-27). Built: steps 2.1 to 2.12b, the ai-service's side up to the analysis without real models, its results in PostgreSQL and the search index with its segments (Sections 5.4, 5.5, 6.2 to 6.5 and 11.9). Not built: vectors of text, and everything in the backend and the frontend. Its 22 steps are in [PROCESS.md](PROCESS.md#phase-2--background-processing-and-indexing); the decisions made with it are in Section 5.7.
 > - **Phases 3 to 7: not started.** The ai-service skeleton and its health checks were delivered early, in Phase 0. Everything else this document says about them is design.
 
 ## Table of Contents
@@ -289,7 +289,7 @@ Reliability is delivered in two levels:
 |-----------|-----|
 | No lost jobs on the backend side | The ingestion job is committed (`PENDING`) in the same transaction as the video row, **before** any call to ai-service. |
 | Failed submissions are retried | A scheduled **dispatcher** claims due `PENDING` jobs, submits them, and on failure schedules the next attempt with exponential backoff. |
-| Retries never duplicate effects | `jobId` (UUID created by backend) is the **idempotency key** end to end: primary key of `core.ingestion_jobs` and of `retrieval.index_jobs`; intake uses `ON CONFLICT DO NOTHING`; state updates are conditional on the expected current state; the result step **replaces** the video's segments in one transaction. |
+| Retries never duplicate effects | `jobId` (UUID created by backend) is the **idempotency key** end to end: primary key of `core.ingestion_jobs` and of `retrieval.index_jobs`; intake uses `ON CONFLICT DO NOTHING`; state updates are conditional on the expected current state; a search index is built once for each identity, in one transaction, and published in the one that ends the job (Section 6.5). |
 | No lost jobs on the ai-service side | ai-service **commits** the job row before returning `202 Accepted`. If the commit fails, it returns an error and backend retries. |
 | Recovery after restarts | Backend: a `PENDING` job whose claim timed out becomes due again; `SUBMITTED`/`PROCESSING` jobs are polled again. ai-service: on startup, jobs left `RUNNING` by the previous process are reset to `QUEUED`. |
 | No parallel processing of a job, and no duplicate results | Exactly **one** worker loop runs (one ai-service process); claims are persisted atomically. If a crash causes a job to be processed again, idempotent output makes the rerun harmless. |
@@ -422,7 +422,7 @@ RETURNING *;
 
 **No transaction — run the pipeline.** Progress (`current_step`) is written in separate, tiny transactions.
 
-**TX2 — persist results and finish (one transaction):** delete the video's existing `segments`, insert the new ones, and set `status = 'SUCCEEDED' WHERE id = :id AND status = 'RUNNING'`. On a pipeline error: `status = 'FAILED'` with `current_step` and a sanitized `error_message`.
+**TX2 — publish and finish (one transaction; *changed in step 2.12b*):** make the job's search index the active one of the video, if the rules allow it (Section 6.5), and set `status = 'SUCCEEDED' WHERE id = :id AND status = 'RUNNING'`. The index was built before, in a transaction of its own; no earlier index is deleted. On a pipeline error: `status = 'FAILED'` with `current_step` and a sanitized `error_message`.
 
 **Startup recovery:** before the worker loop starts, in one transaction:
 
@@ -436,16 +436,16 @@ Safe because, with a single worker, any job still `RUNNING` at startup must be o
 - **When.** Before the first job, and again after every database failure. Recovery runs in the worker's own thread, between two jobs, so it can never touch a job that is being processed.
 - **Attempts** (*changed in step 2.12a*). A job fails after `WORKER_MAX_ATTEMPTS` attempts in a row, 3 by default, in which not one new batch of an analysis was saved, or after `WORKER_MAX_TOTAL_ATTEMPTS` in all, 30 by default. So a long video that gets further each time is finished, and a mistake that makes useless progress for ever still ends. Parts of the visual evidence do not count as progress. Only a claim counts, never a recovery or a failed connection. If the connection breaks while a claim is committed and the claim was saved, it counts although nothing was processed. This is a known limitation: in the worst case a job fails with fewer real attempts than allowed. The other choice, not counting, could repeat a job without end.
 - **An outcome that may not have been saved** is kept in memory and saved again when the database is back, so the video is not processed twice and a permanent failure is not tried again. The save is conditional on `RUNNING`, so repeating it changes nothing if the first try succeeded. If the process ends before that, the outcome is lost and the job is processed again.
-- **At least once, not exactly once.** The processing of a video can run more than once: after a crash, or when the process ends before an outcome is saved. What is exactly one is the *result*: each transaction is conditional on the job's status, and results replace the earlier ones of the same video (idempotent persistence). So a step of the pipeline must have no lasting effect outside that transaction, or one that is safe to repeat.
+- **At least once, not exactly once.** The processing of a video can run more than once: after a crash, or when the process ends before an outcome is saved. What is exactly one is the *result*: each transaction is conditional on the job's status, and saving the same results or the same index again changes nothing (idempotent persistence). So a step of the pipeline must have no lasting effect outside that transaction, or one that is safe to repeat.
 - **An outcome that the database refuses for good** (invalid data, a violated constraint) is dropped, because it would block the queue. The job is recovered, and fails when its attempts are used up.
 
-**Idempotent output:** results replace all segments of the `video_id` atomically, so processing the same job twice yields the same rows, never duplicates.
+**Idempotent output** (*changed in step 2.12b*): an index has an identity, and the database allows each identity only once for a video. So processing the same job twice yields the same rows, never duplicates.
 
 ```mermaid
 stateDiagram-v2
     [*] --> QUEUED: intake committed - 202
     QUEUED --> RUNNING: TX1 claim
-    RUNNING --> SUCCEEDED: TX2 replace segments
+    RUNNING --> SUCCEEDED: TX2 publish the index
     RUNNING --> FAILED: pipeline error
     RUNNING --> QUEUED: startup recovery,<br/>attempts < max
     RUNNING --> FAILED: startup recovery,<br/>attempts >= max
@@ -527,7 +527,7 @@ sequenceDiagram
     Note over A: worker: TX1 claim · COMMIT<br/>no transaction open while processing
     A->>FS: read video (read-only)
     A->>A: probe → thumbnail → visual evidence → segments →<br/>visual embed → OCR → ASR → text embed
-    A->>DB: TX2: replace retrieval.segments<br/>+ index_jobs → SUCCEEDED
+    A->>DB: TX2: publish the search index<br/>+ index_jobs → SUCCEEDED
 
     loop poller, until terminal state
         D->>A: GET /v1/index-jobs/{jobId}
@@ -549,7 +549,7 @@ sequenceDiagram
 | 5 | **OCR** | on-screen text per segment | text detection + recognition, once per sampled frame (engine TBD); a segment gets the lines of the frames in it. Results below a confidence threshold are dropped; identical lines repeated across frames of the same segment are de-duplicated. Each recognized line keeps its `frame_ms`, so the text is tied to the segment's time range. |
 | 6 | **ASR** | timestamped transcript | speech-to-text model (TBD); skipped if no audio |
 | 7 | **Text alignment + embedding** | per segment: transcript text + vector, OCR text + vector | transcript words are assigned to overlapping segments; OCR lines are assigned by the time of their frame. Both use the same text-embedding model. |
-| 8 | **Persist** | rows in `retrieval.segments` | single transaction per video; re-indexing replaces rows for that `video_id` |
+| 8 | **Persist** | a search index with its rows in `retrieval.segments` | single transaction per index; re-indexing builds another index beside the earlier one, and then publishes it (Section 6.5) |
 
 Each step is a small class/function with a clear input/output, so it can be unit-tested and replaced independently. The job record stores the **current step**, so failures are diagnosable ("failed at OCR"). A step that fails fails the job; partial indexes are never written.
 
@@ -604,7 +604,7 @@ Each step is a small class/function with a clear input/output, so it can be unit
 
 *Required of the later steps:*
 
-- **Step 2.12 saves with the results** the segment length, the overlap and a version of the method. Without them, results made with other settings could not be recognized and replaced.
+- **Step 2.12b saves with the results** (built) the segment length, the overlap and a version of the method. Without them, results made with other settings could not be recognized and replaced.
 - **Overlapping time must not be processed twice** (Section 6.3).
 - **Saving in the middle (checkpoints)** was decided in step 2.11: evidence after each batch, segments only at the end (Section 6.4).
 
@@ -614,7 +614,7 @@ Each step is a small class/function with a clear input/output, so it can be unit
 
 ### 6.3 Evidence, segments and topics
 
-> **Status: approved on 2026-12-27.** The separation is binding. The segments (step 2.9) and the visual evidence (step 2.10) are built.
+> **Status: approved on 2026-12-27.** The separation is binding. The segments (step 2.9), the visual evidence (step 2.10) and the evidence in the segments (step 2.12b, Section 6.5) are built.
 
 Three things have a time in the video, and are easily mixed up. Each has its own purpose, and none decides the size of another:
 
@@ -626,7 +626,7 @@ Three things have a time in the video, and are easily mixed up. Each has its own
 
 Rules:
 
-- **Evidence belongs to the video and not to a segment.** It keeps its original time in milliseconds. A segment refers to the evidence whose time falls into it, so evidence in an overlap serves both segments.
+- **Evidence belongs to the video and not to a segment.** It keeps its original time in milliseconds. A segment gets the evidence whose time overlaps it, however briefly, so evidence in an overlap serves both segments. *Made precise in step 2.12b:* the time of a picture is not only the moment it was taken but all the time it was shown (Section 6.5).
 - **The segment length does not decide how often pictures are sampled.** That is a setting of its own.
 - **Each frame is decoded and each second of sound is transcribed once**, however much the segments overlap.
 - **Other segments or topics can be made from the same evidence**, without the video. Comparing segment lengths in Phase 4 depends on this: otherwise every comparison would run all models again.
@@ -781,7 +781,7 @@ The order is speech, on-screen text, visual vectors, one after the other in the 
 | Method | how the video is divided into batches, and the version of the method (`AUDIO_METHOD_VERSION`, `PICTURE_METHOD_VERSION`) |
 | Size of the vectors | a run cannot contain vectors of two sizes; the database refuses them |
 
-If one part changes, it is another run, and the earlier one stays as it is. So replacing a model repeats only its own analysis, results are never mixed, and models can be compared later. `job_analyses` says which run a job has used, and how it ended; a run that a job refers to cannot be deleted. Which results are the active ones of the product is decided in step 2.12b. Nothing removes old runs yet (step 2.18). A newer ffmpeg does not repeat the speech; for that, `AUDIO_METHOD_VERSION` is raised.
+If one part changes, it is another run, and the earlier one stays as it is. So replacing a model repeats only its own analysis, results are never mixed, and models can be compared later. `job_analyses` says which run a job has used, and how it ended; a run that a job refers to cannot be deleted. Which results are the active ones of the product is decided by the active index (Section 6.5). *Since step 2.12b* the SHA-256 of the whole video is part of the identity of every run, also of text and vectors, so that an index has only results of one and the same file. Nothing removes old runs yet (step 2.18). A newer ffmpeg does not repeat the speech; for that, `AUDIO_METHOD_VERSION` is raised.
 
 **Saving a batch** is one transaction (`DatabaseAnalysisResults.save_batch`):
 
@@ -850,10 +850,73 @@ A job without models ends as `SUCCEEDED`, as before. This means that the job is 
 
 **Required of the later steps:**
 
-- *Step 2.12b:* the segments, and which index of a video is active. Decided: an explicit reference to it, so that a failed new index leaves the earlier one active and a way back exists. Only runs with `is_simulated = false` may become active. `segments` has one `model_version` for all kinds; the runs replace it. Its rule that a video has each time range only once (`segments_video_time_range_key`) does not allow two indexes of one video side by side, so it has to change. The seconds without pictures are saved with the job and not with the run, so an index has to lead to them too.
 - *Step 2.17:* the backend can call a video failed whose earlier index still works.
 - *Phase 3:* a word on the border of two batches can be cut in two. `AudioClip` has its own times, apart from those of its batch, so that a clip can begin earlier and the words in the overlap can be assigned by their time. An adapter has to bring a model's answer into the agreed form (blank text, times slightly after the end) and to raise `TemporaryProcessingError` when the memory is full. A model cannot be interrupted within a batch, so a batch must be short.
 - *Phase 3, vectors:* pgvector keeps numbers with about 7 digits (`float32`), and the check of an answer looks at Python's more exact ones. Tried on 2026-12-28: a vector of eight times 1e-46 passes the check and is stored as zeros, and with 1e-25 or 1e20 the cosine distance is "not a number", so such a picture could never be compared. Usual vectors, with a length near 1, are not affected. Before the first real model, the check has to look at the converted numbers and at the length of the vector.
+
+### 6.5 Search index: segments with their evidence, and which index is active (step 2.12b)
+
+> **Status: built in Phase 2, step 2.12b.** Nothing searches yet (Phase 3). The running service has no model, so it analyses nothing and builds no index.
+
+A **search index** is one set of segments of one video, with the settings and the analyses it was made from. It never changes. Other results or settings give another index beside it. The **active index** of a video is the one that a search has to use.
+
+| Part (`app/`) | Knows | Does not know |
+|---|---|---|
+| `indexing/segment_content.py` | which evidence belongs to which segment | the database, jobs |
+| `indexing/search_index.py` | when two indexes are the same, and which one may replace the active one | SQL |
+| `indexing/index_step.py` | the order: build, publish | SQL, the rules |
+| `repositories/search_index_repository.py` | SQL and locks | the rules |
+| `jobs/worker.py` | the status of the job, which only it decides | what an index is: it calls `finish` of its processor |
+
+**Which evidence a segment gets**
+
+- **Spoken parts** that overlap the segment, whole, in the order of time.
+- **Pictures** whose time from `time_ms` to `observed_until_ms` overlaps it. A slide that stays for a minute is kept only once, at its beginning; by that moment alone, the later segments would have no picture. In an experiment with a still slide, that were 11 of 15 segments.
+- **Not** where every second of the overlap is missing: then nobody knows what was shown. The second in which the picture was taken always counts as seen.
+- **No minimum length.** Every kept picture is at least in the segment of its own time, so a short event that was seen is not lost here. A test holds this rule.
+- **On-screen text** of these pictures. The same line is taken once for each segment, with the time of the first picture that shows it. This time can be before the segment.
+- **The vector** is the mean of the vectors of these pictures, calculated by PostgreSQL. It is empty if there is none, or if the vectors cancel each other: zeros have no direction and could not be compared.
+
+**Building** is one transaction: the index, the runs it uses and all segments. There is no state "being built", because nobody can see a part. Only the analyses of the job itself are used, and each must have ended. If no analysis has a result, there is no index. If the video has an index with the same identity already, that one is used. The identity contains the version of the method, the segment settings, the SHA-256 and the duration of the video, the times of the pictures, the missing seconds, and the outcome and run of every analysis.
+
+**Publishing** happens later, in the transaction in which the job succeeds. So a job never succeeds without the decision about its index, and an index is never active for a job that did not succeed. `job_indexes` keeps the outcome:
+
+| Outcome | Active index afterwards |
+|---|---|
+| `PUBLISHED` | the one of this job |
+| `NEWER_JOB_PUBLISHED`: a job that was accepted later has published already | unchanged |
+| `WOULD_LOSE_ANALYSIS`: the active index has a completed analysis that this one lacks | unchanged |
+| `SIMULATED`: made from simulated results. Only in tests | unchanged |
+| `NOTHING_ANALYSED`: there is no index | unchanged |
+
+- **The job is `SUCCEEDED` in every case.** So its status does not say whether a video can be searched.
+- **Which job is newer** is decided by `accepted_order`, a number that the database gives, and not by the clock, which can go back.
+- **Only a job that has published stops older ones.** A newer one that was refused does not.
+- **"Active" means the last one that was completed, not the best one.** Quality is not measured here.
+- **The earlier index stays.** Going back to it is possible in the data, but there is no function for it.
+
+**Two jobs at the same time.** Today one worker runs, but the rule does not depend on it. The first index of a video is inserted, and a second job waits for that insert. Otherwise the row of the active index is locked, and only then, *in statements of their own*, the other values are read. An experiment showed why: a statement that waits for a lock still sees the other tables as they were before it waited, and the older job won.
+
+**What PostgreSQL itself refuses:** an index with a run of another video, another content of the file, another kind, a missing batch, or with simulated and real runs together; a simulated index as the active one; two active indexes of one video; the same index twice; and deleting a run, a job or an index that is in use.
+
+*Measured on the developer's Mac with made-up data:* 12 hours with 21,600 pictures, 324,000 lines of text, 108,000 spoken parts and vectors of 768 numbers are built in 2.6 s (5,400 segments), and in 6.2 s with the most demanding settings (43,199 segments). Publishing took 14 to 26 ms.
+
+*Limits:*
+
+- What step 2.10 did not keep cannot be found here either: an event between two looks, or some of the fast changes in a moving video.
+- A picture stands for its whole time, although it is not known that nothing changed between two looks.
+- The mean vector mixes different pictures of one segment. Whether this is good enough is measured in Phases 3 and 4; the vector of each picture stays saved.
+- **Known defect of step 2.10, to be corrected on its own:** a second can be noted as missing although it was seen. It happens if two parts of the evidence (Section 6.3) meet in the middle of a second whose only pictures come after the border, so at most once in every ten minutes, and mostly in videos with few pictures per second. No kept picture is lost. But the second is reported as unknown, and it counts towards the limit of missing seconds: in an experiment, a video with five damaged seconds in a row, which is accepted, failed for good because of the false sixth. Until it is corrected, the number of missing seconds is no reliable measurement.
+- If the file of a video were replaced by one with fewer kinds of evidence, for example without sound, the index of the old content would stay active (`WOULD_LOSE_ANALYSIS`). The backend never replaces a file.
+- Old indexes and runs are not removed yet (step 2.18).
+- That an index has all its segments follows from the single transaction. The database has no rule that would notice a missing one.
+
+**Required of the later steps:**
+
+- *Step 2.12c:* vectors of text are calculated and saved before the index is built, and enter its identity as one more part; `SEGMENT_METHOD_VERSION` is raised.
+- *Step 2.17:* the API has to say whether a video has an active index, and the interface may not say "Ready" only because a job has succeeded.
+- *Step 2.18:* the clean-up may only remove an index that is not active, and has to delete in the order that the foreign keys demand.
+- *Phase 3:* a search reads the active index only. It has to check that the vectors of an index come from the model of the question: vectors of another model with the same size give no error, only wrong results. An analysis that is missing is reported as "not analysed" and never as "not found".
 
 ---
 
@@ -1072,7 +1135,7 @@ flowchart LR
 | Schema | Owner (only writer) | Tables (initial) | Migrations |
 |--------|---------------------|------------------|-----------|
 | `core` | backend | `videos`, `ingestion_jobs` | Flyway (in backend) |
-| `retrieval` | ai-service | `index_jobs`, `segments`, `thumbnails`, `visual_evidence`, `analysis_runs`, `spoken_parts`, `picture_texts`, `picture_vectors`, `job_analyses` | Alembic (in ai-service) |
+| `retrieval` | ai-service | `index_jobs`, `thumbnails`, `visual_evidence`, `analysis_runs`, `spoken_parts`, `picture_texts`, `picture_vectors`, `job_analyses`, `search_indexes`, `index_analyses`, `active_indexes`, `job_indexes`, `segments` | Alembic (in ai-service) |
 
 - Each service connects with its **own DB user** that has write access only to its schema.
 - **No cross-schema joins or foreign keys.** Services refer to each other's data only by `video_id` / `job_id` (UUIDs), and talk through REST.
@@ -1102,7 +1165,6 @@ erDiagram
         timestamptz created_at
         timestamptz updated_at
     }
-    INDEX_JOBS ||--o{ SEGMENTS : produces
     INDEX_JOBS {
         uuid id PK "same jobId from backend"
         uuid video_id "logical ref, no FK"
@@ -1120,6 +1182,7 @@ erDiagram
         int_array evidence_missing_seconds
         int attempts_without_progress
         text video_sha256
+        bigint accepted_order UK "given by the database"
     }
     INDEX_JOBS ||--o| THUMBNAILS : has
     THUMBNAILS {
@@ -1140,6 +1203,7 @@ erDiagram
     ANALYSIS_RUNS |o--o{ JOB_ANALYSES : "is used by"
     JOB_ANALYSES {
         uuid job_id PK, FK
+        uuid video_id FK "that of the job and of the run"
         text kind PK
         int sound_track PK
         bigint run_id FK "empty if there was nothing to analyse or no model"
@@ -1148,6 +1212,7 @@ erDiagram
     ANALYSIS_RUNS {
         bigint id PK
         uuid video_id "logical ref, no FK"
+        text video_sha256 "empty for old rows"
         text kind
         int sound_track
         text source "SHA-256 of what was analysed"
@@ -1159,6 +1224,7 @@ erDiagram
         int dimensions "only for vectors"
         int batch_count
         int batches_done
+        boolean is_complete "calculated by the database"
         int_array missing_seconds
     }
     ANALYSIS_RUNS ||--o{ SPOKEN_PARTS : has
@@ -1183,9 +1249,51 @@ erDiagram
         int dimensions FK
         vector embedding
     }
+    INDEX_JOBS ||--o{ SEARCH_INDEXES : builds
+    SEARCH_INDEXES {
+        bigint id PK
+        uuid video_id FK
+        text video_sha256
+        text identity "unique for each video"
+        boolean is_simulated
+        uuid job_id FK
+        int segment_length_ms
+        int segment_overlap_ms
+        int method_version
+        int_array missing_picture_seconds
+    }
+    SEARCH_INDEXES ||--|{ INDEX_ANALYSES : "is made from"
+    ANALYSIS_RUNS |o--o{ INDEX_ANALYSES : "is used by"
+    INDEX_ANALYSES {
+        bigint index_id PK, FK
+        text kind PK
+        int sound_track PK
+        text outcome
+        bigint run_id FK "empty if there is no result"
+        uuid video_id FK
+        text video_sha256 FK
+        boolean is_simulated FK
+        boolean run_is_complete FK "always true"
+    }
+    SEARCH_INDEXES ||--o| ACTIVE_INDEXES : "can be"
+    ACTIVE_INDEXES {
+        uuid video_id PK
+        bigint index_id FK
+        uuid job_id FK "has published it"
+        boolean is_simulated FK "always false"
+    }
+    INDEX_JOBS ||--o| JOB_INDEXES : has
+    SEARCH_INDEXES |o--o{ JOB_INDEXES : "is used by"
+    JOB_INDEXES {
+        uuid job_id PK, FK
+        uuid video_id FK
+        bigint index_id FK "empty if nothing was analysed"
+        text outcome "empty until the job ends"
+    }
+    SEARCH_INDEXES ||--|{ SEGMENTS : has
     SEGMENTS {
         bigint id PK
-        uuid video_id "logical ref, no FK"
+        bigint index_id FK
         int start_ms
         int end_ms
         vector visual_embedding
@@ -1195,8 +1303,7 @@ erDiagram
         text ocr_text
         tsvector ocr_tsv
         vector ocr_embedding
-        jsonb ocr_lines "frame_ms, text, confidence"
-        text model_version
+        jsonb ocr_lines "time_ms, text, confidence"
     }
 ```
 
@@ -1207,7 +1314,7 @@ erDiagram
 - `core.ingestion_jobs (status, next_attempt_at)` — dispatcher scan.
 - `core.ingestion_jobs (video_id, created_at DESC)` — a video's latest job, and the foreign key (PostgreSQL does not index referencing columns automatically).
 - `retrieval.index_jobs (status, created_at)` — worker claim.
-- `retrieval.segments (video_id, start_ms, end_ms)`, unique — replace-on-reindex and filtering; it starts with `video_id`, so a separate index is not needed.
+- `retrieval.segments (index_id, start_ms, end_ms)`, unique — all segments of one search index; it starts with `index_id`, so a separate index is not needed.
 - GIN indexes on `transcript_tsv` and `ocr_tsv` — full-text search.
 
 **`core` constraints (Flyway `V1__create_videos.sql`, `V2__create_ingestion_jobs.sql`):**
@@ -1259,7 +1366,7 @@ The database repeats the application's validation as a last line of defence, so 
 **`retrieval` constraints (Alembic `0001_create_index_jobs.py`, `0002_create_segments.py`, Phase 2 step 2.1):**
 
 - `index_jobs`: the primary key is the backend's job id. `storage_key` follows the same format rule as `core.videos`; `status` is one of the four known values; `attempts >= 0`; a `RUNNING` job has a `started_at`; `error_message` has at most 2000 characters.
-- `segments`: `start_ms >= 0` and `end_ms > start_ms`; a video cannot have the same time range twice, while ranges may overlap; `model_version` is required, so results of stand-ins can be told from real ones.
+- `segments`: `start_ms >= 0` and `end_ms > start_ms`; an index cannot have the same time range twice, while ranges may overlap. *Changed in step 2.12b (`0007_create_search_indexes.py`):* segments belong to a search index and not directly to a video, and `model_version` is gone, because the runs of the index say more.
 - The three `vector` columns have no fixed size, because it depends on the models chosen in Phase 3 (decided 2026-12-27). pgvector can build an index only over vectors of one size, so the size is fixed when the models are chosen.
 - The two `tsvector` columns are generated by PostgreSQL with the `simple` configuration: words are kept as they are, in any language, so "rotation" does not find "rotations". It is reviewed by measurement in Phase 3.
 - `REVOKE ALL ... FROM PUBLIC` on both tables; `backend_app` has no `USAGE` on schema `retrieval`.
@@ -1267,9 +1374,9 @@ The database repeats the application's validation as a last line of defence, so 
 
 **Notes:**
 
-- `ocr_lines` keeps per-frame OCR detail (with `frame_ms`) for debugging and possible finer-grained highlighting later; search uses the aggregated `ocr_text` / `ocr_tsv` / `ocr_embedding`.
+- `ocr_lines` keeps each different line of a segment with the time of the first picture that shows it (`time_ms`) and its confidence; every line of every picture stays in `picture_texts`. Search uses the aggregated `ocr_text` / `ocr_tsv` / `ocr_embedding`.
 - `transcript_embedding` and `ocr_embedding` may be `NULL` (no speech / no on-screen text); such segments are simply absent from that modality's ranked list.
-- Vector dimensions depend on the chosen encoders and are fixed per `model_version`. Changing encoders means re-indexing.
+- Vector dimensions depend on the chosen encoders and are saved with each run. Changing encoders means another run and another index.
 - Vector indexes (HNSW/IVFFlat in pgvector) are added once data volume makes exact search slow — measured, not assumed.
 - Full-text configuration (language) is an open decision; `simple` is a safe default for mixed-language OCR text.
 

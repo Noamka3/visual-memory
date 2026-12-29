@@ -71,7 +71,7 @@ class MadeUpStage:
         self._missing = missing
 
     def provenance(self, video: VideoToAnalyse) -> Provenance:
-        return Provenance(self.identity, method="three", source="made up")
+        return Provenance(self.identity, method="three", source="made up", video_sha256="0" * 64)
 
     def count_batches(self, video: VideoToAnalyse) -> int:
         return 3
@@ -216,7 +216,8 @@ def test_everything_that_changes_the_batches_is_part_of_the_identity(tmp_path: P
     other_pictures = replace(video, pictures_sha256="c" * 64)
     for stage in (text, vectors):
         assert stage.provenance(other_pictures) != stage.provenance(video)
-        assert stage.provenance(other_video) == stage.provenance(video), "only the pictures matter"
+        # The pictures are the same, but an index may only have results of one and the same file.
+        assert stage.provenance(other_video) != stage.provenance(video)
 
     other_batches = [
         SpeechStage(FakeSpeechRecognizer(), NoSound(), batch_ms=1000).provenance(video),

@@ -15,18 +15,31 @@ from pathlib import Path
 
 import pytest
 from alembic import command
-from sqlalchemy import text
+from sqlalchemy import func, select, text
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.db.engine import create_application_engine, create_db_engine
 from app.db.migrations import MIGRATION_SEARCH_PATH
+from app.db.models import IndexAnalysisRow, JobIndexRow, SearchIndexRow, SegmentRow
 from app.indexing.analysis_results import AnalysisKind
+from app.indexing.search_index import IndexOutcome, SegmentSettings
 from app.jobs.index_job import INTERRUPTED_TOO_OFTEN, IndexJob, JobStatus
 from app.jobs.worker import IndexJobWorker
+from app.repositories.search_index_repository import SearchIndexRepository
 from tests.fakes.models import FakeTextDetector
 from tests.integration.conftest import DATABASE_NAME, SERVICE_ROOT, IsolatedDatabase, alembic_config, started_database
-from tests.integration.crashing_worker import AFTER_AN_ANALYSIS, AFTER_COMMIT, BEFORE_COMMIT, NOWHERE
+from tests.integration.crashing_worker import (
+    AFTER_AN_ANALYSIS,
+    AFTER_BUILDING,
+    AFTER_COMMIT,
+    AFTER_THE_END,
+    BEFORE_BUILDING,
+    BEFORE_COMMIT,
+    NOWHERE,
+    WHILE_BUILDING,
+    WHILE_PUBLISHING,
+)
 from tests.integration.test_analysis import (
     SPEECH,
     TEXT,
@@ -87,6 +100,16 @@ def assert_the_same_as_without_a_crash(service: Service, job: IndexJob, video: P
         assert service.results.evidence(job.id, kind) == service.results.evidence(undisturbed.id, kind)
         [only_run] = service.results.runs_of_video(job.video_id, kind)
         assert only_run.batches_done == only_run.batch_count == BATCHES[kind]
+    assert_one_active_index(service, job)
+    assert service.segments(job) == service.segments(undisturbed)
+
+
+def assert_one_active_index(service: Service, job: IndexJob) -> None:
+    with service.sessions() as session:
+        [only_index] = session.scalars(select(SearchIndexRow.id).where(SearchIndexRow.video_id == job.video_id))
+    assert service.index_outcome(job) == IndexOutcome.PUBLISHED
+    assert service.active_index(job) == (only_index, job.id)
+    assert len(service.segments(job)) == 3
 
 
 @pytest.mark.parametrize(
@@ -122,6 +145,75 @@ def test_a_killed_worker_loses_at_most_the_batch_it_was_working_on(
     assert worker.model_calls() == {kind: BATCHES[kind] + repeated[kind] for kind in AnalysisKind}
     assert stored(service.sessions, job).attempts == 2
     assert_the_same_as_without_a_crash(service, job, video)
+
+
+@pytest.mark.parametrize(
+    ("place", "is_built"),
+    [(BEFORE_BUILDING, False), (WHILE_BUILDING, False), (AFTER_BUILDING, True), (WHILE_PUBLISHING, True)],
+)
+def test_a_worker_that_is_killed_around_the_index_leaves_all_of_it_or_nothing(
+    service: Service,
+    worker: WorkerProcess,
+    video: Path,  # noqa: F811
+    place: str,
+    is_built: bool,
+) -> None:
+    job = service.add(video)
+
+    assert worker.run(place) == KILLED
+
+    rows = {SearchIndexRow: 1, IndexAnalysisRow: 3, SegmentRow: 3, JobIndexRow: 1}
+    assert {table: count(service, table) for table in rows} == (rows if is_built else dict.fromkeys(rows, 0))
+    assert service.active_index(job) is None, "not active before the job has succeeded"
+    assert stored(service.sessions, job).status == JobStatus.RUNNING
+
+    assert worker.run() == 0
+    assert worker.model_calls() == BATCHES, "no model was asked again"
+    assert_the_same_as_without_a_crash(service, job, video)
+
+
+def count(service: Service, table: type) -> int:
+    with service.sessions() as session:
+        return session.scalar(select(func.count()).select_from(table))
+
+
+def test_a_worker_that_is_killed_right_after_the_end_has_finished_the_job(
+    service: Service,
+    worker: WorkerProcess,
+    video: Path,  # noqa: F811
+) -> None:
+    job = service.add(video)
+
+    # The first call comes before any job, and the second one ends this job.
+    assert worker.run(AFTER_THE_END, 2) == KILLED
+
+    assert_one_active_index(service, job)
+    assert (stored(service.sessions, job).status, stored(service.sessions, job).attempts) == (JobStatus.SUCCEEDED, 1)
+    assert worker.run() == 0
+    assert_one_active_index(service, job)
+
+
+@pytest.mark.parametrize("place", [WHILE_BUILDING, AFTER_BUILDING, WHILE_PUBLISHING])
+def test_the_earlier_index_stays_active_while_a_new_one_is_interrupted(
+    service: Service,
+    worker: WorkerProcess,
+    video: Path,  # noqa: F811
+    place: str,
+) -> None:
+    service.pretend_that_the_models_are_real()
+    # Other segments than those of the worker process, so the second job needs an index of its own.
+    service.segment_settings = SegmentSettings(5000, 0)
+    first = service.add(video)
+    service.attempt()
+    before, segments_before = service.active_index(first), service.segments(first)
+    second = service.add(video, first.video_id)
+
+    assert worker.run(place) == KILLED
+    assert (service.active_index(first), service.segments(first)) == (before, segments_before)
+
+    assert worker.run() == 0
+    assert service.active_index(first)[1] == second.id
+    assert service.segments(first) == segments_before, "the way back exists"
 
 
 def test_a_job_that_gets_further_survives_more_crashes_than_attempts_without_progress(
@@ -225,6 +317,7 @@ def test_a_crash_of_postgresql_loses_no_saved_batch(
                 assert own_database.container.exec(["bash", "-c", f"kill -9 {pid}"]).exit_code == 0
 
     service.text = FakeTextDetector(before_call=kill_a_server_process)
+    service.pretend_that_the_models_are_real()
     analysis = service.analysis()
     worker = IndexJobWorker(service.sessions, service.pipeline(analysis), retry_delay_seconds=0)
 
@@ -235,6 +328,40 @@ def test_a_crash_of_postgresql_loses_no_saved_batch(
     wait_until(is_finished)
 
     assert calls(service) == {SPEECH: 3, TEXT: 4, VECTORS: 3}
+    assert_the_same_as_without_a_crash(service, job, video)
+    engine.dispose()
+
+
+def test_a_crash_of_postgresql_while_the_index_is_built_leaves_no_part_of_it(
+    own_database: IsolatedDatabase,
+    video: Path,  # noqa: F811
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    engine = create_application_engine(own_database.ai_settings())
+    service = Service(sessionmaker(engine), tmp_path)
+    service.pretend_that_the_models_are_real()
+    job = service.add(video)
+    add_segments = SearchIndexRepository.add_segments
+    crashes = []
+
+    def kill_postgresql_once(repository: SearchIndexRepository, *arguments: object) -> None:
+        add_segments(repository, *arguments)
+        if not crashes:
+            pid = repository._session.scalar(text("SELECT pg_backend_pid()"))
+            crashes.append(own_database.container.exec(["bash", "-c", f"kill -9 {pid}"]).exit_code)
+
+    monkeypatch.setattr(SearchIndexRepository, "add_segments", kill_postgresql_once)
+    worker = IndexJobWorker(service.sessions, service.pipeline(service.analysis()), retry_delay_seconds=0)
+
+    def is_finished() -> bool:
+        worker.run_once()
+        return status_if_reachable(service, job) == JobStatus.SUCCEEDED
+
+    wait_until(is_finished)
+
+    assert crashes == [0]
+    assert calls(service) == BATCHES
     assert_the_same_as_without_a_crash(service, job, video)
     engine.dispose()
 
