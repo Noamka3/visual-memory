@@ -114,3 +114,34 @@ def test_the_seconds_with_pictures_are_remembered() -> None:
     timeline.finish()
 
     assert timeline.seconds_with_pictures == {0, 2, 7}
+
+
+@pytest.mark.parametrize(
+    ("printed", "time_ms"), [("9.0045", 9005), ("1024.9995", 1_025_000), ("1024.999499", 1_024_999), ("7.0", 7000)]
+)
+def test_half_a_millisecond_is_rounded_up_like_ffmpeg_does(printed: str, time_ms: int) -> None:
+    """Python rounds a half to the even number, and 1024.9995 * 1000 is slightly less than it should be."""
+    timeline = PacketTimeline({PICTURE}, PICTURE)
+    timeline.add_output(f"0,{printed},1.0,K__\n".encode())
+    timeline.finish()
+
+    assert (timeline.last_picture_ms, timeline.seconds_with_pictures) == (time_ms, {time_ms // 1000})
+
+
+def test_what_was_trimmed_off_does_not_belong_to_the_video() -> None:
+    """An MP4 can still contain it. ffprobe marks these packets with D, for "discard"."""
+    timeline = PacketTimeline({PICTURE}, PICTURE)
+    timeline.add_output(b"0,0.0,1.0,K__\n0,1.0,1.0,___\n0,2.0,1.0,_D_\n0,9.0,1.0,KD_\n")
+    timeline.finish()
+
+    assert (timeline.end_ms(), timeline.last_picture_ms, timeline.seconds_with_pictures) == (2000, 1000, {0, 1})
+
+
+def test_a_picture_belongs_to_the_second_of_its_time_in_whole_milliseconds() -> None:
+    """ffmpeg reports the picture at 1.9996 s with the time 2000, so nothing is expected in second 1."""
+    timeline = PacketTimeline({PICTURE}, PICTURE)
+    timeline.add_output(b"0,1.9996,0.1\n0,3.9994,0.1\n")
+    timeline.finish()
+
+    assert timeline.seconds_with_pictures == {2, 3}
+    assert timeline.last_picture_ms == 3999

@@ -18,7 +18,8 @@ from app.indexing.frame_extractor import ExtractionError, FrameExtractor
 from app.indexing.frame_selection import ChosenPicture, SelectionRule, choose_pictures
 from app.indexing.jpeg import read_jpeg_size
 from app.indexing.missing_seconds import MAX_MISSING_IN_A_ROW, MAX_MISSING_SHARE, is_too_much_missing
-from app.indexing.video_facts import VideoFacts
+from app.indexing.packet_timeline import PacketTimeline
+from app.indexing.video_facts import MAX_DURATION_MS, VideoFacts
 from app.indexing.video_files import VIDEO_CHANGED, SourceVideo
 from app.indexing.video_probe import VideoProbe
 from app.jobs.errors import JobNotRunningError, ProcessingError, TemporaryProcessingError
@@ -29,9 +30,13 @@ from app.repositories.visual_evidence_repository import VisualEvidence, VisualEv
 
 logger = logging.getLogger(__name__)
 
-# To be raised whenever the same settings would give other pictures than before.
-ALGORITHM_VERSION = 1
+# To be raised whenever the same settings would give other pictures than before. 2: since then every part
+# ends with a whole second, ffmpeg begins to read earlier, and the last picture is always included.
+ALGORITHM_VERSION = 2
 PART_MS = 10 * 60 * 1000
+# A video can store pictures in another order than it shows them. H.264 and H.265 allow this over a
+# distance of at most 16 pictures.
+MAX_REORDERED_PICTURES = 16
 
 NOT_DECODABLE = "Part of the video could not be read."
 TOO_LARGE = "The pictures of the video need too much storage."
@@ -86,8 +91,10 @@ class EvidenceStep:
         video = source.file
         settings = f"{self._settings} file={source.state}"
         try:
-            seconds_with_pictures = self._find_seconds_with_pictures(video, facts, stop_requested)
-            job = self._prepare(job, facts, settings)
+            packets = self._scan_packets(video, facts, stop_requested)
+            seconds_with_pictures = packets.seconds_with_pictures
+            facts = with_the_last_picture(facts, packets.last_picture_ms)
+            job = self._prepare(replace(job, duration_ms=facts.duration_ms), facts, settings)
             while job.evidence_until_ms < facts.duration_ms:
                 job = self._finish_part(job, video, facts, seconds_with_pictures, stop_requested)
             return self._confirm_the_video(job, source, facts, stop_requested)
@@ -158,7 +165,7 @@ class EvidenceStep:
         self._files.remove(job.id, self._files.times(job.id))
         return job
 
-    def _find_seconds_with_pictures(self, video: Path, facts: VideoFacts, stop_requested: Event) -> set[int]:
+    def _scan_packets(self, video: Path, facts: VideoFacts, stop_requested: Event) -> PacketTimeline:
         """Also notices a file that was cut off, because it ends before the end it states."""
         try:
             packets = self._probe.scan_packets(video, facts, stop_requested)
@@ -169,7 +176,7 @@ class EvidenceStep:
         accepted_ms = min(MAX_MISSING_IN_A_ROW * 1000, 1000 + MAX_MISSING_SHARE * facts.duration_ms)
         if missing_ms > accepted_ms:
             raise ExtractionError
-        return packets.seconds_with_pictures
+        return packets
 
     def _finish_part(
         self,
@@ -180,7 +187,7 @@ class EvidenceStep:
         stop_requested: Event,
     ) -> IndexJob:
         start_ms = job.evidence_until_ms
-        end_ms = min(start_ms + PART_MS, facts.duration_ms)
+        end_ms = _end_of_part(start_ms, facts.duration_ms)
         incoming = self._files.new_incoming_dir(job.id)
 
         def check_resources() -> None:
@@ -189,10 +196,18 @@ class EvidenceStep:
 
         check_resources()
         different = self._extractor.extract(
-            video, facts, (start_ms, end_ms), incoming, self._part_timeout_seconds, stop_requested, check_resources
+            video,
+            facts,
+            (start_ms, end_ms),
+            where_to_begin_reading(start_ms, facts, seconds_with_pictures),
+            incoming,
+            self._part_timeout_seconds,
+            stop_requested,
+            check_resources,
         )
         check_resources()
-        expected = {second for second in seconds_with_pictures if start_ms <= second * 1000 < end_ms}
+        first_second = start_ms // 1000
+        expected = {second for second in seconds_with_pictures if first_second <= second and second * 1000 < end_ms}
         missing = expected - different.seconds_seen
         all_missing = tuple(sorted({*job.evidence_missing_seconds, *missing}))
         # A picture that was seen and not kept, because it showed nothing new, is not missing.
@@ -255,6 +270,41 @@ class EvidenceStep:
         with self._sessions.begin() as session:
             _save_job(session, job)
         return job
+
+
+def with_the_last_picture(facts: VideoFacts, last_picture_ms: int) -> VideoFacts:
+    """Lets the video end after its last picture has appeared.
+
+    The recording of a browser can state as its end the moment in which the last picture appears. Then
+    this picture would not belong to the video, and would be lost.
+    """
+    after_the_last_picture = min(last_picture_ms + 1, MAX_DURATION_MS)
+    return replace(facts, duration_ms=max(facts.duration_ms, after_the_last_picture))
+
+
+def _end_of_part(start_ms: int, duration_ms: int) -> int:
+    """Always a whole second, except at the end of the video.
+
+    Otherwise a second could be divided between two parts, and count as missing in the one that has no
+    picture of it.
+    """
+    whole_seconds = (start_ms + PART_MS) // 1000
+    return min(whole_seconds * 1000, duration_ms)
+
+
+def where_to_begin_reading(start_ms: int, facts: VideoFacts, seconds_with_pictures: set[int]) -> int:
+    """So far before the part that ffmpeg cannot miss its first pictures.
+
+    ffmpeg can only begin at a key frame, and chooses it by the order in which the pictures are stored. If
+    it is told to begin at the part itself, it can choose a key frame inside the part. The distance is
+    counted in pictures and not in time, because a still screen can have a minute between two pictures.
+    """
+    earlier_seconds = sorted(second for second in seconds_with_pictures if second * 1000 < start_ms)
+    if len(earlier_seconds) <= MAX_REORDERED_PICTURES:
+        return facts.start_ms
+    # Each of these seconds has at least one picture.
+    first_second = earlier_seconds[-MAX_REORDERED_PICTURES - 1]
+    return max(facts.start_ms, first_second * 1000)
 
 
 def _save_job(session: Session, job: IndexJob) -> None:

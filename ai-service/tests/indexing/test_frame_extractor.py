@@ -13,7 +13,7 @@ from app.indexing.jpeg import read_jpeg_size
 from app.indexing.picture_quality import GreyPicture
 from app.indexing.video_facts import VideoFacts
 from app.indexing.video_probe import VideoProbe
-from tests.indexing.media import ffmpeg
+from tests.indexing.media import ffmpeg, make_video_with_times
 from tests.indexing.pictures import HEIGHT, WIDTH, make_video_of, plain, slide
 
 # Picture n of ten in a second has the grey level 16 + 3.6n, so a picture tells its own number.
@@ -34,7 +34,7 @@ def extract(
     directory.mkdir(exist_ok=True)
     extractor = FrameExtractor(find_required_program("ffmpeg"), look_ms, max_side)
     return extractor.extract(
-        video, facts, part or (facts.start_ms, facts.duration_ms), directory, 60, Event(), no_check
+        video, facts, part or (facts.start_ms, facts.duration_ms), facts.start_ms, directory, 60, Event(), no_check
     )
 
 
@@ -57,6 +57,32 @@ def number_shown(picture: Path) -> int:
 
 
 # --- The clock -------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("first_time", [0, 0.0004, 0.4004, 0.5])
+@pytest.mark.parametrize("shift", [-0.0006, -0.0004, 0, 0.0004])
+def test_a_picture_right_at_the_border_of_two_parts_is_in_exactly_one_of_them(
+    tmp_path: Path, first_time: float, shift: float
+) -> None:
+    """ffmpeg cuts at the exact time of the file, and the parts are given in whole milliseconds."""
+    video = make_video_with_times(tmp_path / "v.mp4", [first_time, 1, 2, 3 + shift, 4, 5])
+    facts = facts_of(video)
+    whole = extract(video, tmp_path / "whole")
+
+    before = extract(video, tmp_path / "before", (facts.start_ms, 3000))
+    after = extract(video, tmp_path / "after", (3000, facts.duration_ms))
+
+    assert len(whole.files) == 6
+    assert [*before.files, *after.files] == list(whole.files)
+
+
+def test_a_part_begins_with_a_picture_although_the_same_one_was_shown_right_before(tmp_path: Path) -> None:
+    """The picture at 2.999 s is read too. It must not make the one at 3 s look like a repetition."""
+    video = make_video_with_times(tmp_path / "v.mp4", [0, 1, 2, 2.999, 3, 4, 5], picture="smptebars")
+
+    after = extract(video, tmp_path / "after", (3000, 6000))
+
+    assert list(after.files) == [3000]
 
 
 @pytest.mark.parametrize("ending", ["mp4", "webm"])

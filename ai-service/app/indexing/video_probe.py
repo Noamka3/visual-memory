@@ -42,7 +42,7 @@ FACTS = (
     ":stream=index,codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate,channels,duration"
     ":stream_disposition=attached_pic:stream_side_data=rotation:stream_tags=language"
 )
-PACKET_TIMES = "packet=stream_index,pts_time,duration_time"
+PACKET_TIMES = "packet=stream_index,pts_time,duration_time,flags"
 
 # ffprobe reports a problem of the system as its negative errno. A damaged file has other codes.
 TEMPORARY_ERRORS = {-errno.EIO, -errno.ENOMEM, -errno.EMFILE, -errno.ENFILE, -errno.EACCES, -errno.EAGAIN}

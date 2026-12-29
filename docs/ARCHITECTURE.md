@@ -654,7 +654,7 @@ All times in the system are those of the **file's own clock**: duration, segment
 
 #### Visual evidence as built (step 2.10)
 
-ffmpeg reads the video once, in parts of ten minutes:
+ffmpeg reads the video once, in parts of ten minutes. Every part ends with a whole second, except the last one, which ends with the video (*changed on 2026-12-29*). So no second is divided between two parts.
 
 1. **Look** at the first picture of every half second (`EVIDENCE_LOOK_MS`), with its own time.
 2. **Different or not:** `mpdecimate` compares it with the last different one, in squares of 8 x 8 points. It differs if one square differs by 14 or more for each point, on average. An unchanged picture is repeated every 30 s.
@@ -678,6 +678,22 @@ Pictures are not refused for being dark or blurred, unlike thumbnails: they can 
 Only the database decides which files belong to a job, and it is read anew before anything is removed. `index_jobs.evidence_settings` keeps the settings and `ALGORITHM_VERSION`. If they differ from the present ones, or a file is missing, cannot be read, or is not the picture that was saved (its SHA-256 is compared), all evidence of the job is removed, rows first, and made anew: one job never mixes two settings. *Guaranteed* for a crash of the service. *Not guaranteed* for a loss of power: files are handed to the disk with `fsync`, but on macOS and some disks that does not mean that they are written.
 
 *Never incomplete without saying so.* The step returns only when the evidence is complete to the end. ffmpeg cannot be asked whether it decoded everything: for the same damaged MP4, version 9.1 fails and 6.1.1 reports a success with three quarters of the pictures missing, and for a damaged WebM both report a success. So ffprobe first lists in which seconds the file has pictures, and every part is compared with the seconds in which ffmpeg saw one.
+
+*The borders of the parts (corrected on 2026-12-29).* Before, a part was always exactly ten minutes long. If a video began at 1.5 s, two parts met in the middle of a second, and if its only picture came after the border, the first part counted the second as missing although the next one saw it. This could turn five missing seconds, which are accepted, into six, and the job failed for good. Three details belong to it:
+
+- The first second of a video is expected too, also if the video begins in the middle of it. Before, damage there was not counted.
+- ffmpeg does not begin exactly at a border, so a picture there could be missing from both parts. It cuts at the exact time, while everything here counts whole milliseconds. And it can only begin at a key frame, which it chooses by the order in which the pictures are stored. In a video with long gaps between its pictures, like the recording of a still screen, it could choose a key frame after the border, and the pictures before it were never decoded. ffmpeg now begins to read earlier, and the time in milliseconds decides to which part a picture belongs. How much earlier is counted in pictures and not in time: 17 seconds that have a picture, because H.264 and H.265 store a picture at most 16 places away from where it is shown. A fixed 30 s, the first attempt, still lost a picture with gaps of 31 and 60 s.
+- The times that ffprobe lists are rounded to milliseconds too, like those of the pictures. Otherwise a picture at 1.9996 s would be expected in second 1 and seen in second 2.
+
+*The last picture.* Recordings made by a browser (`MediaRecorder`) can state as their end the moment in which their last picture appears. This picture then did not belong to the video: it was lost, and its second counted as missing. In two of four real recordings of Chrome this happened. If the last picture appears at the stated end or later, the video now ends 1 ms after it, also in `index_jobs.duration_ms`. What was trimmed off an MP4 without encoding it again is still in the file, marked as discarded by ffprobe, and does not count.
+
+*Limits:*
+
+- If a file states an end much earlier than its last picture, the pictures up to there are collected, but speech is only looked for up to the stated end. No real file of this kind was found.
+- In a trimmed MP4 with long still periods, players disagree. If the picture that was on the screen at the cut began before it, Apple's player goes on showing it, while ffmpeg and Chrome begin with the next picture, at 0. The evidence follows ffmpeg and Chrome, which the times of the product are those of. Found with a made-up file; no missing second is noted.
+- One picture with a wrong, much too late time makes the video as long as this time. The limit of 12 hours holds: beyond it, the job fails. Below it, the limit for stored pictures grows with the length, as for any video of this length, and the empty time costs little: a picture 12 hours late took 3 s.
+
+The times of the pictures are still those of the file. `ALGORITHM_VERSION` was raised to 2, so an unfinished job of the earlier version collects its pictures anew and does not mix the two.
 
 What counts as missing:
 
@@ -906,7 +922,6 @@ A **search index** is one set of segments of one video, with the settings and th
 - What step 2.10 did not keep cannot be found here either: an event between two looks, or some of the fast changes in a moving video.
 - A picture stands for its whole time, although it is not known that nothing changed between two looks.
 - The mean vector mixes different pictures of one segment. Whether this is good enough is measured in Phases 3 and 4; the vector of each picture stays saved.
-- **Known defect of step 2.10, to be corrected on its own:** a second can be noted as missing although it was seen. It happens if two parts of the evidence (Section 6.3) meet in the middle of a second whose only pictures come after the border, so at most once in every ten minutes, and mostly in videos with few pictures per second. No kept picture is lost. But the second is reported as unknown, and it counts towards the limit of missing seconds: in an experiment, a video with five damaged seconds in a row, which is accepted, failed for good because of the false sixth. Until it is corrected, the number of missing seconds is no reliable measurement.
 - If the file of a video were replaced by one with fewer kinds of evidence, for example without sound, the index of the old content would stay active (`WOULD_LOSE_ANALYSIS`). The backend never replaces a file.
 - Old indexes and runs are not removed yet (step 2.18).
 - That an index has all its segments follows from the single transaction. The database has no rule that would notice a missing one.

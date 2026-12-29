@@ -1,7 +1,7 @@
 """Finds the end of a video from the times of its packets, when the file does not state it reliably.
 
 A packet is a small piece of picture or sound with a start time and, usually, a length. ffprobe
-prints one line for each: stream index, start, length. A long video has millions of them, so only the
+prints one line for each: stream index, start, length, flags. A long video has millions of them, so only the
 latest end is remembered, and in which seconds there are pictures.
 """
 
@@ -21,6 +21,7 @@ class PacketTimeline:
         self._picture_index = picture_index
         # The whole seconds in which the file has pictures: at most 43,200, for twelve hours.
         self.seconds_with_pictures: set[int] = set()
+        self.last_picture_ms = 0
         self._incomplete_line = b""
         self._latest_end = 0.0
 
@@ -49,6 +50,10 @@ class PacketTimeline:
         fields = line.decode("ascii", errors="replace").split(",")
         if len(fields) < 3 or not fields[0].isdecimal() or int(fields[0]) not in self._stream_indexes:
             return
+        # Trimmed off, but still in the file. ffmpeg gives out no picture for it, and Chrome does not show it.
+        is_discarded = len(fields) > 3 and "D" in fields[3]
+        if is_discarded:
+            return
 
         start = parse_seconds(fields[1])
         # Sound often begins with a short piece before zero, which players skip.
@@ -60,7 +65,11 @@ class PacketTimeline:
 
         self._latest_end = max(self._latest_end, start + length)
         if int(fields[0]) == self._picture_index:
-            self.seconds_with_pictures.add(int(start))
+            # In whole milliseconds, like the times of the pictures that ffmpeg decodes. It rounds a half up.
+            # The tiny addition is for halves that a float cannot hold exactly. ffprobe prints microseconds.
+            time_ms = int(start * 1000 + 0.5 + 1e-6)
+            self.seconds_with_pictures.add(time_ms // 1000)
+            self.last_picture_ms = max(self.last_picture_ms, time_ms)
         # Ends the scan as soon as the video is known to be too long.
         checked_duration_ms(self._latest_end)
 

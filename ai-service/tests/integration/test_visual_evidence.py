@@ -22,19 +22,27 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.db.models import VisualEvidenceRow
 from app.indexing import evidence_step
 from app.indexing.evidence_files import EvidenceFiles
-from app.indexing.evidence_step import DISK_FULL, NOT_DECODABLE, TOO_LARGE, EvidenceLimits, EvidenceStep
+from app.indexing.evidence_step import (
+    DISK_FULL,
+    NOT_DECODABLE,
+    TOO_LARGE,
+    EvidenceLimits,
+    EvidenceStep,
+    where_to_begin_reading,
+    with_the_last_picture,
+)
 from app.indexing.external_program import find_required_program
 from app.indexing.frame_extractor import DifferentPictures, FrameExtractor
 from app.indexing.frame_selection import SelectionRule
 from app.indexing.jpeg import read_jpeg_size
-from app.indexing.video_facts import VideoFacts
+from app.indexing.video_facts import MAX_DURATION_MS, VideoFacts
 from app.indexing.video_files import VIDEO_CHANGED, FileState, SourceVideo
 from app.indexing.video_probe import VideoProbe
 from app.jobs.errors import JobNotRunningError, ProcessingError, ProcessingStoppedError, TemporaryProcessingError
 from app.jobs.index_job import IndexJob
 from app.repositories.index_job_repository import IndexJobRepository
 from app.repositories.visual_evidence_repository import VisualEvidenceRepository
-from tests.indexing.media import ffmpeg
+from tests.indexing.media import ffmpeg, make_video_with_times, shorten_without_encoding
 from tests.indexing.pictures import make_video_of, plain, slide
 from tests.integration.worker_helpers import add_job, stored, wait_until
 
@@ -161,7 +169,7 @@ def test_a_recording_that_starts_late_keeps_the_times_of_the_player(
 
     run(step(sessions, root), job, tmp_path / "late.mp4")
 
-    # The parts begin at 7.3, 11.3 and 15.3 s, and a look falls on every half second of the clock.
+    # The parts begin at 7.3, 11 and 15 s, and a look falls on every half second of the clock.
     assert times(sessions, job)[0] == 7300
     assert max(times(sessions, job)) == pytest.approx(16_300, abs=250)
     assert stored(sessions, job).evidence_until_ms == pytest.approx(17_300, abs=50)
@@ -666,6 +674,190 @@ def test_how_much_may_be_missing(
         run(a_step, job, long_video)
     assert times(sessions, job) == []
     assert stored(sessions, job).evidence_missing_seconds == ()
+
+
+# --- Parts of a video that does not begin with a whole second --------------------------------------
+
+
+def make_late_video(path: Path, picture_count: int) -> Path:
+    """A picture at 1.5, 2.5, 3.5 s and so on. Without care, a part would end in the middle of a second."""
+    source = ["-f", "lavfi", "-i", f"testsrc2=size=160x90:rate=1:duration={picture_count}"]
+    ffmpeg(*source, "-c:v", "libx264", "-pix_fmt", "yuv420p", "-output_ts_offset", "1.5", path)
+    return path
+
+
+def test_no_second_is_missing_because_two_parts_meet_in_it(
+    sessions: sessionmaker[Session], root: Path, tmp_path: Path, job: IndexJob
+) -> None:
+    video = make_late_video(tmp_path / "late.mp4", picture_count=13)
+
+    finished = run(step(sessions, root), job, video)
+
+    assert finished.evidence_missing_seconds == ()
+    assert times(sessions, job) == list(range(1500, 14_000, 1000)), "the times of the file"
+
+
+@pytest.mark.parametrize(
+    ("unseen", "is_accepted"),
+    [
+        pytest.param(range(116, 121), True, id="five right before the border"),
+        pytest.param(range(121, 126), True, id="five right after the border"),
+        pytest.param(range(119, 124), True, id="five across the border"),
+        pytest.param(range(115, 121), False, id="six right before the border"),
+        pytest.param(range(121, 127), False, id="six right after the border"),
+        pytest.param(range(119, 125), False, id="six across the border"),
+        pytest.param([1], True, id="the first second, which has only its second half"),
+    ],
+)
+def test_five_missing_seconds_are_accepted_and_six_not_wherever_the_border_is(
+    sessions: sessionmaker[Session],
+    root: Path,
+    tmp_path: Path,
+    job: IndexJob,
+    monkeypatch: pytest.MonkeyPatch,
+    unseen: list[int],
+    is_accepted: bool,
+) -> None:
+    """The parts meet at 121 s."""
+    video = make_late_video(tmp_path / "late.mp4", picture_count=241)
+    monkeypatch.setattr(evidence_step, "PART_MS", 120_000)
+    a_step = step_that_misses(sessions, root, set(unseen))
+
+    if is_accepted:
+        assert run(a_step, job, video).evidence_missing_seconds == tuple(unseen)
+        return
+    with pytest.raises(ProcessingError, match=NOT_DECODABLE):
+        run(a_step, job, video)
+
+
+def test_after_a_crash_the_parts_meet_at_the_same_places(
+    sessions: sessionmaker[Session], root: Path, tmp_path: Path, job: IndexJob
+) -> None:
+    video = make_late_video(tmp_path / "late.mp4", picture_count=13)
+
+    with pytest.raises(CrashError):
+        run(step(sessions, root, files=CrashingFiles(root, "in the middle")), job, video)
+    after_the_crash = stored(sessions, job)
+    assert after_the_crash.evidence_until_ms == 5000
+    finished = run(step(sessions, root), after_the_crash, video)
+
+    assert finished.evidence_missing_seconds == ()
+    assert times(sessions, job) == file_times(root, job) == list(range(1500, 14_000, 1000))
+
+
+@pytest.mark.parametrize(
+    ("seconds_with_pictures", "begins_at_ms"),
+    [
+        pytest.param(range(1, 700), 583_000, id="pictures in every second"),
+        pytest.param(range(1, 1000, 60), 1500, id="fewer pictures than necessary: from the beginning"),
+        pytest.param(range(10, 700, 30), 100_000, id="two pictures in a minute"),
+        pytest.param([1, *range(584, 700)], 1500, id="not before the first picture"),
+    ],
+)
+def test_seventeen_seconds_with_a_picture_are_read_before_a_part(
+    video: Path, seconds_with_pictures: list[int], begins_at_ms: int
+) -> None:
+    """H.264 and H.265 store a picture at most 16 places away from where it is shown."""
+    facts = replace(facts_of(video), start_ms=1500, duration_ms=1_000_000)
+
+    assert where_to_begin_reading(600_000, facts, set(seconds_with_pictures)) == begins_at_ms
+
+
+@pytest.mark.parametrize("gap_seconds", [1, 20, 31, 60])
+def test_no_picture_is_lost_if_the_next_key_frame_is_far_away(
+    sessions: sessionmaker[Session],
+    root: Path,
+    tmp_path: Path,
+    job: IndexJob,
+    monkeypatch: pytest.MonkeyPatch,
+    gap_seconds: int,
+) -> None:
+    """Like the recording of a screen: many pictures at first, and then a few with long gaps.
+
+    ffmpeg can only begin at a key frame. For the second part it would choose the one after the picture
+    at 300.2 s, and never decode this picture.
+    """
+    monkeypatch.setattr(evidence_step, "PART_MS", 300_000)
+    pictures_before_the_border = 295 // gap_seconds
+    first_after_a_gap = 300.2 - (pictures_before_the_border - 1) * gap_seconds
+    key_frame = 100 + pictures_before_the_border
+    time_of_picture = f"if(lt(N,100),N/25,{first_after_a_gap}+(N-100)*{gap_seconds})"
+    video = tmp_path / "v.mp4"
+    ffmpeg(
+        *["-f", "lavfi", "-i", f"testsrc2=size=160x90:rate=25:duration={(key_frame + 3) / 25}"],
+        *["-vf", f"settb=1/90000,setpts='({time_of_picture})*90000'", "-fps_mode", "passthrough"],
+        *["-enc_time_base", "1/90000", "-c:v", "libx264", "-pix_fmt", "yuv420p"],
+        *["-force_key_frames", f"expr:eq(n,{key_frame})", video],
+    )
+
+    finished = run(step(sessions, root), job, video)
+
+    assert 300_200 in times(sessions, job)
+    assert finished.evidence_missing_seconds == ()
+
+
+def test_the_last_picture_is_kept_if_the_video_states_its_time_as_the_end(
+    sessions: sessionmaker[Session], root: Path, tmp_path: Path, job: IndexJob
+) -> None:
+    """As real recordings of Chrome do."""
+    video = make_video_with_times(tmp_path / "v.mp4", list(range(10)))
+    facts = replace(facts_of(video), duration_ms=9000)
+
+    finished = step(sessions, root).run(job, SourceVideo.look_at(video), facts, Event())
+
+    assert times(sessions, job)[-1] == 9000
+    assert (finished.duration_ms, finished.evidence_missing_seconds) == (9001, ())
+    assert stored(sessions, job).duration_ms == 9001, "the segments are made from it"
+
+
+def test_the_last_picture_cannot_make_a_video_longer_than_the_limit(video: Path) -> None:
+    facts = with_the_last_picture(facts_of(video), last_picture_ms=MAX_DURATION_MS)
+
+    assert facts.duration_ms == MAX_DURATION_MS
+
+
+def test_a_picture_with_an_abnormally_late_time_cannot_pass_the_limit(
+    sessions: sessionmaker[Session], root: Path, tmp_path: Path, video: Path, job: IndexJob
+) -> None:
+    """Also if the file states a short length."""
+    facts = facts_of(video)
+    video = make_video_with_times(tmp_path / "late.mp4", [0, 1, 2, 13 * 3600])
+
+    with pytest.raises(ProcessingError, match=NOT_DECODABLE):
+        step(sessions, root).run(job, SourceVideo.look_at(video), facts, Event())
+
+    assert times(sessions, job) == []
+
+
+@pytest.mark.parametrize("b_frames", ["0", "2"])
+def test_a_video_that_was_trimmed_without_encoding_is_complete(
+    sessions: sessionmaker[Session], root: Path, tmp_path: Path, job: IndexJob, b_frames: str
+) -> None:
+    """The file still contains 40 s, with a key frame every 10 s, and shows 21 of them."""
+    video = tmp_path / "v.mp4"
+    source = ["-f", "lavfi", "-i", "testsrc2=size=160x90:rate=5:duration=40"]
+    ffmpeg(*source, "-c:v", "libx264", "-pix_fmt", "yuv420p", "-g", "50", "-bf", b_frames, video)
+    shorten_without_encoding(video, length_ms=21_000)
+
+    finished = run(step(sessions, root), job, video)
+
+    assert (finished.duration_ms, finished.evidence_missing_seconds) == (21_000, ())
+    assert 19_000 < times(sessions, job)[-1] < 21_000
+
+
+def test_a_job_that_was_begun_with_the_earlier_parts_starts_anew(
+    sessions: sessionmaker[Session], root: Path, video: Path, job: IndexJob, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with monkeypatch.context() as before_the_change:
+        before_the_change.setattr(evidence_step, "ALGORITHM_VERSION", 1)
+        with pytest.raises(CrashError):
+            run(step(sessions, root, files=CrashingFiles(root, "before")), job, video)
+    assert stored(sessions, job).evidence_settings.startswith("v1 ")
+
+    run(step(sessions, root), stored(sessions, job), video)
+
+    assert stored(sessions, job).evidence_settings.startswith("v2 ")
+    assert_complete(sessions, root, job)
 
 
 def test_a_gap_is_also_noticed_if_the_service_ended_in_the_middle_of_it(

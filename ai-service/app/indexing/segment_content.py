@@ -95,7 +95,7 @@ def _was_seen_in(picture: ShownPicture, segment: Segment, missing_seconds: set[i
     """False if every second of the overlap is missing: then nobody knows what was shown there.
 
     The second in which the picture was taken always counts as seen, also if it is listed as missing.
-    That happens where two parts of the evidence meet in the middle of a second.
+    Evidence of version 1 can have this, where two parts of it met in the middle of a second.
     """
     own_second = picture.time_ms // 1000
     start_ms = max(picture.time_ms, segment.start_ms)

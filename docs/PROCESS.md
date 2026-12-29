@@ -458,6 +458,7 @@ The lessons of the interface and of folders are in the steps above. From the bro
 | 2.11 | `2f0fe15` | [52183348457](https://github.com/Noamka3/visual-memory/actions/runs/52183348457) |
 | 2.12a | `59674f0` | [52272806303](https://github.com/Noamka3/visual-memory/actions/runs/52272806303) **failed** in one browser test, because of an older defect in the frontend, see step 2.12a; [52275895655](https://github.com/Noamka3/visual-memory/actions/runs/52275895655) green with `db6e46b` |
 | Correction: changed pictures | `838b701` | [52290462620](https://github.com/Noamka3/visual-memory/actions/runs/52290462620) |
+| 2.12b | `3b07f9a` | [52479065479](https://github.com/Noamka3/visual-memory/actions/runs/52479065479) |
 | Correction: cancelled uploads | `8a1a764` | [52300269196](https://github.com/Noamka3/visual-memory/actions/runs/52300269196) |
 
 **Goal:** an uploaded video is processed in the background, and no job is lost or done twice when a service stops. The duration, the thumbnail, the segments and the pictures are real. Speech, on-screen text and embeddings come from stand-ins, *since step 2.11 only in the tests*; the real models are Phase 3.
@@ -646,9 +647,23 @@ The design is in ARCHITECTURE §6.5. Migration `0007_create_search_indexes.py` (
 - **Crashes are real:** the worker is killed before, while and after the index is built, while it is published, and right after the end; PostgreSQL is killed while the index is built. Nothing partial was left, no model was asked again, and the earlier index stayed active.
 - **31 deliberate defects, three not noticed at first:** the missing lock, because the two jobs never met in the short time that the lock protects; publishing the index of a failed job; and a wrong order of the existing jobs, which the test data hid by chance.
 - **Found by the independent review, and fixed:** a kept picture could be in no segment at all. If two parts of the evidence meet in the middle of a second, that second can be noted as missing although a picture of it was kept. The test for "no kept picture is lost" had missed it, because it assumed that this cannot happen. Also, segments without text had the JSON value `null` instead of an empty column. The correction was checked with a real video of 12 minutes, in which nothing had been lost before either, and with a made one of 11 minutes that meets the rare case: one picture was in no segment before, and none after.
-- **Found with it, not corrected here:** the falsely missing second itself comes from step 2.10, and can even make a video with damaged places fail (ARCHITECTURE §6.5, limits). It gets a correction of its own.
+- **Found with it, not corrected here:** the falsely missing second itself comes from step 2.10, and can even make a video with damaged places fail. Its correction follows below.
 - **Lesson:** a comment "as in reality" in a test is a claim, and needs a check like every other one.
 - **Lesson:** a test with two threads shows only the order that it forces. The test of the lock now stops the older job exactly between its comparison and its change.
+
+#### Correction after 2.12b: a second that was falsely missing
+
+- **Found** by the review of step 2.12b in the code of step 2.10. If two parts of a video met in the middle of a second, this second could count as missing although it was seen. First it seemed to be only a warning too many. An experiment showed more: a video with five damaged seconds, which is accepted, failed for good.
+- **Now** every part ends with a whole second (ARCHITECTURE §6.3).
+- **The obvious correction alone would have lost pictures.** With borders at whole seconds, a video that begins at 0.4004 s and has its pictures at whole seconds lost the picture at every border, because ffmpeg cuts at the exact time and everything else counts milliseconds. The old code had the same defect for other videos.
+- **Checked with parts of the real length:** a process killed by SIGKILL after its files were written, and in the second part; and a job begun with the old code and finished with the new one. All gave the same 640 pictures as an undisturbed run.
+- **The independent review found a second way to lose a picture at a border,** with uneven picture times: ffmpeg began at a key frame after the border. The old code had it too. Reading 30 s earlier seemed to solve it, until gaps of 31 and 60 s were tried. The delay depends on the number of pictures and not on time, so it is now counted in pictures.
+- **Real recordings of a browser lost their last picture,** because they state its time as their end. Eleven kinds of files made with ffmpeg had not shown it. **The correction for this broke something else,** which the second review found before the commit: an MP4 that was trimmed without encoding still contains the part that was cut off, and it was taken for the end of the video. Such a video failed for good. What ffprobe marks as discarded is now left out. Checked with a video that macOS itself had trimmed.
+- **Half a millisecond could still make a video fail.** Python rounds a half to the even number, and ffmpeg rounds it up. A last picture at 1024.9995 s was counted in the wrong second, and with five damaged seconds before it, the job failed for good. Both now round in the same way.
+- **Lesson:** a constant that makes the known examples pass is no explanation. The question "why 30?" led to the right unit.
+- **Lesson:** a measurement can be wrong itself. A sweep seemed to show pictures lost at the end of a part, and a correction for it was half built. The pictures were only looked for at a time that the test video did not have.
+- **Lesson:** a correction moves a border, and everything that happens at a border has to be tried again.
+- **Lesson:** two deliberate defects were not noticed. One showed a line of the correction that was not needed, and it was removed; the other one a missing test.
 
 #### Upload security review
 

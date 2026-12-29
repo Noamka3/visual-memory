@@ -64,14 +64,19 @@ class FrameExtractor:
         video: Path,
         facts: VideoFacts,
         part: tuple[int, int],
+        read_from_ms: int,
         directory: Path,
         timeout_seconds: float,
         stop_requested: Event,
         check_resources: Callable[[], None],
     ) -> DifferentPictures:
-        """part is the start and the end of the part, in ms on the file's own clock."""
+        """part is the start and the end of the part, in ms on the file's own clock.
+
+        ffmpeg does not begin exactly where it is told to. So it begins at read_from_ms, before the part,
+        and what it finds there is left out.
+        """
         report = LimitedOutput(MAX_REPORT_BYTES)
-        command = self._command(video, facts, part, directory)
+        command = self._command(video, facts, part, read_from_ms, directory)
         try:
             exit_code = run_program(command, timeout_seconds, report.add, stop_requested, check_resources)
         except (ProgramTimeoutError, OutputTooLargeError) as error:
@@ -91,11 +96,15 @@ class FrameExtractor:
         looks_ms, cuts_ms = _times_in(report.content, 0), _times_in(report.content, 1)
         return DifferentPictures(inside, cuts_ms, {time_ms // 1000 for time_ms in looks_ms})
 
-    def _command(self, video: Path, facts: VideoFacts, part: tuple[int, int], directory: Path) -> list[str]:
+    def _command(
+        self, video: Path, facts: VideoFacts, part: tuple[int, int], read_from_ms: int, directory: Path
+    ) -> list[str]:
         start_ms, end_ms = part
-        look_number = f"floor(t*1000/{self._look_ms})"
-        # The first picture of every half second, with its own time and not a rounded one.
-        look = f"select='isnan(prev_selected_t)+gt({look_number},floor(prev_selected_t*1000/{self._look_ms}))'"
+        # The first picture of every half second. With this unit, pts is its time in whole milliseconds.
+        has_begun = f"gte(pts,{start_ms})"
+        is_first = "isnan(prev_selected_pts)"
+        is_in_a_new_half_second = f"gt(floor(pts/{self._look_ms}),floor(prev_selected_pts/{self._look_ms}))"
+        look = f"settb=1/1000,select='{has_begun}*({is_first}+{is_in_a_new_half_second})'"
         threshold = MIN_DIFFERENCE * 64
         max_repeats = REPEAT_AFTER_MS // self._look_ms
         filters = (
@@ -110,7 +119,7 @@ class FrameExtractor:
         return [
             *[self._ffmpeg, "-v", "quiet", "-nostdin", *SAFE_INPUT],
             # -copyts keeps the times of the file. -ss counts from the first picture or sound all the same.
-            *["-copyts", "-ss", _seconds(start_ms - facts.start_ms), "-t", _seconds(end_ms - start_ms)],
+            *["-copyts", "-ss", _seconds(read_from_ms - facts.start_ms), "-t", _seconds(end_ms - read_from_ms)],
             *["-i", f"file:{video}", "-filter_complex", filters],
             *["-map", "[pictures]", *times_in_ms, "-q:v", str(JPEG_QUALITY), "-frame_pts", "1", f"{directory}/%d.jpg"],
             *["-map", "[report]", "-map", "[cuts]", *times_in_ms, "-f", "framecrc", "pipe:1"],
