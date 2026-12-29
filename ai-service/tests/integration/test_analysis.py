@@ -15,7 +15,7 @@ from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -45,7 +45,7 @@ from app.indexing.video_files import VideoFiles
 from app.indexing.video_probe import VideoProbe
 from app.jobs.errors import ProcessingError, ProcessingStoppedError, TemporaryProcessingError
 from app.jobs.index_job import DEFAULT_ATTEMPT_LIMITS, AttemptLimits, IndexJob, JobStatus
-from app.jobs.worker import IndexJobWorker
+from app.jobs.worker import UNEXPECTED_FAILURE, IndexJobWorker
 from app.ml.answer_checks import INVALID_ANSWER
 from app.ml.contracts import AudioClip, Picture, PictureText, PictureVector, SpokenPart
 from app.repositories.index_job_repository import IndexJobRepository
@@ -521,6 +521,141 @@ def test_failed_vectors_of_text_leave_the_active_index_and_the_finished_analyses
     assert service.active_index(first) == before
 
 
+def fail_to_publish(
+    monkeypatch: pytest.MonkeyPatch, bad: IndexJob, fail: Callable[[Session], None], *, always: bool
+) -> None:
+    """After the index of the bad job has become the active one, in the same transaction."""
+    original = IndexStep.publish
+    failures = []
+
+    def publish(step: IndexStep, session: Session, job: IndexJob) -> None:
+        original(step, session, job)
+        if job.id == bad.id and (always or not failures):
+            failures.append(job.id)
+            fail(session)
+
+    monkeypatch.setattr(IndexStep, "publish", publish)
+
+
+def fill_the_memory(_: Session) -> None:
+    raise MemoryError
+
+
+def take_too_long(session: Session) -> None:
+    session.execute(text("SET LOCAL statement_timeout = 20"))
+    session.execute(text("SELECT pg_sleep(5)"))
+
+
+def lose_the_connection(session: Session) -> None:
+    session.execute(text("SELECT pg_terminate_backend(pg_backend_pid())"))
+
+
+TEMPORARY_FAILURES = [
+    pytest.param(fill_the_memory, NO_MEMORY, id="full memory"),
+    pytest.param(take_too_long, NOT_SAVED, id="query that takes too long"),
+    pytest.param(lose_the_connection, NOT_SAVED, id="lost connection"),
+]
+
+
+@pytest.fixture
+def replacing(service: Service, video: Path) -> tuple[IndexJob, IndexJob]:
+    """A video with an active index, and a waiting job that would replace it with another one."""
+    service.pretend_that_the_models_are_real()
+    first = service.add(video)
+    service.attempt()
+    service.segment_settings = SegmentSettings(5000, 0)
+    return first, service.add(video, first.video_id)
+
+
+@pytest.mark.parametrize(("fail", "_reason"), TEMPORARY_FAILURES)
+def test_an_index_that_could_not_be_published_is_published_by_the_next_attempt(
+    service: Service,
+    replacing: tuple[IndexJob, IndexJob],
+    monkeypatch: pytest.MonkeyPatch,
+    fail: Callable[[Session], None],
+    _reason: str,
+) -> None:
+    first, second = replacing
+    before = service.active_index(first)
+    fail_to_publish(monkeypatch, second, fail, always=False)
+    worker = IndexJobWorker(service.sessions, service.pipeline(service.analysis()), retry_delay_seconds=0)
+
+    worker.run_once()
+    assert service.active_index(first) == before
+    assert service.index_outcome(second) is None
+    analysed = calls(service)
+
+    while worker.run_once():
+        pass
+
+    assert (stored(service.sessions, second).status, stored(service.sessions, second).attempts) == (
+        JobStatus.SUCCEEDED,
+        2,
+    )
+    assert service.active_index(first)[1] == second.id
+    assert calls(service) == analysed, "no model was asked again"
+
+
+@pytest.mark.parametrize(("fail", "reason"), TEMPORARY_FAILURES)
+def test_an_index_that_can_never_be_published_ends_its_job_and_leaves_the_active_one(
+    service: Service,
+    replacing: tuple[IndexJob, IndexJob],
+    video: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fail: Callable[[Session], None],
+    reason: str,
+) -> None:
+    first, second = replacing
+    before = service.active_index(first)
+    fail_to_publish(monkeypatch, second, fail, always=True)
+    later = service.add(video)
+    worker = IndexJobWorker(service.sessions, service.pipeline(service.analysis()), retry_delay_seconds=0)
+
+    for _ in range(10):
+        worker.run_once()
+
+    failed = stored(service.sessions, second)
+    # The first attempt made progress with the vectors of the new segments, and the three after it none.
+    assert (failed.status, failed.error_message, failed.attempts) == (JobStatus.FAILED, reason, 4)
+    assert service.active_index(first) == before
+    assert service.active_index(later)[1] == later.id, "the next job is not held up"
+
+
+def test_a_defect_while_publishing_fails_the_job_at_once_and_leaves_the_active_index(
+    service: Service,
+    replacing: tuple[IndexJob, IndexJob],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    first, second = replacing
+    before = service.active_index(first)
+    words = "PRIVATE TEXT"
+    fail_to_publish(monkeypatch, second, lambda _: quote_the_text(words), always=True)
+
+    service.attempt()
+
+    failed = stored(service.sessions, second)
+    assert (failed.status, failed.error_message, failed.attempts) == (JobStatus.FAILED, UNEXPECTED_FAILURE, 1)
+    assert (service.active_index(first), service.index_outcome(second)) == (before, None)
+    assert "ended with an unexpected error: RuntimeError" in caplog.text
+    assert words not in caplog.text
+
+
+def test_the_log_says_what_caused_a_temporary_problem(
+    service: Service, video: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    service.add(video)
+
+    def lose_the_index(*_: object) -> None:
+        raise connection_lost()
+
+    monkeypatch.setattr(IndexStep, "build", lose_the_index)
+    with caplog.at_level("INFO"):
+        service.attempt()
+
+    assert "ended early: TemporaryProcessingError, caused by OperationalError" in caplog.text
+
+
 def test_neither_words_nor_vectors_reach_the_log_of_the_service(
     service: Service, video: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -536,7 +671,7 @@ def test_neither_words_nor_vectors_reach_the_log_of_the_service(
 
     words = {text for call in encoder.calls for text in call}
     numbers = {str(number) for text in words for number in encoder.vector_of(text)}
-    assert "failed: RuntimeError" in caplog.text
+    assert "ended with an unexpected error: RuntimeError" in caplog.text
     leaks = [position for position, secret in enumerate(sorted(words | numbers)) if secret in caplog.text]
     assert leaks == []
 

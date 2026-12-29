@@ -14,7 +14,13 @@ from app.indexing.thumbnail_maker import ThumbnailMaker
 from app.indexing.video_facts import VideoFacts
 from app.indexing.video_files import VIDEO_CHANGED, SourceVideo, VideoFiles
 from app.indexing.video_probe import VideoProbe
-from app.jobs.errors import JobNotRunningError, ProcessingError, TemporaryProcessingError
+from app.jobs.errors import (
+    NO_MEMORY,
+    NOT_SAVED,
+    JobNotRunningError,
+    ProcessingError,
+    TemporaryProcessingError,
+)
 from app.jobs.index_job import IndexJob
 from app.repositories.index_job_repository import IndexJobRepository
 from app.repositories.thumbnail_repository import ThumbnailRepository
@@ -23,8 +29,6 @@ logger = logging.getLogger(__name__)
 
 THUMBNAIL_STEP = "thumbnail"
 EVIDENCE_STEP = "visual evidence"
-NOT_SAVED = "The results could not be saved."
-NO_MEMORY = "There is not enough free memory."
 
 
 class IndexingPipeline:

@@ -1,23 +1,28 @@
 """What the worker does after a crash or a database failure: no job is lost, stuck or done twice."""
 
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
 from dataclasses import replace
 from datetime import timedelta
 from threading import Timer
+from uuid import uuid4
 
 import pytest
 from sqlalchemy import Engine, text
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import OperationalError, ProgrammingError
+from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.jobs.errors import ProcessingError, ProcessingStoppedError, TemporaryProcessingError
 from app.jobs.index_job import INTERRUPTED_TOO_OFTEN, AttemptLimits, IndexJob, JobStatus
-from app.jobs.worker import IndexJobWorker
+from app.jobs.worker import UNEXPECTED_FAILURE, IndexJobWorker
 from app.repositories.index_job_repository import IndexJobRepository
 from tests.integration.worker_helpers import (
+    CLAIM,
     NOON,
+    OUTCOME,
+    RECOVERY,
     SHORT_WAIT,
+    LostConnection,
     Processor,
     add_job,
     fail_with,
@@ -26,36 +31,6 @@ from tests.integration.worker_helpers import (
 )
 
 pytestmark = pytest.mark.integration
-
-# The transactions of a new worker, in their order.
-RECOVERY, CLAIM, OUTCOME = 1, 2, 3
-
-
-class LostConnection:
-    """Opens real sessions, but the connection breaks around the commit of one chosen transaction.
-
-    The worker gets the same error in both cases and cannot know whether its change was saved.
-    """
-
-    def __init__(self, sessions: sessionmaker[Session], transaction: int, *, is_saved: bool) -> None:
-        self._sessions = sessions
-        self._broken_transaction = transaction
-        self._is_saved = is_saved
-        self._transactions = 0
-        self.was_lost = False
-
-    @contextmanager
-    def begin(self) -> Iterator[Session]:
-        self._transactions += 1
-        is_broken = self._transactions == self._broken_transaction
-        self.was_lost = self.was_lost or is_broken
-        connection_lost = OperationalError("COMMIT", {}, Exception("connection lost"))
-        with self._sessions.begin() as session:
-            yield session
-            if is_broken and not self._is_saved:
-                raise connection_lost
-        if is_broken:
-            raise connection_lost
 
 
 def interrupted_job(sessions: sessionmaker[Session], attempts: int = 1) -> IndexJob:
@@ -153,6 +128,17 @@ def test_failed_connections_and_recoveries_are_not_attempts(sessions: sessionmak
 # --- Uncertain outcomes ----------------------------------------------------------------------------
 
 
+def test_an_end_is_kept_while_no_connection_is_free(sessions: sessionmaker[Session]) -> None:
+    job = add_job(sessions)
+    processor = Processor()
+    no_free_connection = LostConnection(sessions, OUTCOME, is_saved=False, error=PoolTimeoutError())
+
+    run_cycles(IndexJobWorker(no_free_connection, processor))
+
+    assert len(processor.jobs) == 1
+    assert (stored(sessions, job).status, stored(sessions, job).attempts) == (JobStatus.SUCCEEDED, 1)
+
+
 @pytest.mark.parametrize("is_saved", [True, False], ids=["saved", "not saved"])
 @pytest.mark.parametrize(
     ("action", "expected_status"),
@@ -246,6 +232,150 @@ def test_an_outcome_the_database_refuses_does_not_block_the_queue(sessions: sess
 
     assert [job.id for job in processor.jobs].count(bad.id) == 3
     assert stored(sessions, bad).error_message == INTERRUPTED_TOO_OFTEN
+    assert stored(sessions, good).status == JobStatus.SUCCEEDED
+
+
+# --- What belongs to the success of a job fails ---------------------------------------------------
+
+
+HALF_FINISHED = IndexJob.queued(uuid4(), uuid4(), f"videos/{uuid4()}.mp4", NOON)
+
+
+def fail_to_finish(bad: IndexJob, error: Exception) -> Callable[[Session, IndexJob], None]:
+    """Writes something first, which must not stay."""
+
+    def finish(session: Session, job: IndexJob) -> None:
+        if job.id == bad.id:
+            IndexJobRepository(session).add_if_absent(HALF_FINISHED)
+            raise error
+
+    return finish
+
+
+def test_a_defect_in_the_finish_fails_the_job_at_once_and_the_next_one_succeeds(
+    sessions: sessionmaker[Session], caplog: pytest.LogCaptureFixture
+) -> None:
+    bad, good = add_job(sessions, NOON), add_job(sessions, NOON + timedelta(seconds=1))
+    processor = Processor(finish=fail_to_finish(bad, ValueError("PRIVATE TEXT")))
+
+    run_cycles(IndexJobWorker(sessions, processor))
+
+    failed = stored(sessions, bad)
+    assert (failed.status, failed.error_message, failed.attempts) == (JobStatus.FAILED, UNEXPECTED_FAILURE, 1)
+    assert stored(sessions, HALF_FINISHED) is None
+    assert stored(sessions, good).status == JobStatus.SUCCEEDED
+    assert f"Job {bad.id} ended with an unexpected error: ValueError" in caplog.text
+    assert "PRIVATE TEXT" not in caplog.text
+
+
+def test_a_temporary_problem_in_the_finish_is_tried_again(sessions: sessionmaker[Session]) -> None:
+    job = add_job(sessions)
+    problems = [TemporaryProcessingError("There is not enough free memory.")]
+
+    def fail_once(_: Session, __: IndexJob) -> None:
+        if problems:
+            raise problems.pop()
+
+    run_cycles(IndexJobWorker(sessions, Processor(finish=fail_once), retry_delay_seconds=0))
+
+    assert (stored(sessions, job).status, stored(sessions, job).attempts) == (JobStatus.SUCCEEDED, 2)
+
+
+def test_a_finish_that_always_fails_ends_the_job_after_three_attempts(sessions: sessionmaker[Session]) -> None:
+    job = add_job(sessions)
+    processor = Processor(finish=fail_to_finish(job, TemporaryProcessingError("The disk is away.")))
+
+    run_cycles(IndexJobWorker(sessions, processor, AttemptLimits(without_progress=3), retry_delay_seconds=0))
+
+    failed = stored(sessions, job)
+    assert (failed.status, failed.error_message, failed.attempts) == (JobStatus.FAILED, "The disk is away.", 3)
+
+
+def test_a_job_that_waits_to_finish_again_lets_the_others_go_first(sessions: sessionmaker[Session]) -> None:
+    bad, good = add_job(sessions, NOON), add_job(sessions, NOON + timedelta(seconds=1))
+    processor = Processor(finish=fail_to_finish(bad, TemporaryProcessingError("The disk is away.")))
+
+    run_cycles(IndexJobWorker(sessions, processor, retry_delay_seconds=30))
+
+    assert (stored(sessions, bad).status, stored(sessions, bad).attempts) == (JobStatus.QUEUED, 1)
+    assert stored(sessions, good).status == JobStatus.SUCCEEDED
+
+
+def test_a_job_that_was_claimed_when_the_memory_was_full_is_processed(sessions: sessionmaker[Session]) -> None:
+    job = add_job(sessions)
+    full_memory = LostConnection(sessions, CLAIM, is_saved=True, error=MemoryError())
+
+    run_cycles(IndexJobWorker(full_memory, Processor()))
+
+    assert full_memory.was_lost
+    assert (stored(sessions, job).status, stored(sessions, job).attempts) == (JobStatus.SUCCEEDED, 2)
+
+
+@pytest.mark.parametrize(
+    "error",
+    [None, TemporaryProcessingError("The disk is away.")],
+    ids=["when the finish is complete", "when the finish is undone"],
+)
+def test_a_connection_that_is_lost_at_the_end_of_the_finish_is_a_temporary_problem(
+    sessions: sessionmaker[Session], error: Exception | None
+) -> None:
+    """The finish itself did not see it: only the savepoint around it does."""
+    job = add_job(sessions)
+    losses = []
+
+    def lose_the_connection_once(session: Session, _: IndexJob) -> None:
+        if losses:
+            return
+        losses.append(session.scalar(text("SELECT pg_backend_pid()")))
+        with sessions.begin() as other_session:
+            other_session.execute(text("SELECT pg_terminate_backend(:pid, 5000)"), {"pid": losses[0]})
+        if error is not None:
+            raise error
+
+    run_cycles(IndexJobWorker(sessions, Processor(finish=lose_the_connection_once), retry_delay_seconds=0))
+
+    assert (stored(sessions, job).status, stored(sessions, job).attempts) == (JobStatus.SUCCEEDED, 2)
+
+
+def test_a_broken_rule_of_the_database_in_the_finish_is_a_defect(
+    sessions: sessionmaker[Session], caplog: pytest.LogCaptureFixture
+) -> None:
+    """The same row would be refused again."""
+    job = add_job(sessions)
+    words = "PRIVATE TEXT"
+
+    def break_a_rule(session: Session, _: IndexJob) -> None:
+        IndexJobRepository(session).add_if_absent(replace(HALF_FINISHED, storage_key=words))
+
+    run_cycles(IndexJobWorker(sessions, Processor(finish=break_a_rule)))
+
+    failed = stored(sessions, job)
+    assert (failed.status, failed.error_message, failed.attempts) == (JobStatus.FAILED, UNEXPECTED_FAILURE, 1)
+    assert f"Job {job.id} ended with an unexpected error: IntegrityError" in caplog.text
+    assert words not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "error",
+    [MemoryError(), ProgrammingError("UPDATE", {}, Exception("made up"))],
+    ids=["full memory", "defect in the query"],
+)
+def test_an_end_that_can_never_be_saved_does_not_block_the_queue(
+    sessions: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    bad, good = add_job(sessions, NOON), add_job(sessions, NOON + timedelta(seconds=1))
+    original = IndexJobRepository.save_if_running
+
+    def refuse_the_success(repository: IndexJobRepository, saved: IndexJob) -> bool:
+        if saved.id == bad.id and saved.status == JobStatus.SUCCEEDED:
+            raise error
+        return original(repository, saved)
+
+    monkeypatch.setattr(IndexJobRepository, "save_if_running", refuse_the_success)
+    run_cycles(IndexJobWorker(sessions, Processor()), count=10)
+
+    failed = stored(sessions, bad)
+    assert (failed.status, failed.error_message, failed.attempts) == (JobStatus.FAILED, INTERRUPTED_TOO_OFTEN, 3)
     assert stored(sessions, good).status == JobStatus.SUCCEEDED
 
 

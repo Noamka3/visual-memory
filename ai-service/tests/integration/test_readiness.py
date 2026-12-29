@@ -4,16 +4,19 @@ import logging
 import threading
 import time
 from collections.abc import Iterator
+from threading import Event
 
 import pytest
 from fastapi.testclient import TestClient
 
 from app.core.config import Settings
 from app.db.health import DatabaseHealthCheck, create_database_health_check
+from app.jobs.worker import IndexJobWorker
 from app.main import create_app
 from tests.conftest import leaked_secrets
 from tests.integration.conftest import IsolatedDatabase, random_password
 from tests.integration.stalling_proxy import StallingProxy, stalling_proxy
+from tests.integration.worker_helpers import SHORT_WAIT, wait_until
 
 pytestmark = pytest.mark.integration
 
@@ -50,6 +53,34 @@ def test_readiness_endpoint_is_up_with_a_reachable_database(settings: Settings) 
 
     assert response.status_code == 200
     assert response.json() == {"status": "UP", "checks": {"database": "UP"}}
+
+
+def test_readiness_says_whether_the_worker_is_alive(
+    migrated_database: IsolatedDatabase, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A stopped worker leaves every job waiting, although the service still accepts new ones."""
+    defects = Event()
+
+    def fail_when_asked(_: IndexJobWorker) -> bool:
+        if defects.is_set():
+            raise ValueError("made up")
+        return False
+
+    monkeypatch.setattr(IndexJobWorker, "run_once", fail_when_asked)
+    settings = migrated_database.ai_settings(worker_enabled=True, worker_idle_seconds=SHORT_WAIT)
+    with TestClient(create_app(settings)) as client:
+        while_it_works = client.get("/health/ready")
+        defects.set()
+        wait_until(lambda: client.get("/health/ready").status_code == 503)
+        afterwards = client.get("/health/ready")
+        liveness = client.get("/health")
+
+    assert (while_it_works.status_code, while_it_works.json()) == (
+        200,
+        {"status": "UP", "checks": {"database": "UP", "worker": "UP"}},
+    )
+    assert afterwards.json() == {"status": "DOWN", "checks": {"database": "UP", "worker": "DOWN"}}
+    assert liveness.status_code == 200
 
 
 def test_readiness_endpoint_stays_up_for_more_requests_than_the_concurrency_limit(settings: Settings) -> None:

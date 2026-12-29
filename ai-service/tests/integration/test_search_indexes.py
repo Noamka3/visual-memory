@@ -51,7 +51,7 @@ from app.repositories.index_job_repository import IndexJobRepository
 from app.repositories.search_index_repository import SearchIndexRepository
 from app.repositories.visual_evidence_repository import VisualEvidence, VisualEvidenceRepository
 from tests.fakes.models import FakeTextEncoder
-from tests.integration.worker_helpers import NOON, add_job, stored
+from tests.integration.worker_helpers import NOON, OUTCOME, LostConnection, add_job, stored
 
 pytestmark = pytest.mark.integration
 
@@ -810,6 +810,26 @@ def test_the_index_is_published_in_the_transaction_that_ends_the_job(
     assert stored(library.sessions, job).status == JobStatus.SUCCEEDED
     assert library.active(job.video_id) == (library.index_id(job), job.id)
     assert stored(library.sessions, job).attempts == 2, "the video was not processed again"
+
+
+@pytest.mark.parametrize("is_saved", [True, False], ids=["saved", "not saved"])
+def test_a_publication_with_an_unknown_outcome_is_settled_without_a_change(library: Library, is_saved: bool) -> None:
+    """The connection breaks around the commit. A newer job publishes before the worker looks again."""
+    job = waiting_job(library)
+    lost_connection = LostConnection(library.sessions, OUTCOME, is_saved=is_saved)
+    worker = IndexJobWorker(lost_connection, BuildsAnIndex(library), retry_delay_seconds=0)
+
+    assert not worker.run_once()
+    assert lost_connection.was_lost
+    assert library.active(job.video_id) == ((library.index_id(job), job.id) if is_saved else None)
+    newer = library.built_job(job.video_id, settings=SegmentSettings(5000, 0))
+    library.publish(newer)
+
+    worker.run_once()
+
+    assert library.active(job.video_id) == (library.index_id(newer), newer.id)
+    assert library.outcome(job) == (IndexOutcome.PUBLISHED if is_saved else IndexOutcome.NEWER_JOB_PUBLISHED)
+    assert (stored(library.sessions, job).status, stored(library.sessions, job).attempts) == (JobStatus.SUCCEEDED, 2)
 
 
 def test_a_job_that_was_ended_meanwhile_publishes_nothing(library: Library) -> None:

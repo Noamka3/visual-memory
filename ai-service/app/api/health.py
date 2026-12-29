@@ -3,9 +3,10 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, Response, status
 from pydantic import BaseModel
 
-from app.api.dependencies import get_database_health_check, get_settings
+from app.api.dependencies import get_database_health_check, get_settings, get_worker
 from app.core.config import Settings
 from app.db.health import DatabaseHealthCheck
+from app.jobs.worker import IndexJobWorker
 
 router = APIRouter(tags=["health"])
 
@@ -36,9 +37,20 @@ def health(settings: Annotated[Settings, Depends(get_settings)]) -> HealthRespon
 def readiness(
     response: Response,
     database: Annotated[DatabaseHealthCheck, Depends(get_database_health_check)],
+    worker: Annotated[IndexJobWorker | None, Depends(get_worker)],
 ) -> ReadinessResponse:
-    """Readiness: dependencies are reachable. Returns 503 without error details when not ready."""
-    database_status: CheckStatus = "UP" if database.is_ready() else "DOWN"
-    if database_status == "DOWN":
+    """Readiness: the database is reachable, and the worker, if there is one, is alive.
+
+    Returns 503 without error details when not ready.
+    """
+    is_up = {"database": database.is_ready()}
+    if worker is not None:
+        is_up["worker"] = worker.is_alive()
+    if not all(is_up.values()):
         response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
-    return ReadinessResponse(status=database_status, checks={"database": database_status})
+    checks = {name: _status(value) for name, value in is_up.items()}
+    return ReadinessResponse(status=_status(all(is_up.values())), checks=checks)
+
+
+def _status(is_up: bool) -> CheckStatus:
+    return "UP" if is_up else "DOWN"

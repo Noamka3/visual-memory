@@ -1,5 +1,6 @@
 """The worker with a real database. What happens to the video itself is replaced by small stand-ins."""
 
+import io
 import logging
 import time
 from datetime import UTC, datetime, timedelta
@@ -14,6 +15,10 @@ from app.db.models import IndexJobRow
 from app.jobs.errors import ProcessingError, ProcessingStoppedError, TemporaryProcessingError
 from app.jobs.index_job import AttemptLimits, IndexJob, JobStatus
 from app.jobs.worker import UNEXPECTED_FAILURE, IndexJobWorker
+from app.jobs.worker import logger as worker_logger
+from app.main import create_app
+from app.repositories.index_job_repository import IndexJobRepository
+from tests.integration.conftest import IsolatedDatabase
 from tests.integration.worker_helpers import (
     NOON,
     SHORT_WAIT,
@@ -226,3 +231,59 @@ def test_a_job_that_waits_for_its_next_attempt_does_not_hold_up_the_others(sessi
         wait_until(lambda: stored(sessions, first).attempts == 2)
     finally:
         worker.stop()
+
+
+def test_a_defect_of_the_worker_itself_ends_it_and_is_reported_without_its_text(
+    sessions: sessionmaker[Session],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    """Such an error belongs to no job, and trying again could repeat it for ever."""
+    defect = ValueError("PRIVATE TEXT")
+
+    def fail(*_: object) -> None:
+        raise defect
+
+    monkeypatch.setattr(IndexJobRepository, "claim_next", fail)
+    worker = IndexJobWorker(sessions, Processor(), idle_seconds=SHORT_WAIT)
+    assert not worker.is_alive()
+    worker.start()
+    wait_until(lambda: not worker.is_alive())
+
+    assert "The worker has stopped because of a defect: ValueError" in caplog.text
+    assert "in fail" in caplog.text
+    printed = capfd.readouterr()
+    assert "PRIVATE TEXT" not in caplog.text + printed.out + printed.err
+
+
+def test_a_log_that_cannot_be_written_does_not_print_the_error(
+    migrated_database: IsolatedDatabase,
+    sessions: sessionmaker[Session],
+    monkeypatch: pytest.MonkeyPatch,
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    """Python would print the failure of the log, and with it the error that was to be logged."""
+
+    class FullDisk(io.StringIO):
+        def write(self, _: str) -> int:
+            raise OSError("no space left")
+
+    monkeypatch.setattr(logging, "raiseExceptions", True)
+    monkeypatch.setattr(worker_logger, "handlers", [logging.StreamHandler(FullDisk())])
+    create_app(migrated_database.ai_settings())
+    job = add_job(sessions)
+
+    IndexJobWorker(sessions, Processor(fail_with(ValueError("PRIVATE TEXT")))).run_once()
+
+    assert stored(sessions, job).status == JobStatus.FAILED
+    assert "PRIVATE TEXT" not in capfd.readouterr().err
+
+
+def test_the_worker_is_alive_until_it_is_stopped(sessions: sessionmaker[Session]) -> None:
+    worker = IndexJobWorker(sessions, Processor(), idle_seconds=SHORT_WAIT)
+    worker.start()
+    assert worker.is_alive()
+
+    worker.stop()
+    assert not worker.is_alive()

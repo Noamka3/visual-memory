@@ -51,6 +51,7 @@ import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.web.context.WebApplicationContext;
+import org.testcontainers.postgresql.PostgreSQLContainer;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -88,6 +89,9 @@ class VideoUploadHttpTest {
 
     @Autowired
     private JdbcTemplate jdbc;
+
+    @Autowired
+    private PostgreSQLContainer postgres;
 
     @Autowired
     private VideoStorageProperties storage;
@@ -446,7 +450,8 @@ class VideoUploadHttpTest {
         /**
          * The database refuses the insert, and its message quotes the whole row: title and storage
          * key. The log must identify the failure by SQLSTATE and never repeat that message; before
-         * {@code hibernate.jdbc.log.errors=false}, Hibernate logged it.
+         * {@code hibernate.jdbc.log.errors=false}, Hibernate logged it. PostgreSQL's own server log
+         * must not have the row either, which is a setting of the database bootstrap.
          */
         @Test
         void aRowTheDatabaseRefusesIs500AndTheLogHasItsSqlStateButNotTheRow(CapturedOutput output) throws Exception {
@@ -470,6 +475,20 @@ class VideoUploadHttpTest {
             assertThat(post(new MultipartBody().field("title", TITLE)
                     .file("file", "a.mp4", "video/mp4", mp4(1024)).build()).statusCode())
                     .as("uploads work again once the constraint is gone").isEqualTo(201);
+            assertThat(databaseLogWith("refuse_marker_for_test"))
+                    .doesNotContain(MARKER).doesNotContain("Failing row");
+        }
+
+        /** The database's server log, once it mentions {@code text}: it arrives with a short delay. */
+        private String databaseLogWith(String text) throws InterruptedException {
+            long deadline = System.nanoTime() + WAIT.toNanos();
+            String log = postgres.getLogs();
+            while (!log.contains(text)) {
+                assertThat(System.nanoTime()).as("the database's log did not arrive in time").isLessThan(deadline);
+                Thread.sleep(50);
+                log = postgres.getLogs();
+            }
+            return log;
         }
 
         private byte[] uploadBody() {

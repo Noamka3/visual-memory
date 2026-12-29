@@ -7,6 +7,12 @@
 \getenv backend_password BACKEND_DB_PASSWORD
 \getenv ai_password AI_DB_PASSWORD
 
+-- Two of the statements below contain a password. PostgreSQL logs a statement that fails, and every
+-- statement if the administrator has asked for it. Only for this session, neither happens.
+SET log_min_error_statement = panic;
+SET log_statement = none;
+SET log_min_duration_statement = -1;
+
 -- 1. Roles: create only if missing.
 DO $$
 BEGIN
@@ -44,3 +50,9 @@ REVOKE ALL ON SCHEMA retrieval FROM PUBLIC;
 -- 6. Default schema lookup per role.
 ALTER ROLE backend_app IN DATABASE :"DBNAME" SET search_path = core;
 ALTER ROLE ai_app      IN DATABASE :"DBNAME" SET search_path = retrieval, public;
+
+-- 7. When PostgreSQL refuses a row, its error quotes the whole row, and so what is said or shown in a
+-- video, or a title. "terse" keeps this out of the server log; the service still gets the full error.
+-- It does not cover the first line of an error, or values that are part of the SQL text itself.
+-- For new connections of every user. Only a superuser can change it.
+ALTER DATABASE :"DBNAME" SET log_error_verbosity = terse;

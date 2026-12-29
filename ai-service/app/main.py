@@ -1,3 +1,4 @@
+import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
@@ -40,6 +41,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     Importing this module never reads the environment; settings are resolved only here.
     Nothing here connects to the database: the app starts even if the database is down.
     """
+    # If a log line cannot be written, Python would print the failure on stderr, together with the text of
+    # the error that was to be logged without it.
+    logging.raiseExceptions = False
     resolved_settings = settings or Settings()
     engine = create_application_engine(resolved_settings)
     sessions = sessionmaker(engine)
@@ -69,6 +73,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.state.database_health_check = create_database_health_check(resolved_settings)
     # Kept with the application, because the lock ends with this object.
     application.state.single_worker_lock = single_worker_lock
+    application.state.worker = worker
     application.state.index_job_intake = IndexJobIntake(sessions)
     install_error_handlers(application)
     application.include_router(health.router)

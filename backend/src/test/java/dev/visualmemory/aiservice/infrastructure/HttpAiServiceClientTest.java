@@ -95,6 +95,15 @@ class HttpAiServiceClientTest {
         assertThat(readiness.checks()).containsExactly(Map.entry("database", ComponentStatus.DOWN));
     }
 
+    /** The ai-service adds this check when it runs a worker. The database alone would be ready. */
+    @Test
+    void aStoppedWorkerIsAValidNotReadyAnswer() {
+        respondToReadiness(HttpStatus.SERVICE_UNAVAILABLE, MediaType.APPLICATION_JSON,
+                "{\"status\":\"DOWN\",\"checks\":{\"database\":\"UP\",\"worker\":\"DOWN\"}}");
+
+        assertThat(client.checkReadiness().isReady()).isFalse();
+    }
+
     @Test
     void acceptsJsonWithCharset() {
         respondToReadiness(HttpStatus.OK, MediaType.parseMediaType("application/json;charset=UTF-8"), UP_BODY);

@@ -4,6 +4,9 @@ The texts are saved with the job and shown to the user: fixed words only, never 
 or anything read from the video.
 """
 
+NOT_SAVED = "The results could not be saved."
+NO_MEMORY = "There is not enough free memory."
+
 
 class ProcessingError(Exception):
     """The video itself is the problem. Trying again would not help, so the job fails."""

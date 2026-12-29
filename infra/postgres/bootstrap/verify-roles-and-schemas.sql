@@ -17,7 +17,8 @@ SELECT check_name, pass FROM (VALUES
   ('PUBLIC cannot connect', NOT has_database_privilege('public', current_database(), 'CONNECT')),
   ('roles have no elevated attributes',
      NOT EXISTS (SELECT FROM pg_roles WHERE rolname IN ('backend_app', 'ai_app')
-                 AND (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls)))
+                 AND (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls))),
+  ('errors are logged without the refused row', current_setting('log_error_verbosity') = 'terse')
 ) AS checks(check_name, pass);
 
 -- ai_app can use the pgvector type from "public".

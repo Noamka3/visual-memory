@@ -8,6 +8,7 @@ from sqlalchemy import Connection, Engine, cast, literal, select, text
 from sqlalchemy.exc import DBAPIError
 
 from app.db.engine import APPLICATION_SEARCH_PATH, create_db_engine
+from tests.conftest import leaked_secrets
 from tests.integration.conftest import (
     DATABASE_NAME,
     DEVELOPMENT_PORT,
@@ -154,6 +155,7 @@ def test_running_the_bootstrap_again_restores_what_it_enforces() -> None:
         psql(database, "-c", "ALTER ROLE ai_app CREATEDB")
         psql(database, "-c", f"GRANT CONNECT ON DATABASE {DATABASE_NAME} TO PUBLIC")
         psql(database, "-c", "GRANT CREATE ON SCHEMA public TO PUBLIC")
+        psql(database, "-c", f"ALTER DATABASE {DATABASE_NAME} SET log_error_verbosity = 'verbose'")
         failed_when_loosened = failed_verification_checks(database)
 
         run_bootstrap(database.container, database.admin_user)
@@ -164,5 +166,29 @@ def test_running_the_bootstrap_again_restores_what_it_enforces() -> None:
         "PUBLIC cannot connect",
         "backend_app cannot create in public",
         "ai_app cannot create in public",
+        "errors are logged without the refused row",
     }
     assert failed_after_the_second_run == set()
+
+
+@pytest.mark.parametrize("setting", ["log_statement = 'all'", "log_min_duration_statement = 0"])
+def test_the_bootstrap_does_not_log_the_passwords_if_statements_are_logged(setting: str) -> None:
+    with started_database() as database:
+        psql(database, "-c", f"ALTER ROLE {database.admin_user} SET {setting}")
+        run_bootstrap(database.container, database.admin_user)
+        log = b"".join(database.container.get_logs()).decode()
+
+    assert "SET log_min_error_statement" in log, "the setting works"
+    assert leaked_secrets(log, (database.ai_password, database.backend_password)) == []
+
+
+def test_a_bootstrap_that_fails_does_not_log_the_passwords() -> None:
+    """PostgreSQL logs a statement that failed, and the passwords are part of two statements."""
+    with started_database() as database:
+        psql(database, "-c", f"ALTER DATABASE {DATABASE_NAME} SET default_transaction_read_only = on")
+        with pytest.raises(RuntimeError, match="exit code"):
+            run_bootstrap(database.container, database.admin_user)
+        log = b"".join(database.container.get_logs()).decode()
+
+    assert "cannot execute ALTER ROLE in a read-only transaction" in log
+    assert leaked_secrets(log, (database.ai_password, database.backend_password)) == []

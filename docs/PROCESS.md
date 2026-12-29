@@ -460,6 +460,7 @@ The lessons of the interface and of folders are in the steps above. From the bro
 | Correction: changed pictures | `838b701` | [52290462620](https://github.com/Noamka3/visual-memory/actions/runs/52290462620) |
 | 2.12b | `3b07f9a` | [52479065479](https://github.com/Noamka3/visual-memory/actions/runs/52479065479) |
 | Correction: borders and end of a video | `3a4179c` | [52497977018](https://github.com/Noamka3/visual-memory/actions/runs/52497977018) |
+| 2.12c | `e99a089` | [52513383598](https://github.com/Noamka3/visual-memory/actions/runs/52513383598) |
 | Correction: cancelled uploads | `8a1a764` | [52300269196](https://github.com/Noamka3/visual-memory/actions/runs/52300269196) |
 
 **Goal:** an uploaded video is processed in the background, and no job is lost or done twice when a service stops. The duration, the thumbnail, the segments and the pictures are real. Speech, on-screen text and embeddings come from stand-ins, *since step 2.11 only in the tests*; the real models are Phase 3.
@@ -674,11 +675,25 @@ The design is in ARCHITECTURE §6.6. Migration `0008_create_text_vectors.py` (no
 - **A flaw of the first plan, found by the developer's review:** running `AnalysisStep` a second time would have noted speech, text and pictures as not available. Tried with the real code: the job even ended without an index. The step is now told which kinds are its own.
 - **Tried out before the decision:** a very small vector gives the distance 0, a perfect match, without an error. Before, only zeros were known as a problem. The tokenizers of two candidate models change formulas and line breaks themselves.
 - **A full memory ended a job for good at the first time.** It is tried again now, with the existing limits.
-- **Still open, and required before real models:** the server log of PostgreSQL can contain text of a video (ARCHITECTURE §6.6).
+- **Left open:** the server log of PostgreSQL could contain text of a video. See the next correction.
 - **Found by the independent review, and fixed:** a video whose end was cut off by a few seconds is accepted, and the service forgot that they were missing. So "nobody speaks" counted as proven, and replaced usable vectors. The seconds are now noted. And a title alone could become a piece of a long text and weigh as much as a paragraph in the mean.
 - **Lesson:** "zero known missing" is only as good as what is remembered. The old code knew of the missing seconds, used them once, and dropped them.
 - **Lesson:** a class that treats "everything I was not given" as missing works only as long as it is used once.
 - **Lesson:** a limit can hide a check. With the limits for the length, looking at the numbers in 32 bits seemed to be useless, and a deliberate defect there was not noticed. It matters exactly at the limit, where Python would accept what the database refuses.
+
+#### Correction after 2.12c: private text in the database log, and a worker that stopped
+
+Two problems that were known since 2.12c, each reproduced first. Both turned out to be larger than described. The design is in ARCHITECTURE §5.5 and §6.6. No migration, and nothing was changed in the development database.
+
+- **Private text.** Not only the results of an analysis but also titles in the backend reached PostgreSQL's log. `terse` in the bootstrap keeps the details of an error out. It does not cover the first line of an error or values inside the SQL text, so it is a second protection beside bound parameters and checked input, and no guarantee.
+- **Found on the way:** a bootstrap that failed wrote a service's password into the same log, as part of the failed statement. So did a successful one, if the administrator had turned on the logging of statements. Both were seen only in throwaway databases with random passwords: none of the three real passwords is in the log of the development database, which goes back to its creation.
+- **The worker.** Known was that a full memory during the publication ended it. In fact every error did that was not one of the database, and the text of the error was printed. The health check said that all was well. And an error of the database that never passes, like a query that takes too long, was repeated for ever: 200 times in 200 rounds, while the next job waited.
+- **Decided:** the publication belongs to the attempt. So the same rules decide about its errors as about those of the processing: temporary or defect, with the same limits. No new mechanism was needed.
+- **Not done on purpose:** a worker that ended because of its own defect is not started again by the service. That would hide the defect. The health check shows it now. A heartbeat, an automatic restart and monitoring are left for later (ARCHITECTURE §5.6).
+- **Found by the independent review, and fixed:** a connection that was lost while the savepoint ended made the job fail for good. The end of a job that could never be saved, for another reason than an outage, still held up the queue. A row that the database refuses was tried three times without a word in the log about the cause. And if the log itself could not be written, Python printed the text of the error.
+- **Lesson:** an error can come from the code *around* a call. What judges the errors has to stand outside of everything that can fail.
+- **Lesson:** "very unlikely" was said about one cause. The question should have been what happens for *any* error at this place.
+- **Lesson:** two deliberate defects were not noticed at first. One test looked at a value that is overwritten anyway, and so could not see that nothing had been undone.
 
 #### Upload security review
 
