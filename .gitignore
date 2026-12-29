@@ -58,6 +58,7 @@ data/*
 # ============ Private documents (local only) ============
 /docs/**/*.pdf
 /docs/RESEARCH.md
+docs/file_Architect/
 
 # ============ Infra ============
 .terraform/
