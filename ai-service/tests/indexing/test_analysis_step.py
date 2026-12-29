@@ -12,6 +12,8 @@ from uuid import UUID, uuid4
 import pytest
 
 from app.indexing.analysis_results import (
+    EVIDENCE_KINDS,
+    TEXT_VECTOR_KINDS,
     AnalysedBatch,
     AnalysisKind,
     AnalysisOutcome,
@@ -91,14 +93,14 @@ def fail_with(error: Exception) -> Callable[[], None]:
 
 
 def step(stage: AnalysisStage, results: InMemoryAnalysisResults) -> AnalysisStep:
-    return AnalysisStep([stage], results, allow_simulated_models=True)
+    return AnalysisStep(EVIDENCE_KINDS, [stage], results, allow_simulated_models=True)
 
 
 def test_simulated_models_are_refused_unless_allowed(video: VideoToAnalyse) -> None:
     stage, results = MadeUpStage(), InMemoryAnalysisResults()
 
     with pytest.raises(SimulatedModelError):
-        AnalysisStep([stage], results).run(video, Event())
+        AnalysisStep(EVIDENCE_KINDS, [stage], results).run(video, Event())
 
     assert stage.analysed == []
     assert results.outcome(video.job_id, SPEECH) is None
@@ -108,7 +110,7 @@ def test_a_real_model_needs_no_permission(video: VideoToAnalyse) -> None:
     stage, results = MadeUpStage(), InMemoryAnalysisResults()
     stage.identity = replace(stage.identity, is_simulated=False)
 
-    AnalysisStep([stage], results).run(video, Event())
+    AnalysisStep(EVIDENCE_KINDS, [stage], results).run(video, Event())
 
     assert results.outcome(video.job_id, SPEECH) == AnalysisOutcome.COMPLETED
 
@@ -189,9 +191,9 @@ def test_without_models_and_without_material_the_reason_is_noted(tmp_path: Path)
     results = InMemoryAnalysisResults()
     stages = [SpeechStage(FakeSpeechRecognizer(), NoSound()), OnScreenTextStage(FakeTextDetector())]
 
-    AnalysisStep(stages, results, allow_simulated_models=True).run(video, Event())
+    AnalysisStep(EVIDENCE_KINDS, stages, results, allow_simulated_models=True).run(video, Event())
 
-    assert [results.outcome(video.job_id, kind) for kind in AnalysisKind] == [
+    assert [results.outcome(video.job_id, kind) for kind in EVIDENCE_KINDS] == [
         AnalysisOutcome.NOTHING_TO_ANALYSE,
         AnalysisOutcome.NOTHING_TO_ANALYSE,
         AnalysisOutcome.NOT_AVAILABLE,
@@ -252,7 +254,7 @@ class ForgettingResults:
     """Keeps nothing. So a result that still exists later is held by the code under test."""
 
     def __init__(self) -> None:
-        self.batch_counts = {kind: 0 for kind in AnalysisKind}
+        self.batch_counts = {kind: 0 for kind in EVIDENCE_KINDS}
         self.most_results = 0
 
     def begin(
@@ -307,7 +309,7 @@ def test_twelve_hours_are_analysed_with_one_batch_in_memory(tmp_path: Path) -> N
 
     tracemalloc.start()
     try:
-        AnalysisStep(stages, results, allow_simulated_models=True).run(video, Event())
+        AnalysisStep(EVIDENCE_KINDS, stages, results, allow_simulated_models=True).run(video, Event())
         peak_bytes = tracemalloc.get_traced_memory()[1]
     finally:
         tracemalloc.stop()
@@ -317,3 +319,29 @@ def test_twelve_hours_are_analysed_with_one_batch_in_memory(tmp_path: Path) -> N
     assert results.most_results - results_before <= 60
     # All vectors together would need more than 500 MB.
     assert peak_bytes < 5_000_000, peak_bytes
+
+
+# --- Which analyses a step is responsible for ------------------------------------------------------
+
+
+def test_a_second_step_leaves_the_outcomes_of_the_first_one_alone(tmp_path: Path) -> None:
+    video = video_of(tmp_path, duration_ms=9000, picture_count=3)
+    results = InMemoryAnalysisResults()
+    text = OnScreenTextStage(FakeTextDetector())
+
+    AnalysisStep(EVIDENCE_KINDS, [text], results, allow_simulated_models=True).run(video, Event())
+    AnalysisStep(TEXT_VECTOR_KINDS, [], results).run(video, Event())
+
+    outcomes = {kind: results.outcome(video.job_id, kind) for kind in AnalysisKind}
+    assert outcomes == {
+        SPEECH: AnalysisOutcome.NOT_AVAILABLE,
+        TEXT: AnalysisOutcome.COMPLETED,
+        VECTORS: AnalysisOutcome.NOT_AVAILABLE,
+        AnalysisKind.SPEECH_VECTORS: AnalysisOutcome.NOT_AVAILABLE,
+        AnalysisKind.ON_SCREEN_TEXT_VECTORS: AnalysisOutcome.NOT_AVAILABLE,
+    }
+
+
+def test_a_stage_of_another_step_is_refused_and_not_left_out_silently() -> None:
+    with pytest.raises(ValueError, match="does not belong"):
+        AnalysisStep(TEXT_VECTOR_KINDS, [OnScreenTextStage(FakeTextDetector())], InMemoryAnalysisResults())

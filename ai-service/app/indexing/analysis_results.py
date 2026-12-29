@@ -1,6 +1,6 @@
 """What the analysis produces, and what it needs from the place where results are kept."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Protocol
 from uuid import UUID
@@ -8,12 +8,45 @@ from uuid import UUID
 from app.ml.contracts import ModelIdentity, PictureText, PictureVector, SpokenPart
 
 
+class TextVectorProblem(StrEnum):
+    """Why a text has no vector. It can still be found by its words."""
+
+    # It would have to be divided into too many pieces.
+    TOO_LONG = "TOO_LONG"
+    # The vectors of its pieces cancel each other, so their mean has no direction.
+    NO_DIRECTION = "NO_DIRECTION"
+
+
+@dataclass(frozen=True)
+class TextVector:
+    """The vector of one prepared text, whichever segments contain it."""
+
+    text_sha256: str
+    # None if the text is too long to be divided.
+    piece_count: int | None
+    # Not shown when the object is printed: a text can be guessed from its vector.
+    values: tuple[float, ...] | None = field(repr=False)
+    problem: TextVectorProblem | None = None
+
+
 class AnalysisKind(StrEnum):
-    """In the order in which they are done. Also the name of the job's current step."""
+    """Also the name of the job's current step."""
 
     SPEECH = "speech"
     ON_SCREEN_TEXT = "on-screen text"
     VISUAL_VECTORS = "visual vectors"
+    SPEECH_VECTORS = "speech vectors"
+    ON_SCREEN_TEXT_VECTORS = "on-screen text vectors"
+
+
+# What is found out from the video itself, in the order in which it is done.
+EVIDENCE_KINDS = (AnalysisKind.SPEECH, AnalysisKind.ON_SCREEN_TEXT, AnalysisKind.VISUAL_VECTORS)
+# What is made afterwards from the words that were found, and from which of them.
+SOURCES_OF_TEXT_VECTORS = {
+    AnalysisKind.SPEECH_VECTORS: AnalysisKind.SPEECH,
+    AnalysisKind.ON_SCREEN_TEXT_VECTORS: AnalysisKind.ON_SCREEN_TEXT,
+}
+TEXT_VECTOR_KINDS = tuple(SOURCES_OF_TEXT_VECTORS)
 
 
 class AnalysisOutcome(StrEnum):
@@ -21,7 +54,7 @@ class AnalysisOutcome(StrEnum):
 
     # All of the video was analysed. That can have given no results at all: a video in which nobody speaks.
     COMPLETED = "COMPLETED"
-    # The video has no sound, or no pictures.
+    # The video has no sound or no pictures, or there are no words to make vectors of.
     NOTHING_TO_ANALYSE = "NOTHING_TO_ANALYSE"
     # No model is configured. This says nothing about the video.
     NOT_AVAILABLE = "NOT_AVAILABLE"
@@ -54,7 +87,7 @@ class AnalysedBatch:
     end_ms: int
     provenance: Provenance
     # Times in the evidence are those of the video.
-    evidence: tuple[SpokenPart | PictureText | PictureVector, ...]
+    evidence: tuple[SpokenPart | PictureText | PictureVector | TextVector, ...]
     # Seconds that could not be analysed. That nothing is found there proves nothing.
     missing_seconds: tuple[int, ...] = ()
 

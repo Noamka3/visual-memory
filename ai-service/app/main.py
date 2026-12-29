@@ -9,6 +9,7 @@ from app.api.problems import install_error_handlers
 from app.core.config import Settings
 from app.db.engine import create_application_engine
 from app.db.health import create_database_health_check
+from app.indexing.analysis_results import EVIDENCE_KINDS
 from app.indexing.analysis_step import AnalysisStep
 from app.indexing.database_analysis_results import DatabaseAnalysisResults
 from app.indexing.evidence_files import EvidenceFiles
@@ -19,6 +20,7 @@ from app.indexing.frame_selection import SelectionRule
 from app.indexing.index_step import IndexStep
 from app.indexing.pipeline import IndexingPipeline
 from app.indexing.search_index import SegmentSettings
+from app.indexing.text_vector_step import TextVectorStep
 from app.indexing.thumbnail_maker import ThumbnailMaker
 from app.indexing.video_files import VideoFiles
 from app.indexing.video_probe import VideoProbe
@@ -92,6 +94,8 @@ def _create_worker(settings: Settings, sessions: sessionmaker[Session]) -> Index
         EvidenceLimits(min_free_disk_bytes=settings.evidence_min_free_disk_bytes),
         settings.evidence_part_timeout_seconds,
     )
+    results = DatabaseAnalysisResults(sessions)
+    segment_settings = SegmentSettings(settings.segment_length_ms, settings.segment_overlap_ms)
     return IndexJobWorker(
         sessions,
         IndexingPipeline(
@@ -101,8 +105,9 @@ def _create_worker(settings: Settings, sessions: sessionmaker[Session]) -> Index
             thumbnail_maker,
             evidence_step,
             # The models come in Phase 3. Until then every analysis is noted as not available.
-            AnalysisStep(stages=[], results=DatabaseAnalysisResults(sessions)),
-            IndexStep(sessions, SegmentSettings(settings.segment_length_ms, settings.segment_overlap_ms)),
+            AnalysisStep(EVIDENCE_KINDS, stages=[], results=results),
+            TextVectorStep(sessions, results, segment_settings, encoder=None),
+            IndexStep(sessions, segment_settings),
         ),
         AttemptLimits(settings.worker_max_attempts, settings.worker_max_total_attempts),
         settings.worker_idle_seconds,

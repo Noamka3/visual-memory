@@ -1,4 +1,4 @@
-"""Analyses a video with the configured models, one after the other (docs/ARCHITECTURE.md, Section 6.4).
+"""Runs some kinds of analysis for a video, one after the other (docs/ARCHITECTURE.md, Section 6.4).
 
 This is only the order of the work: what a batch is, is known to the stages, and how it is saved, to
 AnalysisResults. A failure ends the attempt, but the batches that are saved stay, and the next attempt
@@ -27,16 +27,27 @@ class SimulatedModelError(Exception):
 
 class AnalysisStep:
     def __init__(
-        self, stages: list[AnalysisStage], results: AnalysisResults, allow_simulated_models: bool = False
+        self,
+        kinds: tuple[AnalysisKind, ...],
+        stages: list[AnalysisStage],
+        results: AnalysisResults,
+        allow_simulated_models: bool = False,
     ) -> None:
-        """Only tests allow simulated models. The service refuses them before anything is saved."""
+        """Only these kinds are done, and noted as not available if they have no stage. What a job has noted
+        about other kinds stays as it is.
+
+        Only tests allow simulated models. The service refuses them before anything is saved.
+        """
+        self._kinds = kinds
         self._stages = {stage.kind: stage for stage in stages}
+        if not self._stages.keys() <= set(kinds):
+            raise ValueError("a stage does not belong to these kinds of analysis")
         self._results = results
         self._allow_simulated_models = allow_simulated_models
 
     def run(self, video: VideoToAnalyse, stop_requested: Event) -> None:
-        """Returns when every analysis has an outcome. Otherwise raises one of app.jobs.errors."""
-        for kind in AnalysisKind:
+        """Returns when each of these analyses has an outcome. Otherwise raises one of app.jobs.errors."""
+        for kind in self._kinds:
             stage = self._stages.get(kind)
             if stage is None:
                 outcome = AnalysisOutcome.NOT_AVAILABLE

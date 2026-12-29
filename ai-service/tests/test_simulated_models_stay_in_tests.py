@@ -54,9 +54,9 @@ def test_the_real_service_has_no_model(settings: Settings, tmp_path: Path, monke
     given: list[dict[str, object]] = []
     original = AnalysisStep.__init__
 
-    def remember(step: AnalysisStep, **arguments: object) -> None:
+    def remember(step: AnalysisStep, kinds: object, **arguments: object) -> None:
         given.append(arguments)
-        original(step, **arguments)
+        original(step, kinds, **arguments)
 
     monkeypatch.setattr(AnalysisStep, "__init__", remember)
     monkeypatch.setattr("app.main.find_required_program", lambda name: name)

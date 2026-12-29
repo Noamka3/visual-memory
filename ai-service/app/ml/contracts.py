@@ -3,9 +3,9 @@
 A model gets files and returns evidence. It knows nothing about jobs, the database or search segments.
 There is no real model yet: they are chosen in Phase 3. The tests have simulated ones.
 
-If a model fails for a reason that can pass, for example because the memory is full, it has to raise
-TemporaryProcessingError. The job is then tried again. After any other error than those in
-app.jobs.errors, except an OSError, the job fails for good.
+If a model fails for a reason that can pass, it has to raise TemporaryProcessingError. The job is then
+tried again. OSError and MemoryError count as such reasons too, but many libraries have errors of their
+own for a full memory. After any other error than those in app.jobs.errors, the job fails for good.
 """
 
 import hashlib
@@ -90,6 +90,28 @@ class PictureVector:
 def calculate_sha256(picture: Path) -> str:
     with picture.open("rb") as file:
         return hashlib.file_digest(file, "sha256").hexdigest()
+
+
+class TextEncoder(Protocol):
+    """Turns a text into numbers, so that texts with a similar meaning get similar numbers.
+
+    Some models want a word in front of every text, another one for documents than for questions. An
+    adapter adds it, and names it in the settings of the identity. Here are only documents: the texts of
+    a video. Questions come with the search, in Phase 3.
+    """
+
+    @property
+    def identity(self) -> ModelIdentity: ...
+
+    @property
+    def dimensions(self) -> int:
+        """How many numbers each vector has."""
+
+    def fits(self, text: str) -> bool:
+        """Whether the model reads all of the text, together with everything that the adapter adds to it."""
+
+    def encode_documents(self, texts: list[str]) -> list[tuple[float, ...]]:
+        """One vector for each text, in the same order. Never leaves out a part of a text."""
 
 
 class SpeechRecognizer(Protocol):

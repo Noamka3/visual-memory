@@ -110,6 +110,7 @@ def test_every_picture_needs_exactly_its_own_answer(times: list[int]) -> None:
 
 def test_good_vectors_are_accepted() -> None:
     check_picture_vectors([PictureVector(1000, (0.0, -1.5)), PictureVector(2000, (3, 0.0))], PICTURES, 2)
+    check_picture_vectors([PictureVector(1000, (1.1e-6, 0.0)), PictureVector(2000, (9e5, 0.0))], PICTURES, 2)
 
 
 @pytest.mark.parametrize(
@@ -122,6 +123,11 @@ def test_good_vectors_are_accepted() -> None:
         pytest.param((1.0, -math.inf), id="minus infinite"),
         pytest.param((1e39, 1.0), id="too large for the database"),
         pytest.param((0.0, 0.0), id="no direction"),
+        pytest.param((1e-46, 0.0), id="zero in the database"),
+        pytest.param((1e-22, 1e-22), id="so small that it would match everything"),
+        pytest.param((9e-7, 0.0), id="just too short"),
+        pytest.param((1e-6, 0.0), id="just too short once it has 32 bits, like in the database"),
+        pytest.param((1.1e6, 0.0), id="just too large"),
     ],
 )
 def test_wrong_vectors_are_refused(values: tuple[float, ...]) -> None:

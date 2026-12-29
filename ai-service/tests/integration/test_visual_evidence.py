@@ -28,6 +28,7 @@ from app.indexing.evidence_step import (
     TOO_LARGE,
     EvidenceLimits,
     EvidenceStep,
+    find_cut_off_seconds,
     where_to_begin_reading,
     with_the_last_picture,
 )
@@ -827,6 +828,36 @@ def test_a_picture_with_an_abnormally_late_time_cannot_pass_the_limit(
         step(sessions, root).run(job, SourceVideo.look_at(video), facts, Event())
 
     assert times(sessions, job) == []
+
+
+@pytest.mark.parametrize(
+    ("end_ms", "stated_end_ms", "expected"),
+    [
+        pytest.param(60_000, 60_000, [], id="complete"),
+        pytest.param(60_046, 60_000, [], id="longer than stated"),
+        pytest.param(9_996, 10_003, [], id="complete, and stated a little too long, as WebM files do"),
+        pytest.param(59_433, 60_000, [59], id="half a second is gone"),
+        pytest.param(58_030, 60_000, [58, 59], id="also the second in which it was cut"),
+        pytest.param(60_000, 62_500, [60, 61, 62], id="a stated end inside a second"),
+    ],
+)
+def test_which_seconds_were_cut_off(end_ms: int, stated_end_ms: int, expected: list[int]) -> None:
+    assert list(find_cut_off_seconds(end_ms, stated_end_ms)) == expected
+
+
+def test_seconds_that_were_cut_off_at_the_end_are_noted_as_missing(
+    sessions: sessionmaker[Session], root: Path, tmp_path: Path, job: IndexJob
+) -> None:
+    """Few enough to go on, but nobody may say later that nothing happened in them."""
+    video = tmp_path / "v.mp4"
+    ffmpeg("-f", "lavfi", "-i", "testsrc2=size=64x48:rate=2:duration=60", "-c:v", "libx264", video)
+    facts = replace(facts_of(video), duration_ms=63_000)
+
+    for _ in range(2):  # a second attempt must not change anything
+        finished = step(sessions, root).run(stored(sessions, job), SourceVideo.look_at(video), facts, Event())
+
+        assert finished.evidence_missing_seconds == (60, 61, 62)
+        assert stored(sessions, job).evidence_missing_seconds == (60, 61, 62)
 
 
 @pytest.mark.parametrize("b_frames", ["0", "2"])

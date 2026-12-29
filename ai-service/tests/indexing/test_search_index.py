@@ -7,12 +7,15 @@ import pytest
 
 from app.indexing.analysis_results import AnalysisKind, AnalysisOutcome
 from app.indexing.search_index import (
+    Capability,
+    IndexedAnalysis,
     IndexOutcome,
     PublishableIndex,
     SearchIndex,
     SegmentSettings,
     UsedAnalysis,
     decide_replacement,
+    find_capabilities,
 )
 from app.indexing.segment_content import ShownPicture
 
@@ -69,12 +72,108 @@ def test_one_simulated_analysis_makes_the_index_simulated() -> None:
     assert replace(INDEX, analyses=(SPEECH, replace(SPEECH, run_id=2, is_simulated=True))).is_simulated
 
 
-SPEECH_ONLY = frozenset({(AnalysisKind.SPEECH, 0)})
-SPEECH_AND_TEXT = SPEECH_ONLY | {(AnalysisKind.ON_SCREEN_TEXT, 0)}
+# --- What an index can do, and what may replace it -------------------------------------------------
+
+KINDS = AnalysisKind
+DONE, NOTHING, NO_MODEL = (
+    AnalysisOutcome.COMPLETED,
+    AnalysisOutcome.NOTHING_TO_ANALYSE,
+    AnalysisOutcome.NOT_AVAILABLE,
+)
+
+
+def indexed(kind: AnalysisKind, outcome: AnalysisOutcome, **details: bool) -> IndexedAnalysis:
+    return IndexedAnalysis(kind, 0, outcome, **{"has_missing_evidence": False, "has_usable_vector": True, **details})
+
+
+def index_of(*analyses: IndexedAnalysis, order: int = 1) -> PublishableIndex:
+    return PublishableIndex(order, order, find_capabilities(analyses), is_simulated=False)
 
 
 @pytest.mark.parametrize(
-    ("new_order", "new_analyses", "active_analyses", "expected"),
+    ("source", "vectors", "expected"),
+    [
+        pytest.param(indexed(KINDS.SPEECH, DONE), indexed(KINDS.SPEECH_VECTORS, DONE), Capability.USABLE, id="usable"),
+        pytest.param(
+            indexed(KINDS.SPEECH, DONE),
+            indexed(KINDS.SPEECH_VECTORS, DONE, has_usable_vector=False),
+            Capability.MISSING,
+            id="every vector is unusable",
+        ),
+        pytest.param(
+            indexed(KINDS.SPEECH, DONE),
+            indexed(KINDS.SPEECH_VECTORS, NOTHING),
+            Capability.PROVEN_EMPTY,
+            id="all of it was analysed and nobody speaks",
+        ),
+        pytest.param(
+            indexed(KINDS.SPEECH, DONE, has_missing_evidence=True),
+            indexed(KINDS.SPEECH_VECTORS, NOTHING),
+            Capability.EMPTY,
+            id="nobody speaks in what could be analysed",
+        ),
+        pytest.param(
+            indexed(KINDS.SPEECH, NOTHING),
+            indexed(KINDS.SPEECH_VECTORS, NOTHING),
+            Capability.MISSING,
+            id="no sound",
+        ),
+        pytest.param(
+            indexed(KINDS.SPEECH, NO_MODEL),
+            indexed(KINDS.SPEECH_VECTORS, NO_MODEL),
+            Capability.MISSING,
+            id="no speech model",
+        ),
+        pytest.param(
+            indexed(KINDS.SPEECH, DONE), indexed(KINDS.SPEECH_VECTORS, NO_MODEL), Capability.MISSING, id="no text model"
+        ),
+    ],
+)
+def test_empty_missing_and_unusable_vectors_are_told_apart(
+    source: IndexedAnalysis, vectors: IndexedAnalysis, expected: Capability
+) -> None:
+    assert find_capabilities([source, vectors])[KINDS.SPEECH_VECTORS, 0] == expected
+
+
+def test_the_other_analyses_keep_their_meaning() -> None:
+    """Speech in which nobody speaks is a finished analysis. A video without sound has none."""
+    for outcome, expected in ((DONE, Capability.USABLE), (NOTHING, Capability.MISSING), (NO_MODEL, Capability.MISSING)):
+        assert find_capabilities([indexed(KINDS.SPEECH, outcome)])[KINDS.SPEECH, 0] == expected
+
+
+@pytest.mark.parametrize(
+    ("active", "new", "is_allowed"),
+    [
+        (Capability.USABLE, Capability.USABLE, True),
+        (Capability.USABLE, Capability.PROVEN_EMPTY, True),
+        (Capability.USABLE, Capability.EMPTY, False),
+        (Capability.USABLE, Capability.MISSING, False),
+        (Capability.PROVEN_EMPTY, Capability.USABLE, True),
+        (Capability.PROVEN_EMPTY, Capability.PROVEN_EMPTY, True),
+        (Capability.PROVEN_EMPTY, Capability.EMPTY, True),
+        (Capability.PROVEN_EMPTY, Capability.MISSING, False),
+        (Capability.EMPTY, Capability.USABLE, True),
+        (Capability.EMPTY, Capability.PROVEN_EMPTY, True),
+        (Capability.EMPTY, Capability.EMPTY, True),
+        (Capability.EMPTY, Capability.MISSING, False),
+        *((Capability.MISSING, new, True) for new in Capability),
+    ],
+)
+def test_what_may_replace_each_state(active: Capability, new: Capability, is_allowed: bool) -> None:
+    key = (KINDS.SPEECH_VECTORS, 0)
+    active_index = PublishableIndex(1, 1, {key: active}, is_simulated=False)
+    new_index = PublishableIndex(2, 2, {key: new}, is_simulated=False)
+
+    expected = IndexOutcome.PUBLISHED if is_allowed else IndexOutcome.WOULD_LOSE_ANALYSIS
+    assert decide_replacement(new_index, active_index) == expected
+
+
+SPEECH_ONLY = [indexed(KINDS.SPEECH, DONE)]
+SPEECH_AND_TEXT = [*SPEECH_ONLY, indexed(KINDS.ON_SCREEN_TEXT, DONE)]
+
+
+@pytest.mark.parametrize(
+    ("new_order", "new", "active", "expected"),
     [
         (2, SPEECH_ONLY, SPEECH_ONLY, IndexOutcome.PUBLISHED),
         (2, SPEECH_AND_TEXT, SPEECH_ONLY, IndexOutcome.PUBLISHED),
@@ -84,9 +183,16 @@ SPEECH_AND_TEXT = SPEECH_ONLY | {(AnalysisKind.ON_SCREEN_TEXT, 0)}
     ],
 )
 def test_an_index_replaces_an_older_one_if_no_analysis_is_lost(
-    new_order: int, new_analyses: frozenset, active_analyses: frozenset, expected: IndexOutcome
+    new_order: int, new: list[IndexedAnalysis], active: list[IndexedAnalysis], expected: IndexOutcome
 ) -> None:
-    new = PublishableIndex(2, new_order, new_analyses, is_simulated=False)
-    active = PublishableIndex(1, 1, active_analyses, is_simulated=False)
+    assert decide_replacement(index_of(*new, order=new_order), index_of(*active, order=1)) == expected
 
-    assert decide_replacement(new, active) == expected
+
+def test_an_analysis_that_the_new_index_does_not_mention_is_lost() -> None:
+    """Indexes from before the text vectors do not mention them."""
+    with_vectors = [*SPEECH_ONLY, indexed(KINDS.SPEECH_VECTORS, DONE)]
+
+    assert decide_replacement(index_of(*SPEECH_ONLY, order=2), index_of(*with_vectors)) == (
+        IndexOutcome.WOULD_LOSE_ANALYSIS
+    )
+    assert decide_replacement(index_of(*with_vectors, order=2), index_of(*SPEECH_ONLY)) == IndexOutcome.PUBLISHED

@@ -332,6 +332,7 @@ RUN = {
     "batches_done": 0,
 }
 VECTOR_RUN = {"kind": "visual vectors", "dimensions": 3}
+TEXT_VECTOR_RUN = {"kind": "speech vectors", "dimensions": 3}
 
 
 def add_row(connection: Connection, table: str, values: dict[str, object]) -> None:
@@ -380,6 +381,8 @@ def add_index(connection: Connection, its_job: dict[str, object], **changes: obj
         ({"model_version": ""}, "analysis_runs_model_check"),
         ({"dimensions": 3}, "analysis_runs_dimensions_check"),
         ({"kind": "visual vectors"}, "analysis_runs_dimensions_check"),
+        ({"kind": "speech vectors"}, "analysis_runs_dimensions_check"),
+        ({"kind": "on-screen text vectors"}, "analysis_runs_dimensions_check"),
         ({"kind": "visual vectors", "dimensions": 0}, "analysis_runs_dimensions_check"),
         ({"source": "other", "batch_count": 0}, "analysis_runs_batches_check"),
         ({"source": "other", "batches_done": 3}, "analysis_runs_batches_check"),
@@ -442,6 +445,32 @@ def test_the_longest_identity_fits_into_the_index(connection: Connection) -> Non
             "picture_vectors_run_id_dimensions_fkey",
         ),
         ({}, "picture_vectors", {}, "picture_vectors_run_id_dimensions_fkey"),
+        (VECTOR_RUN, "picture_vectors", {"embedding": "[0,0,0]"}, "picture_vectors_length_check"),
+        (VECTOR_RUN, "picture_vectors", {"embedding": "[1e-22,0,0]"}, "picture_vectors_length_check"),
+        (VECTOR_RUN, "picture_vectors", {"embedding": "[1e20,0,0]"}, "picture_vectors_length_check"),
+        (TEXT_VECTOR_RUN, "text_vectors", {"embedding": "[1,2]"}, "text_vectors_dimensions_check"),
+        (
+            TEXT_VECTOR_RUN,
+            "text_vectors",
+            {"embedding": "[1,2]", "dimensions": 2},
+            "text_vectors_run_id_dimensions_fkey",
+        ),
+        ({}, "text_vectors", {}, "text_vectors_run_id_dimensions_fkey"),
+        (TEXT_VECTOR_RUN, "text_vectors", {"embedding": "[0,0,0]"}, "text_vectors_length_check"),
+        (TEXT_VECTOR_RUN, "text_vectors", {"embedding": "[1e-22,0,0]"}, "text_vectors_length_check"),
+        (TEXT_VECTOR_RUN, "text_vectors", {"embedding": "[1e20,0,0]"}, "text_vectors_length_check"),
+        (TEXT_VECTOR_RUN, "text_vectors", {"text_sha256": "ABC"}, "text_vectors_text_sha256_check"),
+        (TEXT_VECTOR_RUN, "text_vectors", {"embedding": None}, "text_vectors_problem_check"),
+        (TEXT_VECTOR_RUN, "text_vectors", {"piece_count": None}, "text_vectors_problem_check"),
+        (TEXT_VECTOR_RUN, "text_vectors", {"piece_count": 0}, "text_vectors_problem_check"),
+        (TEXT_VECTOR_RUN, "text_vectors", {"problem": "TOO_LONG"}, "text_vectors_problem_check"),
+        (TEXT_VECTOR_RUN, "text_vectors", {"problem": "MAYBE", "embedding": None}, "text_vectors_problem_check"),
+        (
+            TEXT_VECTOR_RUN,
+            "text_vectors",
+            {"problem": "NO_DIRECTION", "embedding": None, "piece_count": 1},
+            "text_vectors_problem_check",
+        ),
     ],
 )
 def test_an_invalid_result_is_rejected(
@@ -451,6 +480,13 @@ def test_an_invalid_result_is_rejected(
         "spoken_parts": {"batch_number": 0, "position": 0, "start_ms": 5, "end_ms": 6, "text": "word"},
         "picture_texts": {"time_ms": 0, "lines": "[]"},
         "picture_vectors": {"time_ms": 0, "dimensions": 3, "embedding": "[1,2,3]"},
+        "text_vectors": {
+            "text_sha256": SHA256,
+            "piece_count": 1,
+            "dimensions": 3,
+            "embedding": "[1,2,3]",
+            "problem": None,
+        },
     }[table]
     run_id = add_run(connection, **run)
 
@@ -714,3 +750,25 @@ def test_the_database_numbers_the_jobs_in_the_order_in_which_they_arrive(connect
 
     with pytest.raises(DBAPIError, match="accepted_order"):
         add_row(connection, "index_jobs", {**job(), "accepted_order": 1})
+
+
+# --- Vectors of text -------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("piece_count", "embedding", "problem"),
+    [(1, "[1,2,3]", None), (5, "[1,2,3]", None), (2, None, "NO_DIRECTION"), (None, None, "TOO_LONG")],
+)
+def test_a_text_has_a_vector_or_a_reason(
+    connection: Connection, piece_count: int | None, embedding: str | None, problem: str | None
+) -> None:
+    row = {"run_id": add_run(connection, **TEXT_VECTOR_RUN), "text_sha256": SHA256, "dimensions": 3}
+    row |= {"piece_count": piece_count, "embedding": embedding, "problem": problem}
+    add_row(connection, "text_vectors", row)
+
+    with pytest.raises(IntegrityError) as failure, connection.begin_nested():
+        add_row(connection, "text_vectors", row)
+    assert violated_constraint(failure.value) == "text_vectors_pkey", "a repeated save adds nothing"
+
+    connection.execute(text("DELETE FROM analysis_runs"))
+    assert connection.execute(text("SELECT count(*) FROM text_vectors")).scalar_one() == 0, "it goes with its run"

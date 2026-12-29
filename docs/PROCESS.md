@@ -443,9 +443,9 @@ The lessons of the interface and of folders are in the steps above. From the bro
 
 ## Phase 2 — Background processing and indexing
 
-**Status:** in progress. The plan was approved on 2026-12-27. Steps 2.1 to 2.12b are built.
+**Status:** in progress. The plan was approved on 2026-12-27. Steps 2.1 to 2.12c are built.
 
-**What works after step 2.12b:** the ai-service accepts a job, and its worker reads the video, chooses a thumbnail and collects pictures as evidence. From results of an analysis it would build a search index and make it the active one of the video. It survives crashes, restarts and a database that goes away. **Not yet:** the backend sends no jobs (from step 2.13 on), so nothing of this happens for an uploaded video and the user sees no change. No model exists, so speech, text and pictures are not analysed; the way to do it is built and tested with simulated models.
+**What works after step 2.12c:** the ai-service accepts a job, and its worker reads the video, chooses a thumbnail and collects pictures as evidence. From results of an analysis it would make vectors of the text, build a search index and make it the active one of the video. It survives crashes, restarts and a database that goes away. **Not yet:** the backend sends no jobs (from step 2.13 on), so nothing of this happens for an uploaded video and the user sees no change. No model exists, so speech, text and pictures are not analysed; the way to do it is built and tested with simulated models.
 
 | Steps | Commit | CI |
 |-------|--------|----|
@@ -459,6 +459,7 @@ The lessons of the interface and of folders are in the steps above. From the bro
 | 2.12a | `59674f0` | [52272806303](https://github.com/Noamka3/visual-memory/actions/runs/52272806303) **failed** in one browser test, because of an older defect in the frontend, see step 2.12a; [52275895655](https://github.com/Noamka3/visual-memory/actions/runs/52275895655) green with `db6e46b` |
 | Correction: changed pictures | `838b701` | [52290462620](https://github.com/Noamka3/visual-memory/actions/runs/52290462620) |
 | 2.12b | `3b07f9a` | [52479065479](https://github.com/Noamka3/visual-memory/actions/runs/52479065479) |
+| Correction: borders and end of a video | `3a4179c` | [52497977018](https://github.com/Noamka3/visual-memory/actions/runs/52497977018) |
 | Correction: cancelled uploads | `8a1a764` | [52300269196](https://github.com/Noamka3/visual-memory/actions/runs/52300269196) |
 
 **Goal:** an uploaded video is processed in the background, and no job is lost or done twice when a service stops. The duration, the thumbnail, the segments and the pictures are real. Speech, on-screen text and embeddings come from stand-ins, *since step 2.11 only in the tests*; the real models are Phase 3.
@@ -484,7 +485,7 @@ The decisions approved with the plan are in ARCHITECTURE.md, Section 5.7. The pl
 | [2.11](#211-analysis-without-real-models) | Processing a video | Pipeline for speech, on-screen text and visual vectors in batches, tested with simulated models; real extraction of the sound | implemented |
 | [2.12a](#212a-keeping-the-results) | Processing a video | Saving the results and the progress of every analysis in PostgreSQL, and going on after a crash | implemented |
 | [2.12b](#212b-the-search-index) | Processing a video | Building the segments, **with their settings and a version of the method**, and an explicit reference to the active index of a video | implemented |
-| 2.12c | Processing a video | Vectors of text for the segments, with a simulated model in the tests | not started |
+| [2.12c](#212c-vectors-of-the-text) | Processing a video | Vectors of text for the segments, with a simulated model in the tests | implemented |
 | 2.13 | Connecting the backend | New calls from the backend to the ai-service, including fetching and storing the thumbnail | not started |
 | 2.14 | Connecting the backend | Dispatcher that sends waiting jobs | not started |
 | 2.15 | Connecting the backend | Retries with exponential backoff and jitter; built together with 2.14 | not started |
@@ -664,6 +665,20 @@ The design is in ARCHITECTURE §6.5. Migration `0007_create_search_indexes.py` (
 - **Lesson:** a measurement can be wrong itself. A sweep seemed to show pictures lost at the end of a part, and a correction for it was half built. The pictures were only looked for at a time that the test video did not have.
 - **Lesson:** a correction moves a border, and everything that happens at a border has to be tried again.
 - **Lesson:** two deliberate defects were not noticed. One showed a line of the correction that was not needed, and it was removed; the other one a missing test.
+
+#### 2.12c Vectors of the text
+
+The design is in ARCHITECTURE §6.6. Migration `0008_create_text_vectors.py` (not applied to the development database, which is still at `0004`).
+
+- **Decided with the developer:** speech and written text get separate vectors; each different text of a video is encoded once; finished vectors are copied into the segments; long texts are divided and their mean is taken, as a first baseline; usable vectors can only be replaced by an empty result if all of the source was analysed.
+- **A flaw of the first plan, found by the developer's review:** running `AnalysisStep` a second time would have noted speech, text and pictures as not available. Tried with the real code: the job even ended without an index. The step is now told which kinds are its own.
+- **Tried out before the decision:** a very small vector gives the distance 0, a perfect match, without an error. Before, only zeros were known as a problem. The tokenizers of two candidate models change formulas and line breaks themselves.
+- **A full memory ended a job for good at the first time.** It is tried again now, with the existing limits.
+- **Still open, and required before real models:** the server log of PostgreSQL can contain text of a video (ARCHITECTURE §6.6).
+- **Found by the independent review, and fixed:** a video whose end was cut off by a few seconds is accepted, and the service forgot that they were missing. So "nobody speaks" counted as proven, and replaced usable vectors. The seconds are now noted. And a title alone could become a piece of a long text and weigh as much as a paragraph in the mean.
+- **Lesson:** "zero known missing" is only as good as what is remembered. The old code knew of the missing seconds, used them once, and dropped them.
+- **Lesson:** a class that treats "everything I was not given" as missing works only as long as it is used once.
+- **Lesson:** a limit can hide a check. With the limits for the length, looking at the numbers in 32 bits seemed to be useless, and a deliberate defect there was not noticed. It matters exactly at the limit, where Python would accept what the database refuses.
 
 #### Upload security review
 

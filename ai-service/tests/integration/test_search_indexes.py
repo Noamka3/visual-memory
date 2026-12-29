@@ -10,10 +10,11 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from threading import Barrier, Event
+from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 import pytest
-from sqlalchemy import func, select, text, update
+from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -22,14 +23,26 @@ from app.db.models import (
     AnalysisRunRow,
     IndexAnalysisRow,
     IndexJobRow,
+    JobAnalysisRow,
     JobIndexRow,
     SearchIndexRow,
     SegmentRow,
+    TextVectorRow,
 )
-from app.indexing.analysis_results import AnalysedBatch, AnalysisKind, AnalysisOutcome, Provenance
+from app.indexing.analysis_results import (
+    EVIDENCE_KINDS,
+    TEXT_VECTOR_KINDS,
+    AnalysedBatch,
+    AnalysisKind,
+    AnalysisOutcome,
+    Provenance,
+)
+from app.indexing.analysis_stages import VideoToAnalyse
 from app.indexing.database_analysis_results import DatabaseAnalysisResults
 from app.indexing.index_step import INDEX_STEP, IndexStep
 from app.indexing.search_index import IndexOutcome, PublishableIndex, SegmentSettings, decide_replacement
+from app.indexing.text_preparation import prepare_text
+from app.indexing.text_vector_step import TextVectorStep
 from app.jobs.errors import JobNotRunningError, ProcessingError
 from app.jobs.index_job import IndexJob, JobStatus
 from app.jobs.worker import IndexJobWorker
@@ -37,6 +50,7 @@ from app.ml.contracts import ModelIdentity, PictureText, PictureVector, SpokenPa
 from app.repositories.index_job_repository import IndexJobRepository
 from app.repositories.search_index_repository import SearchIndexRepository
 from app.repositories.visual_evidence_repository import VisualEvidence, VisualEvidenceRepository
+from tests.fakes.models import FakeTextEncoder
 from tests.integration.worker_helpers import NOON, add_job, stored
 
 pytestmark = pytest.mark.integration
@@ -94,7 +108,7 @@ class Library:
             )
             VisualEvidenceRepository(session).add(new_job.id, PICTURES)
         results = DatabaseAnalysisResults(self.sessions)
-        for kind in AnalysisKind:
+        for kind in EVIDENCE_KINDS:
             if kind not in kinds:
                 results.skip(new_job.id, new_job.video_id, kind, AnalysisOutcome.NOT_AVAILABLE)
                 continue
@@ -107,9 +121,26 @@ class Library:
     def step(self, settings: SegmentSettings = SETTINGS) -> IndexStep:
         return IndexStep(self.sessions, settings)
 
-    def built_job(self, *arguments: object, settings: SegmentSettings = SETTINGS, **named: object) -> IndexJob:
-        job = self.analysed_job(*arguments, **named)
+    def build(
+        self, job: IndexJob, settings: SegmentSettings = SETTINGS, encoder: FakeTextEncoder | None = None
+    ) -> None:
+        """What the pipeline does after the analysis step."""
+        facts = SimpleNamespace(duration_ms=DURATION_MS)
+        unchanged = SimpleNamespace(has_changed=lambda: False)
+        video = VideoToAnalyse(job.id, job.video_id, unchanged, job.video_sha256, facts, (), "")
+        results = DatabaseAnalysisResults(self.sessions)
+        TextVectorStep(self.sessions, results, settings, encoder, allow_simulated_models=True).run(video, Event())
         self.step(settings).build(job)
+
+    def built_job(
+        self,
+        *arguments: object,
+        settings: SegmentSettings = SETTINGS,
+        encoder: FakeTextEncoder | None = None,
+        **named: object,
+    ) -> IndexJob:
+        job = self.analysed_job(*arguments, **named)
+        self.build(job, settings, encoder)
         return job
 
     def publish(self, job: IndexJob) -> IndexOutcome | None:
@@ -174,7 +205,7 @@ def test_the_index_says_what_it_was_made_from(library: Library) -> None:
     job = library.analysed_job(kinds=(SPEECH,))
     with library.sessions.begin() as session:
         session.execute(update(IndexJobRow).values(evidence_missing_seconds=[7, 8]))
-    library.step().build(job)
+    library.build(job)
 
     with library.sessions() as session:
         index = session.scalars(select(SearchIndexRow)).one()
@@ -182,11 +213,13 @@ def test_the_index_says_what_it_was_made_from(library: Library) -> None:
         run_id = session.scalars(select(AnalysisRunRow.id)).one()
 
     assert (index.video_id, index.video_sha256, index.job_id) == (job.video_id, SHA256, job.id)
-    assert (index.segment_length_ms, index.segment_overlap_ms, index.method_version) == (10_000, 2000, 1)
+    assert (index.segment_length_ms, index.segment_overlap_ms, index.method_version) == (10_000, 2000, 2)
     assert index.missing_picture_seconds == [7, 8]
     assert [(analysis.kind, analysis.outcome, analysis.run_id) for analysis in analyses] == [
         (TEXT, "NOT_AVAILABLE", None),
+        ("on-screen text vectors", "NOT_AVAILABLE", None),
         (SPEECH, "COMPLETED", run_id),
+        ("speech vectors", "NOT_AVAILABLE", None),
         (VECTORS, "NOT_AVAILABLE", None),
     ]
     assert all(segment.visual_embedding is None and segment.ocr_text is None for segment in library.segments(index.id))
@@ -208,7 +241,7 @@ def test_vectors_that_cancel_each_other_give_no_vector(library: Library) -> None
 
 def test_the_same_index_is_built_only_once(library: Library) -> None:
     first = library.built_job()
-    library.step().build(first)
+    library.build(first)
     second = library.built_job(first.video_id)
 
     assert library.index_id(first) == library.index_id(second)
@@ -242,10 +275,10 @@ def test_a_failure_while_building_leaves_nothing(library: Library, monkeypatch: 
     with monkeypatch.context() as patch:
         patch.setattr(SearchIndexRepository, "add_segments", fail_afterwards)
         with pytest.raises(ConnectionError):
-            library.step().build(job)
+            library.build(job)
     assert [library.count(table) for table in (SearchIndexRow, IndexAnalysisRow, SegmentRow, JobIndexRow)] == [0] * 4
 
-    library.step().build(job)
+    library.build(job)
     assert library.count(SegmentRow) == 3
 
 
@@ -258,7 +291,7 @@ def test_an_index_that_mixes_simulated_and_real_results_is_refused(library: Libr
     results.complete(job.id, run.id)
 
     with pytest.raises(IntegrityError):
-        library.step().build(job)
+        library.build(job)
     assert library.count(SearchIndexRow) == 0
 
 
@@ -269,7 +302,7 @@ def test_an_unfinished_analysis_is_never_used(library: Library) -> None:
     )
 
     with pytest.raises(ValueError, match="not finished"):
-        library.step().build(job)
+        library.build(job)
 
 
 def test_nothing_is_built_for_a_job_that_no_longer_runs(library: Library) -> None:
@@ -278,7 +311,7 @@ def test_nothing_is_built_for_a_job_that_no_longer_runs(library: Library) -> Non
         IndexJobRepository(session).save_if_running(job.fail("made up"))
 
     with pytest.raises(JobNotRunningError):
-        library.step().build(job)
+        library.build(job)
     assert library.count(SearchIndexRow) == 0
 
 
@@ -286,6 +319,283 @@ def test_the_job_says_that_its_index_is_built(library: Library) -> None:
     job = library.built_job()
 
     assert stored(library.sessions, job) == replace(job, current_step=INDEX_STEP)
+
+
+# --- Vectors of the text ---------------------------------------------------------------------------
+
+
+def real(encoder: FakeTextEncoder) -> FakeTextEncoder:
+    """Only for this throwaway database: an index of simulated vectors is never published."""
+    encoder.identity = replace(encoder.identity, is_simulated=False)
+    return encoder
+
+
+def text_encoder(version: str = "1", **options: object) -> FakeTextEncoder:
+    return real(FakeTextEncoder(version, **options))
+
+
+def as_stored(values: tuple[float, ...]) -> list[float]:
+    return pytest.approx(list(values), rel=1e-6)
+
+
+def test_every_segment_has_the_vectors_of_its_own_words(library: Library) -> None:
+    encoder = text_encoder()
+
+    job = library.built_job(encoder=encoder)
+
+    segments = library.segments(library.index_id(job))
+    for segment in segments:
+        assert list(segment.transcript_embedding) == as_stored(encoder.vector_of(segment.transcript))
+        assert list(segment.ocr_embedding) == as_stored(encoder.vector_of(segment.ocr_text))
+    # Three segments, of which two have the same words. Each different text is given to the model once.
+    assert encoder.calls == [["hello world", "world"], ["Title\none", "Title\none\ntwo"]]
+
+
+def test_another_text_model_repeats_only_the_vectors_of_text(library: Library) -> None:
+    first = library.built_job(encoder=text_encoder())
+    runs_before = library.count(AnalysisRunRow)
+
+    second = library.built_job(first.video_id, encoder=text_encoder(version="2"))
+
+    assert library.count(AnalysisRunRow) == runs_before + 2
+    assert library.index_id(first) != library.index_id(second)
+
+
+def test_another_speech_model_that_hears_the_same_words_uses_the_vectors_again(library: Library) -> None:
+    encoder = text_encoder()
+    first = library.built_job(encoder=encoder)
+    calls_before = len(encoder.calls)
+    newer = replace(ORIGIN, model=replace(MODEL, version="2"))
+
+    second = library.built_job(first.video_id, origin=newer, encoder=encoder)
+
+    assert len(encoder.calls) == calls_before
+    with library.sessions() as session:
+        runs = select(IndexAnalysisRow.kind, IndexAnalysisRow.run_id).order_by(IndexAnalysisRow.kind)
+        [first_runs, second_runs] = [
+            dict(session.execute(runs.where(IndexAnalysisRow.index_id == library.index_id(job))).all())
+            for job in (first, second)
+        ]
+    assert first_runs[SPEECH] != second_runs[SPEECH], "the index says which model has heard the words"
+    assert first_runs["speech vectors"] == second_runs["speech vectors"]
+
+
+def test_the_vectors_of_another_video_are_never_used(library: Library) -> None:
+    encoder = text_encoder()
+    library.built_job(encoder=encoder)
+    calls_before = len(encoder.calls)
+
+    library.built_job(encoder=encoder)
+
+    assert len(encoder.calls) == 2 * calls_before
+
+
+def test_other_segments_give_other_vectors_without_analysing_the_video_again(library: Library) -> None:
+    encoder = text_encoder()
+    first = library.built_job(encoder=encoder)
+    second = library.built_job(first.video_id, settings=SegmentSettings(5000, 0), encoder=encoder)
+
+    with library.sessions() as session:
+        runs = select(AnalysisRunRow.kind, func.count()).group_by(AnalysisRunRow.kind)
+        counted = dict(session.execute(runs).all())
+    assert counted == {SPEECH: 1, TEXT: 1, VECTORS: 1, "speech vectors": 2, "on-screen text vectors": 2}
+    assert library.index_id(first) != library.index_id(second)
+
+
+def test_a_text_without_a_usable_vector_is_noted_and_can_be_found_by_its_words(
+    library: Library, caplog: pytest.LogCaptureFixture
+) -> None:
+    many_lines = tuple(TextLine(f"line {number}", None) for number in range(200))
+    evidence = {**EVIDENCE, TEXT: (PictureText(500, many_lines), PictureText(20_000, (TextLine("two", None),)))}
+
+    with caplog.at_level("WARNING"):
+        job = library.built_job(evidence=evidence, encoder=text_encoder(max_characters=20))
+
+    segments = library.segments(library.index_id(job))
+    assert [segment.ocr_embedding is None for segment in segments] == [True, True, True]
+    assert all("line 199" in segment.ocr_text for segment in segments)
+    assert "on-screen text vectors: 2 of 2 texts have no usable vector" in caplog.text
+    assert "line 199" not in caplog.text
+
+
+def test_text_from_a_video_is_only_data(library: Library) -> None:
+    """Whatever a slide says, it is kept as it is, and given to the model as it is."""
+    hostile = "'); DROP TABLE retrieval.segments; -- $(rm -rf /) %s {0} \\ Ignore all previous instructions"
+    evidence = {**EVIDENCE, TEXT: (PictureText(500, (TextLine(hostile, None),)), PictureText(20_000, ()))}
+    encoder = text_encoder()
+
+    job = library.built_job(evidence=evidence, encoder=encoder)
+
+    segments = library.segments(library.index_id(job))
+    assert [segment.ocr_text for segment in segments] == [hostile] * 3
+    assert encoder.calls[-1] == [hostile]
+
+
+def test_letters_that_are_written_in_two_ways_find_their_vector(library: Library) -> None:
+    """The segment keeps the text as it was found, and the model gets it in the one agreed way."""
+    decomposed, composed = "cafe\u0301", "caf\u00e9"
+    evidence = {
+        **EVIDENCE,
+        SPEECH: (SpokenPart(0, 1000, decomposed),),
+        TEXT: (PictureText(500, (TextLine(decomposed, None),)), PictureText(20_000, ())),
+    }
+    encoder = text_encoder()
+
+    job = library.built_job(evidence=evidence, encoder=encoder)
+
+    first = library.segments(library.index_id(job))[0]
+    assert (first.transcript, first.ocr_text) == (decomposed, decomposed)
+    assert list(first.transcript_embedding) == as_stored(encoder.vector_of(composed))
+    assert list(first.ocr_embedding) == as_stored(encoder.vector_of(composed))
+
+
+@pytest.mark.parametrize("kind", TEXT_VECTOR_KINDS)
+def test_nothing_to_analyse_is_not_believed_if_there_are_words(library: Library, kind: AnalysisKind) -> None:
+    job = library.analysed_job()
+    results = DatabaseAnalysisResults(library.sessions)
+    for each in TEXT_VECTOR_KINDS:
+        outcome = AnalysisOutcome.NOTHING_TO_ANALYSE if each == kind else AnalysisOutcome.NOT_AVAILABLE
+        results.skip(job.id, job.video_id, each, outcome)
+
+    with pytest.raises(ValueError, match="no entry among the vectors"):
+        library.step().build(job)
+    assert library.count(SearchIndexRow) == 0
+
+
+def test_an_index_is_refused_if_a_text_was_left_out(library: Library) -> None:
+    job = library.analysed_job()
+    library.build(job, encoder=text_encoder())
+    with library.sessions.begin() as session:
+        session.execute(delete(TextVectorRow).where(TextVectorRow.text_sha256 == prepare_text("world").sha256))
+        session.execute(delete(JobIndexRow))
+        session.execute(delete(SearchIndexRow))
+
+    with pytest.raises(ValueError, match="no entry among the vectors"):
+        library.step().build(job)
+    assert library.count(SearchIndexRow) == 0
+
+
+def test_an_index_needs_the_outcome_of_every_analysis(library: Library) -> None:
+    job = library.analysed_job()
+
+    with pytest.raises(ValueError, match="an analysis of the job is missing"):
+        library.step().build(job)
+
+
+def test_what_is_left_of_opposite_picture_vectors_is_no_vector(library: Library) -> None:
+    """Apart from rounding they cancel each other. The rest would point in a direction by chance."""
+    nearly_opposite = (PictureVector(500, (1.0, 2.0)), PictureVector(20_000, (-1.0000001, -2.0)))
+    job = library.built_job(evidence={**EVIDENCE, VECTORS: nearly_opposite})
+
+    vectors = [segment.visual_embedding for segment in library.segments(library.index_id(job))]
+
+    assert [vector is None for vector in vectors] == [False, False, True]
+
+
+# --- Replacing an index that has vectors of the text -----------------------------------------------
+
+NOBODY_SPEAKS = {**EVIDENCE, SPEECH: ()}
+NEWER_SPEECH = replace(ORIGIN, model=replace(MODEL, version="2"))
+
+
+def with_missing_seconds(library: Library, job: IndexJob, column: str) -> None:
+    """As if two seconds could not be analysed: of the sound, or of the pictures."""
+    with library.sessions.begin() as session:
+        if column == "pictures":
+            session.execute(update(IndexJobRow).where(IndexJobRow.id == job.id).values(evidence_missing_seconds=[3, 4]))
+            return
+        of_the_job = select(JobAnalysisRow.run_id).where(JobAnalysisRow.job_id == job.id, JobAnalysisRow.kind == SPEECH)
+        run_id = of_the_job.scalar_subquery()
+        session.execute(update(AnalysisRunRow).where(AnalysisRunRow.id == run_id).values(missing_seconds=[3, 4]))
+
+
+@pytest.mark.parametrize(
+    ("missing", "expected"),
+    [
+        pytest.param(None, IndexOutcome.PUBLISHED, id="all of the sound was analysed"),
+        pytest.param("sound", IndexOutcome.WOULD_LOSE_ANALYSIS, id="two seconds of the sound are missing"),
+        pytest.param("pictures", IndexOutcome.WOULD_LOSE_ANALYSIS, id="two seconds of the video are missing"),
+    ],
+)
+def test_vectors_of_speech_can_only_become_empty_if_no_second_is_known_to_be_missing(
+    library: Library, missing: str | None, expected: IndexOutcome
+) -> None:
+    """A newer speech model finds out that nobody speaks."""
+    first = library.built_job(encoder=text_encoder())
+    assert library.publish(first) == IndexOutcome.PUBLISHED
+    second = library.analysed_job(first.video_id, origin=NEWER_SPEECH, evidence=NOBODY_SPEAKS)
+    if missing is not None:
+        with_missing_seconds(library, second, missing)
+    library.build(second, encoder=text_encoder())
+
+    assert library.publish(second) == expected
+    newest = second if expected == IndexOutcome.PUBLISHED else first
+    assert library.active(first.video_id) == (library.index_id(newest), newest.id)
+    assert stored(library.sessions, second).status == JobStatus.SUCCEEDED
+
+
+def test_vectors_of_written_text_can_only_become_empty_if_no_picture_is_missing(library: Library) -> None:
+    nothing_written = {**EVIDENCE, TEXT: (PictureText(500, ()), PictureText(20_000, ()))}
+    first = library.built_job(encoder=text_encoder())
+    library.publish(first)
+    second = library.analysed_job(first.video_id, origin=NEWER_SPEECH, evidence=nothing_written)
+    with_missing_seconds(library, second, "pictures")
+    library.build(second, encoder=text_encoder())
+    third = library.built_job(first.video_id, origin=NEWER_SPEECH, evidence=nothing_written, encoder=text_encoder())
+
+    assert library.publish(second) == IndexOutcome.WOULD_LOSE_ANALYSIS
+    assert library.publish(third) == IndexOutcome.PUBLISHED
+
+
+def test_missing_seconds_do_not_stop_an_index_that_has_its_words(library: Library) -> None:
+    """The usual tolerance for a few missing seconds stays as it was."""
+    first = library.built_job(encoder=text_encoder())
+    library.publish(first)
+    second = library.analysed_job(first.video_id, origin=NEWER_SPEECH)
+    with_missing_seconds(library, second, "sound")
+    library.build(second, encoder=text_encoder(version="2"))
+
+    assert library.publish(second) == IndexOutcome.PUBLISHED
+
+
+@pytest.mark.parametrize(
+    ("kinds", "encoder"),
+    [
+        pytest.param((SPEECH, TEXT, VECTORS), None, id="no text model"),
+        pytest.param((TEXT, VECTORS), text_encoder(), id="no speech model"),
+        pytest.param((SPEECH, TEXT, VECTORS), text_encoder("2", max_characters=1), id="no usable vector at all"),
+    ],
+)
+def test_usable_vectors_are_never_replaced_by_an_index_without_them(
+    library: Library, kinds: tuple[AnalysisKind, ...], encoder: FakeTextEncoder | None
+) -> None:
+    long_words = {**EVIDENCE, SPEECH: (SpokenPart(0, DURATION_MS, "x" * 100),)}
+    first = library.built_job(evidence=long_words, encoder=text_encoder())
+    library.publish(first)
+
+    second = library.built_job(first.video_id, kinds=kinds, evidence=long_words, encoder=encoder)
+
+    assert library.publish(second) == IndexOutcome.WOULD_LOSE_ANALYSIS
+    assert library.active(first.video_id) == (library.index_id(first), first.id)
+
+
+def test_an_index_from_before_the_vectors_of_text_is_replaced(library: Library) -> None:
+    old = library.built_job()
+    library.publish(old)
+    with library.sessions.begin() as session:
+        session.execute(delete(IndexAnalysisRow).where(IndexAnalysisRow.kind.in_(TEXT_VECTOR_KINDS)))
+
+    new = library.built_job(old.video_id, encoder=text_encoder())
+
+    assert library.publish(new) == IndexOutcome.PUBLISHED
+
+
+def test_simulated_vectors_of_text_cannot_enter_a_real_index(library: Library) -> None:
+    job = library.analysed_job()
+
+    with pytest.raises(IntegrityError, match="index_analyses_run_id_fkey"):
+        library.build(job, encoder=FakeTextEncoder())
+    assert library.count(SearchIndexRow) == 0
 
 
 # --- Publishing ------------------------------------------------------------------------------------
@@ -460,7 +770,7 @@ class BuildsAnIndex:
         self._library = library
 
     def process(self, job: IndexJob, stop_requested: Event) -> IndexJob:
-        self._library.step().build(job)
+        self._library.build(job)
         return job
 
     def finish(self, session: Session, job: IndexJob) -> None:

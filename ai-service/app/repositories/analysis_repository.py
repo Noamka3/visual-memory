@@ -6,8 +6,22 @@ from sqlalchemy import insert, select, update
 from sqlalchemy.dialects.postgresql import insert as insert_or_update
 from sqlalchemy.orm import Session
 
-from app.db.models import AnalysisRunRow, JobAnalysisRow, PictureTextRow, PictureVectorRow, SpokenPartRow
-from app.indexing.analysis_results import AnalysedBatch, AnalysisKind, AnalysisOutcome, Provenance
+from app.db.models import (
+    AnalysisRunRow,
+    JobAnalysisRow,
+    PictureTextRow,
+    PictureVectorRow,
+    SpokenPartRow,
+    TextVectorRow,
+)
+from app.indexing.analysis_results import (
+    AnalysedBatch,
+    AnalysisKind,
+    AnalysisOutcome,
+    Provenance,
+    TextVector,
+    TextVectorProblem,
+)
 from app.indexing.search_index import UsedAnalysis
 from app.ml.contracts import PictureText, PictureVector, SpokenPart, TextLine
 
@@ -54,7 +68,7 @@ class AnalysisRepository:
         return self._session.scalars(select(AnalysisRunRow).where(AnalysisRunRow.id == run_id)).one()
 
     def add_evidence(self, run_id: int, batch: AnalysedBatch) -> None:
-        spoken_parts, texts, vectors = [], [], []
+        spoken_parts, texts, picture_vectors, text_vectors = [], [], [], []
         for position, item in enumerate(batch.evidence):
             match item:
                 case SpokenPart():
@@ -65,8 +79,18 @@ class AnalysisRepository:
                     texts.append({"run_id": run_id, "time_ms": item.time_ms, "lines": lines})
                 case PictureVector():
                     size = {"dimensions": len(item.values), "embedding": list(item.values)}
-                    vectors.append({"run_id": run_id, "time_ms": item.time_ms, **size})
-        for table, rows in ((SpokenPartRow, spoken_parts), (PictureTextRow, texts), (PictureVectorRow, vectors)):
+                    picture_vectors.append({"run_id": run_id, "time_ms": item.time_ms, **size})
+                case TextVector():
+                    embedding = None if item.values is None else list(item.values)
+                    size = {"dimensions": batch.provenance.dimensions, "embedding": embedding}
+                    details = {"piece_count": item.piece_count, "problem": item.problem}
+                    text_vectors.append({"run_id": run_id, "text_sha256": item.text_sha256, **size, **details})
+        for table, rows in (
+            (SpokenPartRow, spoken_parts),
+            (PictureTextRow, texts),
+            (PictureVectorRow, picture_vectors),
+            (TextVectorRow, text_vectors),
+        ):
             if rows:
                 self._session.execute(insert(table), rows)
 
@@ -85,12 +109,12 @@ class AnalysisRepository:
         new_row = insert_or_update(JobAnalysisRow).values(**key, **content)
         self._session.execute(new_row.on_conflict_do_update(constraint="job_analyses_pkey", set_=content))
 
-    def find_analyses_of_job(self, job_id: UUID) -> tuple[UsedAnalysis, ...]:
-        """Always in the same order. Refuses a job with an analysis that has not ended."""
+    def find_analyses_of_job(self, job_id: UUID, kinds: tuple[AnalysisKind, ...]) -> tuple[UsedAnalysis, ...]:
+        """Always in the same order. Refuses a job in which one of these analyses has not ended."""
         rows = self._session.execute(
             select(JobAnalysisRow, AnalysisRunRow.is_simulated)
             .outerjoin(AnalysisRunRow, AnalysisRunRow.id == JobAnalysisRow.run_id)
-            .where(JobAnalysisRow.job_id == job_id)
+            .where(JobAnalysisRow.job_id == job_id, JobAnalysisRow.kind.in_(kinds))
             .order_by(JobAnalysisRow.kind, JobAnalysisRow.sound_track)
         )
         analyses = []
@@ -101,6 +125,8 @@ class AnalysisRepository:
             analyses.append(
                 UsedAnalysis(AnalysisKind(row.kind), row.sound_track, outcome, row.run_id, bool(is_simulated))
             )
+        if {analysis.kind for analysis in analyses} != set(kinds):
+            raise ValueError("an analysis of the job is missing")
         return tuple(analyses)
 
     def find_spoken_parts(self, run_id: int) -> list[SpokenPart]:
@@ -111,6 +137,13 @@ class AnalysisRepository:
             .order_by(SpokenPartRow.start_ms, SpokenPartRow.batch_number, SpokenPartRow.position)
         )
         return [SpokenPart(row.start_ms, row.end_ms, row.text) for row in rows]
+
+    def find_encoded_texts(self, run_id: int) -> dict[str, TextVectorProblem | None]:
+        """The fingerprint of every text that the run has dealt with, and why it has no vector, if so."""
+        rows = self._session.execute(
+            select(TextVectorRow.text_sha256, TextVectorRow.problem).where(TextVectorRow.run_id == run_id)
+        )
+        return {sha256: TextVectorProblem(problem) if problem else None for sha256, problem in rows}
 
     def find_picture_texts(self, run_id: int) -> list[PictureText]:
         """In the order of time."""

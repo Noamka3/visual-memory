@@ -10,7 +10,7 @@
 > - **Phase 1, steps 1.1 to 1.9: complete**, committed and green in GitHub Actions (latest commit `52f078e`): the `core` schema migrations, the domain model, persistence, local file storage, upload validation, the upload service, the upload endpoint (Section 11.5), the catalog endpoints `GET /api/v1/videos` and `GET /api/v1/videos/{id}` (Section 11.6) and the content endpoint `GET` and `HEAD /api/v1/videos/{id}/content` with HTTP Range (Sections 8.1 and 11.7).
 > - **Phase 1, step 1.10: complete**, committed and green in GitHub Actions (latest commit `280cdc2`): the final verification, plus the backend's JSON logs and `X-Request-ID` (Section 14.2).
 > - **Phase 1, step 1.11 (web frontend): approved on 2026-12-26, implemented.** Its design is in [FRONTEND.md](FRONTEND.md). Steps 1.12 and 1.13 (Sections 11.8, 11.10 and 11.11) followed. Committed and green in GitHub Actions (`23220d2`). **Phase 1 is complete.**
-> - **Phase 2: in progress** (plan approved on 2026-12-27). Built: steps 2.1 to 2.12b, the ai-service's side up to the analysis without real models, its results in PostgreSQL and the search index with its segments (Sections 5.4, 5.5, 6.2 to 6.5 and 11.9). Not built: vectors of text, and everything in the backend and the frontend. Its 22 steps are in [PROCESS.md](PROCESS.md#phase-2--background-processing-and-indexing); the decisions made with it are in Section 5.7.
+> - **Phase 2: in progress** (plan approved on 2026-12-27). Built: steps 2.1 to 2.12c, the ai-service's side up to the analysis without real models, its results in PostgreSQL, the search index with its segments, and the way to vectors of text (Sections 5.4, 5.5, 6.2 to 6.6 and 11.9). Not built: everything in the backend and the frontend. Its 22 steps are in [PROCESS.md](PROCESS.md#phase-2--background-processing-and-indexing); the decisions made with it are in Section 5.7.
 > - **Phases 3 to 7: not started.** The ai-service skeleton and its health checks were delivered early, in Phase 0. Everything else this document says about them is design.
 
 ## Table of Contents
@@ -708,7 +708,7 @@ A job fails, and its evidence is removed, if
 
 - **more than five seconds in a row** are missing, also across the border of two parts and after a restart;
 - more than 5% of the seconds of one part are missing, and one more;
-- the file ends more than five seconds before the end it states, or, in a short video, more than 5% and one second: it was cut off;
+- the file ends more than five seconds before the end it states, or, in a short video, more than 5% and one second: it was cut off. *Since step 2.12c* fewer seconds are noted as missing; before, they were forgotten. A tenth of a second is ignored, because complete files can state it too much. Not seen: missing seconds right before a cut-off end are not added to it, so up to about ten in a row can be accepted. And subtitles that end later than picture and sound make a complete WebM look as if it were cut off;
 - a time limit (`EVIDENCE_PART_TIMEOUT_SECONDS`) or a storage limit is passed.
 
 ffmpeg takes a disk that fails for the end of the video, so the whole file is read once at the end; if that fails, the evidence is removed and the job is tried again.
@@ -852,7 +852,7 @@ So a change is noticed whether it happens before the analysis, while a model wor
 
 A job without models ends as `SUCCEEDED`, as before. This means that the job is finished and not that the video was analysed; the interface may not claim that (Section 5.7). Whether a job can succeed with one failed analysis, marked as incomplete, has to be decided before Phase 3.
 
-**Checks.** Every answer is checked before it is saved (`app/ml/answer_checks.py`): times inside the clip, in order and in whole milliseconds; exactly one answer for each picture; the stated number of dimensions; no "not a number", infinite or zero vector; confidence from 0 to 1; text that PostgreSQL can store; and limits of size. The error never quotes the answer.
+**Checks.** Every answer is checked before it is saved (`app/ml/answer_checks.py`): times inside the clip, in order and in whole milliseconds; exactly one answer for each picture; the stated number of dimensions; no "not a number" or infinity, and a length that the database can compare (Section 6.6); confidence from 0 to 1; text that PostgreSQL can store; and limits of size. The error never quotes the answer.
 
 **Sound.** ffmpeg writes a batch as a temporary WAV file (16 kHz, one channel), which is removed after the batch. It is not kept, because making it is cheap: `test1`, 12 minutes, took 1.2 s in three batches and 21 MB of memory on the developer's Mac, while the sound of 12 hours would need about 1.4 GB.
 
@@ -862,13 +862,13 @@ A job without models ends as `SUCCEEDED`, as before. This means that the job is 
 - *Several sound tracks and languages* are not supported yet, and need no new design: the facts of a video already list every track with its stated language, the extractor takes the track from one place (tried with a video that has two), the language a model is set to belongs to its `settings`, and a run has a number for the track. What is missing is the choice of the track.
 - *Limits:* only the first sound track is used. If ffmpeg is killed together with the service in the last attempt of a job, its temporary directory stays; the clean-up belongs to step 2.18.
 
-**Why text vectors are not here.** A vector of text describes the words of one search segment. So it depends on the length of the segments, while everything here depends only on the video. If they were made here, another segment length would mean running this step again. They come in step 2.12c, after the segments, from the saved words and lines.
+**Why text vectors are not here.** A vector of text describes the words of one search segment. So it depends on the length of the segments, while everything here depends only on the video. If they were made here, another segment length would mean running this step again. They are made afterwards from the saved words and lines (Section 6.6, step 2.12c).
 
 **Required of the later steps:**
 
 - *Step 2.17:* the backend can call a video failed whose earlier index still works.
 - *Phase 3:* a word on the border of two batches can be cut in two. `AudioClip` has its own times, apart from those of its batch, so that a clip can begin earlier and the words in the overlap can be assigned by their time. An adapter has to bring a model's answer into the agreed form (blank text, times slightly after the end) and to raise `TemporaryProcessingError` when the memory is full. A model cannot be interrupted within a batch, so a batch must be short.
-- *Phase 3, vectors:* pgvector keeps numbers with about 7 digits (`float32`), and the check of an answer looks at Python's more exact ones. Tried on 2026-12-28: a vector of eight times 1e-46 passes the check and is stored as zeros, and with 1e-25 or 1e20 the cosine distance is "not a number", so such a picture could never be compared. Usual vectors, with a length near 1, are not affected. Before the first real model, the check has to look at the converted numbers and at the length of the vector.
+- *Phase 3, vectors* (**solved in step 2.12c**, Section 6.6)*:* pgvector keeps numbers with about 7 digits (`float32`), and the check of an answer looks at Python's more exact ones. Tried on 2026-12-28: a vector of eight times 1e-46 passes the check and is stored as zeros, and with 1e-25 or 1e20 the cosine distance is "not a number", so such a picture could never be compared. Usual vectors, with a length near 1, are not affected. Before the first real model, the check has to look at the converted numbers and at the length of the vector.
 
 ### 6.5 Search index: segments with their evidence, and which index is active (step 2.12b)
 
@@ -901,7 +901,7 @@ A **search index** is one set of segments of one video, with the settings and th
 |---|---|
 | `PUBLISHED` | the one of this job |
 | `NEWER_JOB_PUBLISHED`: a job that was accepted later has published already | unchanged |
-| `WOULD_LOSE_ANALYSIS`: the active index has a completed analysis that this one lacks | unchanged |
+| `WOULD_LOSE_ANALYSIS`: the active index can do something that this one cannot (for vectors of text, see Section 6.6) | unchanged |
 | `SIMULATED`: made from simulated results. Only in tests | unchanged |
 | `NOTHING_ANALYSED`: there is no index | unchanged |
 
@@ -928,10 +928,74 @@ A **search index** is one set of segments of one video, with the settings and th
 
 **Required of the later steps:**
 
-- *Step 2.12c:* vectors of text are calculated and saved before the index is built, and enter its identity as one more part; `SEGMENT_METHOD_VERSION` is raised.
 - *Step 2.17:* the API has to say whether a video has an active index, and the interface may not say "Ready" only because a job has succeeded.
 - *Step 2.18:* the clean-up may only remove an index that is not active, and has to delete in the order that the foreign keys demand.
 - *Phase 3:* a search reads the active index only. It has to check that the vectors of an index come from the model of the question: vectors of another model with the same size give no error, only wrong results. An analysis that is missing is reported as "not analysed" and never as "not found".
+
+### 6.6 Vectors of the text (step 2.12c)
+
+> **Status: built in Phase 2, step 2.12c.** No text model is chosen or installed, so the running service notes "not available". Everything is tested with a simulated model that exists only in `tests/`. Nothing is known yet about the quality of a search.
+
+What was said and what was written on the screen get vectors of their own. They are different evidence, and a search can use and measure each alone. The original texts stay as they are in the segments.
+
+| Part (`app/`) | Does |
+|---|---|
+| `ml/contracts.py`, `TextEncoder` | the contract: does a text fit, and one vector for each text. What a model wants in front of a document is added by its adapter and named in its settings. Questions come with the search, in Phase 3 |
+| `indexing/segment_source.py` | reads the segments of a video. The vectors and the index are made from the same ones |
+| `indexing/text_preparation.py` | the copy that the model sees, and the division of long texts |
+| `indexing/text_vector_stage.py` | batches, and one vector for each different text |
+| `indexing/text_vector_step.py` | collects the texts, and runs the stages with `AnalysisStep` |
+
+**Two runs of `AnalysisStep`.** The first one finds the evidence, the second one makes vectors of its words. Each is given the kinds that it is responsible for and leaves the others alone. Before, it noted every kind without a stage as not available: a second run would have removed the results of the first from the job, and the index with them.
+
+**What the model sees.** Only the spelling of equal letters is made the same (Unicode NFC). Spaces, lines, capital letters and signs of formulas stay. *The models do not keep all of this:* the tokenizers of `multilingual-e5-large` and `bge-m3` turn `²` into `2`, and tabs and line breaks into spaces (read in their files on 2026-12-29). So the exact form of code and formulas is found by its words.
+
+**One vector for each different text.** A slide that stays is the text of many segments, and is encoded once. In a recorded browser presentation 80 segments had 17 different sets of pictures. Reuse ends at the video and at the kind.
+
+| Identity of a run | Identity of a text |
+|---|---|
+| video and its SHA-256, kind, model with version and settings, method, size, and the SHA-256 of **all texts in their order** | SHA-256 of the prepared text |
+| "May this work go on?" Another order is another run, so a batch can never be mixed up | "Whose vector is this?" |
+
+| If this changes | This is done again |
+|---|---|
+| the model for text on the screen | this text and its vectors |
+| the speech model | the speech and its vectors, but only if it hears other words |
+| the text model | the vectors of text |
+| length or overlap of the segments | the vectors of text. No picture, sound or text is analysed again |
+
+**Long texts.** Nothing is cut off silently. A text that the model does not accept is divided in its middle half, at a line, else at a space, else between two letters, until every piece fits. So a title alone is no piece, which would weigh as much as a paragraph. Its vector is the plain mean of the pieces. This is a first baseline and not shown to be good; a weighted mean, or several vectors for one text, are alternatives to be measured. `text_vectors.problem` says why a text has no vector: `TOO_LONG`, more than 64 pieces, or `NO_DIRECTION`, the pieces cancel each other. The job goes on, the log names the number of such texts, and they are still found by their words.
+
+**Limits.** A batch has at most 32 texts and 32,000 characters; a longer text is a batch of its own, and the model gets its pieces in groups with the same limits. Starting values, to be measured with a real model.
+
+**Which vectors can be compared.** pgvector adds up squares in 32 bits. *Measured:* from a length of 1e-18 to 1e18 a distance is right to 5e-7; at 1e-22 it is 0, so such a vector seems to match everything perfectly, and at 1e20 it is always 1. Neither gives an error. So the length has to be from 1e-6 to 1e6, for pictures too, checked in Python as the database would keep the numbers, and again by the database. An invalid answer of a model fails the job. The mean of opposite pictures in a segment is empty, as before, now also if only a rest of rounding is left. *For `halfvec` these limits would have to be found again.*
+
+**Replacing the active index.** Each kind of analysis in an index has a state:
+
+| State of the vectors of a text | When |
+|---|---|
+| usable | at least one segment has a vector |
+| proven empty | the source was analysed, it has no words, and no second of the video is known to be missing: not of the sound, not of the pictures, and not at the end of the file |
+| empty | the same, but some seconds are missing |
+| missing | no model, no sound or no pictures, or not a single usable vector |
+
+Usable vectors can only be replaced by usable or *proven* empty ones. Empty ones are not replaced by missing ones. For everything else the tolerance of a few missing seconds stays (Section 6.3). *Limits:* if only some of the texts have no usable vector, the kind counts as usable. And "known" is not "every": what Section 6.3 does not notice, like an event between two looks, is not known here either.
+
+**Failures.** A full memory (`MemoryError`) is a temporary problem since this step, in a model and in every other step of a video; before, it ended the job at the first time. The limits of Section 5.5 hold, so a memory that is always full ends it after three attempts without progress, and in every case after thirty. An adapter has to raise `TemporaryProcessingError` for other problems of the computer.
+
+*Measured on the developer's Mac with made-up data and a simulated model of 1,024 numbers:* 12 hours of speech and slides take 2.9 s for the vectors and the index together (5,400 segments, 1,690 different texts), and 9.1 s with the most demanding settings (43,199 segments). The time of a real model comes on top and is not known.
+
+**Privacy.** A vector is not anonymous: [Morris et al. (2023)](https://arxiv.org/abs/2310.06816) got 92% of texts of 32 tokens back from their vectors, word for word. A fingerprint of a short text can be guessed. Both are protected and removed like the text itself. The logs of the service contain neither.
+
+> **Must be solved before a real model or private videos are used:** the *server log of PostgreSQL* can contain text of a video. If a CHECK refuses a row, PostgreSQL writes the whole row into its log ("Failing row contains ..."). This has been so since step 2.12a, for every table with text. The service checks everything before, so it should not happen, but nothing guarantees it. `log_error_verbosity = terse` prevented it in an experiment. It is a change of the infrastructure, also for the development database, and needs its own approval.
+
+**Required of the later steps:**
+
+- *Phase 3:* a question has to be encoded by the same model, version and settings as the vectors of the index that is searched. A model that hangs cannot be stopped from inside the process. Exact search is the baseline: it took 9 ms for one index of 5,400 segments and 112 ms for 43,199, measured only in the database, with one user.
+- *Phase 3:* the word search of PostgreSQL accepts at most 1 MB for one text. A segment with an extreme number of different words would make building the index fail.
+- *Step 2.18:* deleting a video has to delete its runs, and the vectors go with them.
+- *Before real models:* if the memory is full in the moment in which an index is published, the worker's thread ends, and the job waits until the service is started again. This is older than this step, very unlikely, and was shown only with a made-up error.
+- *Phase 3:* "no direction" is an absolute limit and fits models whose vectors have a length near 1. For a model with much longer vectors it would have to be compared with their length.
 
 ---
 
@@ -1150,7 +1214,7 @@ flowchart LR
 | Schema | Owner (only writer) | Tables (initial) | Migrations |
 |--------|---------------------|------------------|-----------|
 | `core` | backend | `videos`, `ingestion_jobs` | Flyway (in backend) |
-| `retrieval` | ai-service | `index_jobs`, `thumbnails`, `visual_evidence`, `analysis_runs`, `spoken_parts`, `picture_texts`, `picture_vectors`, `job_analyses`, `search_indexes`, `index_analyses`, `active_indexes`, `job_indexes`, `segments` | Alembic (in ai-service) |
+| `retrieval` | ai-service | `index_jobs`, `thumbnails`, `visual_evidence`, `analysis_runs`, `spoken_parts`, `picture_texts`, `picture_vectors`, `job_analyses`, `search_indexes`, `index_analyses`, `active_indexes`, `job_indexes`, `segments`, `text_vectors` | Alembic (in ai-service) |
 
 - Each service connects with its **own DB user** that has write access only to its schema.
 - **No cross-schema joins or foreign keys.** Services refer to each other's data only by `video_id` / `job_id` (UUIDs), and talk through REST.
@@ -1263,6 +1327,15 @@ erDiagram
         int time_ms PK
         int dimensions FK
         vector embedding
+    }
+    ANALYSIS_RUNS ||--o{ TEXT_VECTORS : has
+    TEXT_VECTORS {
+        bigint run_id PK, FK
+        text text_sha256 PK "of the prepared text"
+        int piece_count "empty if there were too many"
+        int dimensions FK
+        vector embedding "empty if there is a problem"
+        text problem "TOO_LONG, NO_DIRECTION"
     }
     INDEX_JOBS ||--o{ SEARCH_INDEXES : builds
     SEARCH_INDEXES {

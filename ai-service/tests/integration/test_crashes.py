@@ -22,12 +22,12 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.db.engine import create_application_engine, create_db_engine
 from app.db.migrations import MIGRATION_SEARCH_PATH
 from app.db.models import IndexAnalysisRow, JobIndexRow, SearchIndexRow, SegmentRow
-from app.indexing.analysis_results import AnalysisKind
+from app.indexing.analysis_results import EVIDENCE_KINDS, AnalysisKind
 from app.indexing.search_index import IndexOutcome, SegmentSettings
 from app.jobs.index_job import INTERRUPTED_TOO_OFTEN, IndexJob, JobStatus
 from app.jobs.worker import IndexJobWorker
 from app.repositories.search_index_repository import SearchIndexRepository
-from tests.fakes.models import FakeTextDetector
+from tests.fakes.models import FakeTextDetector, FakeTextEncoder
 from tests.integration.conftest import DATABASE_NAME, SERVICE_ROOT, IsolatedDatabase, alembic_config, started_database
 from tests.integration.crashing_worker import (
     AFTER_AN_ANALYSIS,
@@ -37,6 +37,7 @@ from tests.integration.crashing_worker import (
     BEFORE_BUILDING,
     BEFORE_COMMIT,
     NOWHERE,
+    TEXT_MODEL,
     WHILE_BUILDING,
     WHILE_PUBLISHING,
 )
@@ -55,6 +56,8 @@ from tests.integration.worker_helpers import stored, wait_until
 pytestmark = pytest.mark.integration
 
 BATCHES = {SPEECH: 3, TEXT: 3, VECTORS: 3}
+# One for the words that all segments have in common, and one for the pictures of each segment.
+TEXT_VECTOR_BATCHES = 4
 KILLED = -signal.SIGKILL
 
 
@@ -79,7 +82,10 @@ class WorkerProcess:
 
     def model_calls(self) -> dict[AnalysisKind, int]:
         counted = Counter((self._directory / "model-calls.txt").read_text().splitlines())
-        return {kind: counted[kind] for kind in AnalysisKind}
+        return {kind: counted[kind] for kind in EVIDENCE_KINDS}
+
+    def text_model_calls(self) -> int:
+        return (self._directory / "model-calls.txt").read_text().splitlines().count(TEXT_MODEL)
 
 
 @pytest.fixture
@@ -96,7 +102,7 @@ def assert_the_same_as_without_a_crash(service: Service, job: IndexJob, video: P
     assert_complete(service, job)
     undisturbed = service.add(video)
     service.attempt()
-    for kind in AnalysisKind:
+    for kind in EVIDENCE_KINDS:
         assert service.results.evidence(job.id, kind) == service.results.evidence(undisturbed.id, kind)
         [only_run] = service.results.runs_of_video(job.video_id, kind)
         assert only_run.batches_done == only_run.batch_count == BATCHES[kind]
@@ -141,8 +147,8 @@ def test_a_killed_worker_loses_at_most_the_batch_it_was_working_on(
     assert stored(service.sessions, job).status == JobStatus.RUNNING, "nobody could tidy up"
     assert worker.run() == 0
 
-    repeated = {kind: 1 if kind == calculated_again else 0 for kind in AnalysisKind}
-    assert worker.model_calls() == {kind: BATCHES[kind] + repeated[kind] for kind in AnalysisKind}
+    repeated = {kind: 1 if kind == calculated_again else 0 for kind in EVIDENCE_KINDS}
+    assert worker.model_calls() == {kind: BATCHES[kind] + repeated[kind] for kind in EVIDENCE_KINDS}
     assert stored(service.sessions, job).attempts == 2
     assert_the_same_as_without_a_crash(service, job, video)
 
@@ -162,7 +168,7 @@ def test_a_worker_that_is_killed_around_the_index_leaves_all_of_it_or_nothing(
 
     assert worker.run(place) == KILLED
 
-    rows = {SearchIndexRow: 1, IndexAnalysisRow: 3, SegmentRow: 3, JobIndexRow: 1}
+    rows = {SearchIndexRow: 1, IndexAnalysisRow: 5, SegmentRow: 3, JobIndexRow: 1}
     assert {table: count(service, table) for table in rows} == (rows if is_built else dict.fromkeys(rows, 0))
     assert service.active_index(job) is None, "not active before the job has succeeded"
     assert stored(service.sessions, job).status == JobStatus.RUNNING
@@ -216,6 +222,37 @@ def test_the_earlier_index_stays_active_while_a_new_one_is_interrupted(
     assert service.segments(first) == segments_before, "the way back exists"
 
 
+@pytest.mark.parametrize(
+    ("place", "number", "repeated_calls"),
+    [
+        pytest.param(AFTER_AN_ANALYSIS, 3, 0, id="between the evidence and the vectors of text"),
+        pytest.param(TEXT_MODEL, 1, 1, id="while the first text is encoded"),
+        pytest.param(TEXT_MODEL, 3, 1, id="while a written text is encoded"),
+        pytest.param(BEFORE_COMMIT, 11, 1, id="before the commit of a batch of vectors"),
+        pytest.param(AFTER_COMMIT, 11, 0, id="after the commit of a batch of vectors"),
+        pytest.param(AFTER_AN_ANALYSIS, 4, 0, id="between the vectors of speech and of written text"),
+        pytest.param(AFTER_AN_ANALYSIS, 5, 0, id="between the last vector and the index"),
+    ],
+)
+def test_a_worker_that_is_killed_while_text_is_encoded_loses_at_most_one_batch(
+    service: Service,
+    worker: WorkerProcess,
+    video: Path,  # noqa: F811
+    place: str,
+    number: int,
+    repeated_calls: int,
+) -> None:
+    job = service.add(video)
+
+    assert worker.run(place, number) == KILLED
+    assert count(service, SearchIndexRow) == 0
+    assert worker.run() == 0
+
+    assert worker.model_calls() == BATCHES, "the evidence was not analysed again"
+    assert worker.text_model_calls() == TEXT_VECTOR_BATCHES + repeated_calls
+    assert_the_same_as_without_a_crash(service, job, video)
+
+
 def test_a_job_that_gets_further_survives_more_crashes_than_attempts_without_progress(
     service: Service,
     worker: WorkerProcess,
@@ -227,7 +264,7 @@ def test_a_job_that_gets_further_survives_more_crashes_than_attempts_without_pro
     while worker.run(AFTER_COMMIT, 1) == KILLED:
         crashes += 1
 
-    assert crashes == sum(BATCHES.values())
+    assert crashes == sum(BATCHES.values()) + TEXT_VECTOR_BATCHES
     assert stored(service.sessions, job).attempts == crashes + 1
     assert worker.model_calls() == BATCHES
     assert_the_same_as_without_a_crash(service, job, video)
@@ -328,6 +365,37 @@ def test_a_crash_of_postgresql_loses_no_saved_batch(
     wait_until(is_finished)
 
     assert calls(service) == {SPEECH: 3, TEXT: 4, VECTORS: 3}
+    assert_the_same_as_without_a_crash(service, job, video)
+    engine.dispose()
+
+
+def test_a_crash_of_postgresql_while_text_is_encoded_loses_no_saved_batch(
+    own_database: IsolatedDatabase,
+    video: Path,  # noqa: F811
+    tmp_path: Path,
+) -> None:
+    engine = create_application_engine(own_database.ai_settings())
+    service = Service(sessionmaker(engine), tmp_path)
+    job = service.add(video)
+
+    def kill_a_server_process(call_number: int) -> None:
+        if call_number == 3:
+            with engine.connect() as connection:
+                pid = connection.scalar(text("SELECT pg_backend_pid()"))
+                assert own_database.container.exec(["bash", "-c", f"kill -9 {pid}"]).exit_code == 0
+
+    service.text_vectors = FakeTextEncoder(before_call=kill_a_server_process)
+    service.pretend_that_the_models_are_real()
+    worker = IndexJobWorker(service.sessions, service.pipeline(service.analysis()), retry_delay_seconds=0)
+
+    def is_finished() -> bool:
+        worker.run_once()
+        return status_if_reachable(service, job) == JobStatus.SUCCEEDED
+
+    wait_until(is_finished)
+
+    assert calls(service) == BATCHES
+    assert len(service.text_vectors.calls) == TEXT_VECTOR_BATCHES + 1
     assert_the_same_as_without_a_crash(service, job, video)
     engine.dispose()
 

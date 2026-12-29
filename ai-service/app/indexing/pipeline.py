@@ -9,6 +9,7 @@ from app.indexing.analysis_stages import VideoToAnalyse
 from app.indexing.analysis_step import AnalysisStep
 from app.indexing.evidence_step import EvidenceStep
 from app.indexing.index_step import IndexStep
+from app.indexing.text_vector_step import TextVectorStep
 from app.indexing.thumbnail_maker import ThumbnailMaker
 from app.indexing.video_facts import VideoFacts
 from app.indexing.video_files import VIDEO_CHANGED, SourceVideo, VideoFiles
@@ -23,6 +24,7 @@ logger = logging.getLogger(__name__)
 THUMBNAIL_STEP = "thumbnail"
 EVIDENCE_STEP = "visual evidence"
 NOT_SAVED = "The results could not be saved."
+NO_MEMORY = "There is not enough free memory."
 
 
 class IndexingPipeline:
@@ -40,6 +42,7 @@ class IndexingPipeline:
         thumbnail_maker: ThumbnailMaker,
         evidence_step: EvidenceStep,
         analysis_step: AnalysisStep,
+        text_vector_step: TextVectorStep,
         index_step: IndexStep,
     ) -> None:
         self._sessions = sessions
@@ -48,6 +51,7 @@ class IndexingPipeline:
         self._thumbnail_maker = thumbnail_maker
         self._evidence_step = evidence_step
         self._analysis_step = analysis_step
+        self._text_vector_step = text_vector_step
         self._index_step = index_step
 
     def process(self, job: IndexJob, stop_requested: Event) -> IndexJob:
@@ -56,6 +60,10 @@ class IndexingPipeline:
         source = SourceVideo.look_at(self._files.find(job.storage_key))
         try:
             return self._process(job, source, stop_requested)
+        except MemoryError:
+            # In a model or anywhere else. Later there can be enough, and the attempts are limited.
+            logger.warning("Job %s: there was not enough memory", job.id)
+            raise TemporaryProcessingError(NO_MEMORY) from None
         except ProcessingError:
             # A file that is being replaced looks damaged. That says nothing about the new one.
             if source.has_changed():
@@ -94,6 +102,8 @@ class IndexingPipeline:
             job.id, job.video_id, source, job.video_sha256, facts, collected.pictures, collected.sha256
         )
         self._analysis_step.run(video, stop_requested)
+        # From the words that were just found.
+        self._text_vector_step.run(video, stop_requested)
 
     def _save(self, job: IndexJob, jpeg: bytes | None) -> None:
         try:

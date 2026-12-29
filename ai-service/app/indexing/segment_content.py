@@ -8,6 +8,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 from app.indexing.segmentation import Segment
+from app.indexing.text_preparation import prepare_text
 from app.ml.contracts import PictureText, SpokenPart
 
 
@@ -39,6 +40,16 @@ class SegmentContent:
     @property
     def written_text(self) -> str | None:
         return "\n".join(line.text for line in self.written_lines) or None
+
+    @property
+    def transcript_sha256(self) -> str | None:
+        """Finds the vector of the transcript."""
+        return None if self.transcript is None else prepare_text(self.transcript).sha256
+
+    @property
+    def written_text_sha256(self) -> str | None:
+        """Finds the vector of the written text."""
+        return None if self.written_text is None else prepare_text(self.written_text).sha256
 
 
 def fill_segments(

@@ -174,6 +174,27 @@ class PictureVectorRow(Base):
     embedding: Mapped[Any] = mapped_column(Vector)
 
 
+class TextVectorRow(Base):
+    """The vector of one text, whichever segments contain it."""
+
+    __tablename__ = "text_vectors"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["run_id", "dimensions"],
+            columns_of("analysis_runs", "id", "dimensions"),
+            name="text_vectors_run_id_dimensions_fkey",
+            ondelete="CASCADE",
+        ),
+    )
+
+    run_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    text_sha256: Mapped[str] = mapped_column(Text, primary_key=True)
+    piece_count: Mapped[int | None]
+    dimensions: Mapped[int]
+    embedding: Mapped[Any | None] = mapped_column(Vector)
+    problem: Mapped[str | None] = mapped_column(Text)
+
+
 class JobAnalysisRow(Base):
     """What became of one kind of analysis in one job, and which run it used."""
 

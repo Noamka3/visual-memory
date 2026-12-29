@@ -3,6 +3,8 @@
 The error never contains the answer, because an answer can quote private content of the video.
 """
 
+import math
+from array import array
 from collections.abc import Sequence
 
 from app.jobs.errors import ProcessingError
@@ -13,9 +15,12 @@ INVALID_ANSWER = "The analysis of the video gave an invalid result."
 # For one batch. Far above what five minutes of speech or sixteen full slides contain.
 MAX_TEXTS = 5000
 MAX_CHARACTERS = 200_000
-# The most that a column of type vector can hold, in numbers and in the size of a number.
+# The most numbers that a column of type vector can hold.
 MAX_DIMENSIONS = 16_000
-MAX_VECTOR_VALUE = 3.4e38
+# pgvector adds up squares in 32 bits. Below a length of 1e-18 or above 1e18 the distances become wrong
+# without an error: a tiny vector seems to match everything perfectly. Migration 0008 has the same limits.
+MIN_VECTOR_LENGTH = 1e-6
+MAX_VECTOR_LENGTH = 1e6
 
 
 class InvalidAnswerError(ProcessingError):
@@ -49,11 +54,29 @@ def check_picture_vectors(answers: Sequence[PictureVector], pictures: Sequence[P
     _require(0 < dimensions <= MAX_DIMENSIONS)
     _check_pictures(answers, pictures)
     for answer in answers:
-        _require(len(answer.values) == dimensions)
-        # Also refuses "not a number" and infinity.
-        _require(all(abs(value) <= MAX_VECTOR_VALUE for value in answer.values))
-        # A vector of zeros has no direction, so it cannot be compared with another one.
-        _require(any(answer.values))
+        _check_vector(answer.values, dimensions)
+
+
+def check_text_vectors(vectors: Sequence[Sequence[float]], texts: Sequence[str], dimensions: int) -> None:
+    _require(0 < dimensions <= MAX_DIMENSIONS)
+    _require(len(vectors) == len(texts))
+    for values in vectors:
+        _check_vector(values, dimensions)
+
+
+def is_comparable(values: Sequence[float]) -> bool:
+    """False for a vector without a direction, and for "not a number" and infinity.
+
+    Looks at the numbers as the database keeps them, in 32 bits: there a tiny number becomes zero.
+    """
+    stored_values = array("f", values)
+    length = math.sqrt(sum(value * value for value in stored_values))
+    return MIN_VECTOR_LENGTH <= length <= MAX_VECTOR_LENGTH
+
+
+def _check_vector(values: Sequence[float], dimensions: int) -> None:
+    _require(len(values) == dimensions)
+    _require(is_comparable(values))
 
 
 def _check_pictures(answers: Sequence[PictureText | PictureVector], pictures: Sequence[Picture]) -> None:

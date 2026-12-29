@@ -7,6 +7,7 @@ that is missing, and after a crash the work goes on with the first part that is 
 
 import hashlib
 import logging
+import math
 from dataclasses import dataclass, replace
 from pathlib import Path
 from threading import Event
@@ -37,6 +38,8 @@ PART_MS = 10 * 60 * 1000
 # A video can store pictures in another order than it shows them. H.264 and H.265 allow this over a
 # distance of at most 16 pictures.
 MAX_REORDERED_PICTURES = 16
+# Complete files can state an end that is a little too late, for example 7 ms with Opus sound.
+INEXACT_END_MS = 100
 
 NOT_DECODABLE = "Part of the video could not be read."
 TOO_LARGE = "The pictures of the video need too much storage."
@@ -93,10 +96,13 @@ class EvidenceStep:
         try:
             packets = self._scan_packets(video, facts, stop_requested)
             seconds_with_pictures = packets.seconds_with_pictures
+            cut_off_seconds = find_cut_off_seconds(packets.end_ms(), facts.duration_ms)
             facts = with_the_last_picture(facts, packets.last_picture_ms)
             job = self._prepare(replace(job, duration_ms=facts.duration_ms), facts, settings)
             while job.evidence_until_ms < facts.duration_ms:
                 job = self._finish_part(job, video, facts, seconds_with_pictures, stop_requested)
+            missing_seconds = {*job.evidence_missing_seconds, *cut_off_seconds}
+            job = replace(job, evidence_missing_seconds=tuple(sorted(missing_seconds)))
             return self._confirm_the_video(job, source, facts, stop_requested)
         except ExtractionError:
             # The video is blamed only if neither of the two disks can be the reason.
@@ -270,6 +276,17 @@ class EvidenceStep:
         with self._sessions.begin() as session:
             _save_job(session, job)
         return job
+
+
+def find_cut_off_seconds(end_ms: int, stated_end_ms: int) -> range:
+    """The seconds between the last picture or sound in the file and the end that it states.
+
+    A few are accepted, but then it is known that something is missing. The second in which the file ends
+    is one of them, because the rest of it is gone.
+    """
+    if stated_end_ms - end_ms <= INEXACT_END_MS:
+        return range(0)
+    return range(end_ms // 1000, math.ceil(stated_end_ms / 1000))
 
 
 def with_the_last_picture(facts: VideoFacts, last_picture_ms: int) -> VideoFacts:

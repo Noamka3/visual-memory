@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.db.models import SearchIndexRow, ThumbnailRow
 from app.indexing import pipeline as pipeline_module
+from app.indexing.analysis_results import EVIDENCE_KINDS
 from app.indexing.analysis_step import AnalysisStep
 from app.indexing.database_analysis_results import DatabaseAnalysisResults
 from app.indexing.evidence_files import EvidenceFiles
@@ -28,6 +29,7 @@ from app.indexing.frame_selection import SelectionRule
 from app.indexing.index_step import IndexStep
 from app.indexing.pipeline import IndexingPipeline
 from app.indexing.search_index import SegmentSettings
+from app.indexing.text_vector_step import TextVectorStep
 from app.indexing.thumbnail_maker import ThumbnailMaker, is_acceptable_jpeg
 from app.indexing.video_files import FILE_MISSING, VideoFiles
 from app.indexing.video_probe import DAMAGED, VideoProbe
@@ -90,10 +92,14 @@ def pipeline(
         EvidenceLimits(min_free_disk_bytes=0),
         60,
     )
-    analysis = AnalysisStep(stages=[], results=DatabaseAnalysisResults(sessions))
+    results, settings = DatabaseAnalysisResults(sessions), SegmentSettings(10_000, 2000)
+    analysis = AnalysisStep(EVIDENCE_KINDS, stages=[], results=results)
+    text_vectors = TextVectorStep(sessions, results, settings, encoder=None)
     maker = thumbnail_maker or ThumbnailMaker(real_ffmpeg, 20, 60)
-    index = IndexStep(sessions, SegmentSettings(10_000, 2000))
-    return IndexingPipeline(sessions, VideoFiles(storage), real_probe(), maker, evidence_step, analysis, index)
+    index = IndexStep(sessions, settings)
+    return IndexingPipeline(
+        sessions, VideoFiles(storage), real_probe(), maker, evidence_step, analysis, text_vectors, index
+    )
 
 
 def evidence_dir(storage: Path) -> Path:

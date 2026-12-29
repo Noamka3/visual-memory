@@ -5,15 +5,17 @@ index beside it. The active index of a video is the one that a search uses.
 """
 
 import hashlib
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 from uuid import UUID
 
-from app.indexing.analysis_results import AnalysisKind, AnalysisOutcome
+from app.indexing.analysis_results import SOURCES_OF_TEXT_VECTORS, AnalysisKind, AnalysisOutcome
 from app.indexing.segment_content import ShownPicture
 
-# To be raised whenever the same results and settings would give other segments than before.
-SEGMENT_METHOD_VERSION = 1
+# To be raised whenever the same results and settings would give other segments than before. 2: since then
+# segments have vectors of their text.
+SEGMENT_METHOD_VERSION = 2
 
 # Kind and sound track.
 AnalysisKey = tuple[AnalysisKind, int]
@@ -104,6 +106,57 @@ class SearchIndex:
         return hashlib.sha256("\n".join([*shown, *missing]).encode()).hexdigest()
 
 
+class Capability(StrEnum):
+    """What one kind of analysis contributes to an index."""
+
+    USABLE = "USABLE"
+    # Only for vectors of text. All of the source was analysed, and it has no words: nothing is missing.
+    PROVEN_EMPTY = "PROVEN_EMPTY"
+    # The same, but some seconds of the source could not be analysed. Words could have been there.
+    EMPTY = "EMPTY"
+    # Not analysed, or without a single usable vector.
+    MISSING = "MISSING"
+
+
+# Which capabilities may take the place of each one, so that a new index loses nothing.
+ACCEPTED_REPLACEMENTS = {
+    Capability.USABLE: {Capability.USABLE, Capability.PROVEN_EMPTY},
+    Capability.PROVEN_EMPTY: {Capability.USABLE, Capability.PROVEN_EMPTY, Capability.EMPTY},
+    Capability.EMPTY: {Capability.USABLE, Capability.PROVEN_EMPTY, Capability.EMPTY},
+    Capability.MISSING: set(Capability),
+}
+
+
+@dataclass(frozen=True)
+class IndexedAnalysis:
+    """What an index says about one kind of analysis."""
+
+    kind: AnalysisKind
+    sound_track: int
+    outcome: AnalysisOutcome
+    # Whether any second is known to be missing, in this analysis or in the video.
+    has_missing_evidence: bool
+    # Whether at least one segment has a vector. Always true for the kinds that are no vectors of text.
+    has_usable_vector: bool
+
+
+def find_capabilities(analyses: Iterable[IndexedAnalysis]) -> dict[AnalysisKey, Capability]:
+    by_key = {(analysis.kind, analysis.sound_track): analysis for analysis in analyses}
+    return {key: _capability_of(analysis, by_key) for key, analysis in by_key.items()}
+
+
+def _capability_of(analysis: IndexedAnalysis, by_key: Mapping[AnalysisKey, IndexedAnalysis]) -> Capability:
+    if analysis.outcome == AnalysisOutcome.COMPLETED:
+        return Capability.USABLE if analysis.has_usable_vector else Capability.MISSING
+
+    source_kind = SOURCES_OF_TEXT_VECTORS.get(analysis.kind)
+    source = by_key.get((source_kind, analysis.sound_track))
+    has_analysed_source = source is not None and source.outcome == AnalysisOutcome.COMPLETED
+    if analysis.outcome == AnalysisOutcome.NOTHING_TO_ANALYSE and has_analysed_source:
+        return Capability.EMPTY if source.has_missing_evidence else Capability.PROVEN_EMPTY
+    return Capability.MISSING
+
+
 @dataclass(frozen=True)
 class PublishableIndex:
     """What counts when an index is published."""
@@ -111,7 +164,7 @@ class PublishableIndex:
     index_id: int
     # The place of its job in the order in which the jobs were accepted.
     job_order: int
-    completed_analyses: frozenset[AnalysisKey]
+    capabilities: Mapping[AnalysisKey, Capability]
     is_simulated: bool
 
 
@@ -119,7 +172,8 @@ def decide_replacement(new: PublishableIndex, active: PublishableIndex) -> Index
     """The active index is the last one that was completed, not the best one: quality is not measured here."""
     if new.job_order < active.job_order:
         return IndexOutcome.NEWER_JOB_PUBLISHED
-    loses_an_analysis = not active.completed_analyses <= new.completed_analyses
-    if loses_an_analysis:
-        return IndexOutcome.WOULD_LOSE_ANALYSIS
+    for key, active_capability in active.capabilities.items():
+        new_capability = new.capabilities.get(key, Capability.MISSING)
+        if new_capability not in ACCEPTED_REPLACEMENTS[active_capability]:
+            return IndexOutcome.WOULD_LOSE_ANALYSIS
     return IndexOutcome.PUBLISHED

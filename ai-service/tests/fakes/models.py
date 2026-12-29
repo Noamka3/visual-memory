@@ -81,6 +81,36 @@ class FakeImageEncoder:
         return tuple((digest[number % len(digest)] + 1) / 256 for number in range(self.dimensions))
 
 
+class FakeTextEncoder:
+    """The numbers come from the text, so equal texts have equal vectors. Reads at most max_characters."""
+
+    def __init__(
+        self,
+        version: str = "1",
+        dimensions: int = 8,
+        max_characters: int = 2000,
+        before_call: Callable[[int], None] = do_nothing,
+    ) -> None:
+        self.identity = simulated("fake-text-vectors", version)
+        self.dimensions = dimensions
+        self.calls: list[list[str]] = []
+        self._max_characters = max_characters
+        self._before_call = before_call
+
+    def fits(self, text: str) -> bool:
+        return len(text) <= self._max_characters
+
+    def encode_documents(self, texts: list[str]) -> list[tuple[float, ...]]:
+        assert all(self.fits(text) for text in texts), "the contract: every text was asked for before"
+        self.calls.append(texts)
+        self._before_call(len(self.calls))
+        return [self.vector_of(text) for text in texts]
+
+    def vector_of(self, text: str) -> tuple[float, ...]:
+        digest = hashlib.sha256(text.encode()).digest()
+        return tuple((digest[number % len(digest)] + 1) / 256 for number in range(self.dimensions))
+
+
 def tones_in(clip: AudioClip) -> list[tuple[int, int]]:
     """Start and end of every loud stretch, in ms from the start of the clip."""
     with wave.open(str(clip.file)) as sound:

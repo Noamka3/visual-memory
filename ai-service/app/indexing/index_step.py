@@ -9,26 +9,27 @@ import logging
 
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.indexing.analysis_results import AnalysisKind
+from app.indexing.analysis_results import EVIDENCE_KINDS, TEXT_VECTOR_KINDS, AnalysisKind, AnalysisOutcome
 from app.indexing.search_index import (
     IndexOutcome,
     PublishableIndex,
     SearchIndex,
     SegmentSettings,
+    UsedAnalysis,
     decide_replacement,
 )
-from app.indexing.segment_content import SegmentContent, ShownPicture, fill_segments
-from app.indexing.segmentation import split_into_segments
+from app.indexing.segment_content import SegmentContent
+from app.indexing.segment_source import describe_index, read_segments
 from app.jobs.errors import JobNotRunningError
 from app.jobs.index_job import IndexJob
 from app.repositories.analysis_repository import AnalysisRepository
 from app.repositories.index_job_repository import IndexJobRepository
-from app.repositories.search_index_repository import SearchIndexRepository
-from app.repositories.visual_evidence_repository import VisualEvidenceRepository
+from app.repositories.search_index_repository import SearchIndexRepository, VectorRuns
 
 logger = logging.getLogger(__name__)
 
 INDEX_STEP = "search index"
+ALL_KINDS = EVIDENCE_KINDS + TEXT_VECTOR_KINDS
 
 
 class IndexStep:
@@ -45,7 +46,7 @@ class IndexStep:
         self._show_the_step(job)
         with self._sessions.begin() as session:
             saved_job = _lock_running_job(session, job)
-            index = self._describe(session, saved_job)
+            index = describe_index(session, saved_job, self._settings, ALL_KINDS)
             indexes = SearchIndexRepository(session)
             if not index.has_analyses:
                 indexes.set_job_index(job.id, job.video_id, None, IndexOutcome.NOTHING_ANALYSED)
@@ -55,9 +56,7 @@ class IndexStep:
             index_id = indexes.find(index)
             if index_id is None:
                 index_id = indexes.add(index, job.id)
-                contents = self._fill_segments(session, index)
-                indexes.add_segments(index_id, contents, index.run_id(AnalysisKind.VISUAL_VECTORS))
-                logger.info("Job %s: built search index %s with %s segments", job.id, index_id, len(contents))
+                self._add_segments(session, job, index, index_id)
             else:
                 logger.info("Job %s: search index %s exists already", job.id, index_id)
             indexes.set_job_index(job.id, job.video_id, index_id, outcome=None)
@@ -78,29 +77,37 @@ class IndexStep:
             _lock_running_job(session, job)
             IndexJobRepository(session).set_current_step(job.id, INDEX_STEP)
 
-    def _describe(self, session: Session, job: IndexJob) -> SearchIndex:
-        """From what is saved for the job, and not from what the caller remembers."""
-        evidence = VisualEvidenceRepository(session).find_all(job.id)
-        return SearchIndex(
-            video_id=job.video_id,
-            video_sha256=job.video_sha256,
-            duration_ms=job.duration_ms,
-            settings=self._settings,
-            analyses=AnalysisRepository(session).find_analyses_of_job(job.id),
-            pictures=tuple(ShownPicture(kept.time_ms, kept.observed_until_ms) for kept in evidence),
-            missing_picture_seconds=job.evidence_missing_seconds,
+    def _add_segments(self, session: Session, job: IndexJob, index: SearchIndex, index_id: int) -> None:
+        contents = read_segments(session, index)
+        for analysis in index.analyses:
+            if analysis.kind in TEXT_VECTOR_KINDS:
+                _check_text_vectors(session, job, analysis, contents)
+        runs = VectorRuns(
+            pictures=index.run_id(AnalysisKind.VISUAL_VECTORS),
+            speech=index.run_id(AnalysisKind.SPEECH_VECTORS),
+            on_screen_text=index.run_id(AnalysisKind.ON_SCREEN_TEXT_VECTORS),
         )
+        SearchIndexRepository(session).add_segments(index_id, contents, runs)
+        logger.info("Job %s: built search index %s with %s segments", job.id, index_id, len(contents))
 
-    def _fill_segments(self, session: Session, index: SearchIndex) -> list[SegmentContent]:
-        analyses = AnalysisRepository(session)
-        speech_run_id = index.run_id(AnalysisKind.SPEECH)
-        text_run_id = index.run_id(AnalysisKind.ON_SCREEN_TEXT)
-        return fill_segments(
-            split_into_segments(index.duration_ms, self._settings.length_ms, self._settings.overlap_ms),
-            index.pictures,
-            index.missing_picture_seconds,
-            spoken_parts=[] if speech_run_id is None else analyses.find_spoken_parts(speech_run_id),
-            picture_texts=[] if text_run_id is None else analyses.find_picture_texts(text_run_id),
+
+def _check_text_vectors(
+    session: Session, job: IndexJob, analysis: UsedAnalysis, contents: list[SegmentContent]
+) -> None:
+    """Every text must have been dealt with. A text without a usable vector is allowed, but never silently."""
+    if analysis.outcome == AnalysisOutcome.NOT_AVAILABLE:
+        return
+    # Without a run there was nothing to encode, so there may be no text either.
+    has_run = analysis.run_id is not None
+    encoded = AnalysisRepository(session).find_encoded_texts(analysis.run_id) if has_run else {}
+    is_speech = analysis.kind == AnalysisKind.SPEECH_VECTORS
+    hashes = {content.transcript_sha256 if is_speech else content.written_text_sha256 for content in contents}
+    if not hashes - {None} <= encoded.keys():
+        raise ValueError("a text of the video has no entry among the vectors")
+    problems = sum(problem is not None for problem in encoded.values())
+    if problems > 0:
+        logger.warning(
+            "Job %s: %s: %s of %s texts have no usable vector", job.id, analysis.kind, problems, len(encoded)
         )
 
 

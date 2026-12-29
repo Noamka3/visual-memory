@@ -11,6 +11,7 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from threading import Event
+from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
@@ -19,7 +20,13 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.db.models import ActiveIndexRow, JobIndexRow, SegmentRow
-from app.indexing.analysis_results import AnalysedBatch, AnalysisKind, AnalysisOutcome
+from app.indexing.analysis_results import (
+    EVIDENCE_KINDS,
+    TEXT_VECTOR_KINDS,
+    AnalysedBatch,
+    AnalysisKind,
+    AnalysisOutcome,
+)
 from app.indexing.analysis_stages import AnalysisStage, OnScreenTextStage, SpeechStage, VisualVectorStage
 from app.indexing.analysis_step import NOT_ANALYSED_NOW, TOO_MUCH_MISSING, AnalysisStep
 from app.indexing.audio_extractor import AudioExtractor, ExtractedSound
@@ -29,8 +36,9 @@ from app.indexing.external_program import find_required_program
 from app.indexing.frame_extractor import FrameExtractor
 from app.indexing.frame_selection import SelectionRule
 from app.indexing.index_step import IndexStep
-from app.indexing.pipeline import NOT_SAVED, IndexingPipeline
+from app.indexing.pipeline import NO_MEMORY, NOT_SAVED, IndexingPipeline
 from app.indexing.search_index import IndexOutcome, SegmentSettings
+from app.indexing.text_vector_step import TextVectorStep
 from app.indexing.thumbnail_maker import ThumbnailMaker
 from app.indexing.video_facts import VideoFacts
 from app.indexing.video_files import VideoFiles
@@ -42,7 +50,7 @@ from app.ml.answer_checks import INVALID_ANSWER
 from app.ml.contracts import AudioClip, Picture, PictureText, PictureVector, SpokenPart
 from app.repositories.index_job_repository import IndexJobRepository
 from app.repositories.visual_evidence_repository import VisualEvidenceRepository
-from tests.fakes.models import FakeImageEncoder, FakeSpeechRecognizer, FakeTextDetector
+from tests.fakes.models import FakeImageEncoder, FakeSpeechRecognizer, FakeTextDetector, FakeTextEncoder
 from tests.indexing.media import ffmpeg
 from tests.indexing.pictures import make_video_of, slide
 from tests.integration.stored_results import StoredResults
@@ -85,6 +93,8 @@ class Service:
         self.speech = FakeSpeechRecognizer()
         self.text = FakeTextDetector()
         self.vectors = FakeImageEncoder()
+        self.text_vectors: FakeTextEncoder | None = FakeTextEncoder()
+        self.texts_per_batch = 1
         self.segment_settings = SegmentSettings(length_ms=4000, overlap_ms=1000)
 
     def add(self, video: Path, video_id: UUID | None = None) -> IndexJob:
@@ -111,7 +121,7 @@ class Service:
 
     def analysis(self, stages: list[AnalysisStage] | None = None) -> AnalysisStep:
         used_stages = self.stages() if stages is None else stages
-        return AnalysisStep(used_stages, self.results, allow_simulated_models=True)
+        return AnalysisStep(EVIDENCE_KINDS, used_stages, self.results, allow_simulated_models=True)
 
     def pipeline(self, analysis: AnalysisStep) -> IndexingPipeline:
         program = find_required_program(self._ffmpeg)
@@ -121,12 +131,19 @@ class Service:
         )
         thumbnails = ThumbnailMaker(program, 20, 60)
         files = VideoFiles(self.storage)
+        text_vectors = TextVectorStep(
+            *(self.sessions, self.results, self.segment_settings, self.text_vectors),
+            allow_simulated_models=True,
+            texts_per_batch=self.texts_per_batch,
+        )
         index = IndexStep(self.sessions, self.segment_settings)
-        return IndexingPipeline(self.sessions, files, self._probe(), thumbnails, evidence, analysis, index)
+        return IndexingPipeline(
+            self.sessions, files, self._probe(), thumbnails, evidence, analysis, text_vectors, index
+        )
 
     def pretend_that_the_models_are_real(self) -> None:
         """An index of simulated results is never published. Only for the throwaway database of a test."""
-        for model in (self.speech, self.text, self.vectors):
+        for model in (self.speech, self.text, self.vectors, self.text_vectors):
             model.identity = replace(model.identity, is_simulated=False)
 
     def index_outcome(self, job: IndexJob) -> str | None:
@@ -139,7 +156,10 @@ class Service:
         segments = select(SegmentRow).where(SegmentRow.index_id == of_the_job).order_by(SegmentRow.start_ms)
         with self.sessions() as session:
             return [
-                (row.start_ms, row.end_ms, row.transcript, row.ocr_text, row.ocr_lines, tuple(row.visual_embedding))
+                (
+                    *(row.start_ms, row.end_ms, row.transcript, row.ocr_text, row.ocr_lines),
+                    *map(as_tuple, (row.visual_embedding, row.transcript_embedding, row.ocr_embedding)),
+                )
                 for row in session.scalars(segments)
             ]
 
@@ -149,11 +169,15 @@ class Service:
             return None if row is None else (row.index_id, row.job_id)
 
     def outcomes(self, job: IndexJob) -> list[AnalysisOutcome | None]:
-        return [self.results.outcome(job.id, kind) for kind in AnalysisKind]
+        return [self.results.outcome(job.id, kind) for kind in EVIDENCE_KINDS]
 
     @staticmethod
     def _probe() -> VideoProbe:
         return VideoProbe(find_required_program("ffprobe"), 30, 300)
+
+
+def as_tuple(vector: Any | None) -> tuple[float, ...] | None:
+    return None if vector is None else tuple(vector)
 
 
 @pytest.fixture
@@ -213,7 +237,7 @@ def test_the_results_say_where_they_come_from(service: Service, video: Path) -> 
 
     service.attempt()
 
-    runs = {kind: service.results.run(job.id, kind) for kind in AnalysisKind}
+    runs = {kind: service.results.run(job.id, kind) for kind in EVIDENCE_KINDS}
     assert [run.model_name for run in runs.values()] == ["fake-speech", "fake-text", "fake-vectors"]
     assert all(run.is_simulated and run.video_id == job.video_id for run in runs.values())
     assert [run.method for run in runs.values()] == ["v1 batch=4000", "v2 batch=4", "v2 batch=4"]
@@ -247,6 +271,20 @@ def test_simulated_results_are_indexed_and_never_become_active(service: Service,
 
     assert len(service.segments(job)) == 3
     assert (service.index_outcome(job), service.active_index(job)) == (IndexOutcome.SIMULATED, None)
+
+
+def test_the_words_of_the_video_get_vectors(service: Service, video: Path) -> None:
+    job = service.add(video)
+
+    service.attempt()
+
+    assert [service.results.outcome(job.id, kind) for kind in TEXT_VECTOR_KINDS] == [AnalysisOutcome.COMPLETED] * 2
+    # Every segment has the same four tones, and other pictures. One text in each batch.
+    assert [len(texts) for texts in service.text_vectors.calls] == [1, 1, 1, 1]
+    with service.sessions() as session:
+        vectors = session.execute(select(SegmentRow.transcript_embedding, SegmentRow.ocr_embedding)).all()
+    assert len(vectors) == 3
+    assert all(vector is not None for pair in vectors for vector in pair)
 
 
 # --- Videos without something ----------------------------------------------------------------------
@@ -294,6 +332,29 @@ def test_a_missing_model_is_not_an_empty_result(service: Service, video: Path) -
     ]
 
 
+@pytest.mark.parametrize(
+    ("missing", "expected"),
+    [
+        pytest.param("text model", [AnalysisOutcome.NOT_AVAILABLE] * 2, id="no text model"),
+        pytest.param(
+            "speech model", [AnalysisOutcome.NOT_AVAILABLE, AnalysisOutcome.COMPLETED], id="nobody knows what was said"
+        ),
+        pytest.param("sound", [AnalysisOutcome.NOTHING_TO_ANALYSE, AnalysisOutcome.COMPLETED], id="nothing was said"),
+    ],
+)
+def test_no_words_and_no_model_are_told_apart(
+    service: Service, video: Path, silent_video: Path, missing: str, expected: list[AnalysisOutcome]
+) -> None:
+    job = service.add(silent_video if missing == "sound" else video)
+    if missing == "text model":
+        service.text_vectors = None
+
+    service.attempt([stage for stage in service.stages() if missing != "speech model" or stage.kind != SPEECH])
+
+    assert stored(service.sessions, job).status == JobStatus.SUCCEEDED
+    assert [service.results.outcome(job.id, kind) for kind in TEXT_VECTOR_KINDS] == expected
+
+
 def test_without_any_model_the_job_succeeds_and_every_analysis_is_noted_as_missing(
     service: Service, video: Path
 ) -> None:
@@ -307,19 +368,19 @@ def test_without_any_model_the_job_succeeds_and_every_analysis_is_noted_as_missi
 
 def test_the_service_refuses_simulated_models(service: Service, video: Path) -> None:
     job = service.add(video)
-    as_in_the_service = AnalysisStep(service.stages(), service.results)
+    as_in_the_service = AnalysisStep(EVIDENCE_KINDS, service.stages(), service.results)
 
     IndexJobWorker(service.sessions, service.pipeline(as_in_the_service)).run_once()
 
     assert stored(service.sessions, job).status == JobStatus.FAILED
-    assert all(service.results.runs_of_video(job.video_id, kind) == [] for kind in AnalysisKind)
+    assert all(service.results.runs_of_video(job.video_id, kind) == [] for kind in EVIDENCE_KINDS)
     assert calls(service) == {SPEECH: 0, TEXT: 0, VECTORS: 0}
 
 
 # --- Failures, and going on afterwards -------------------------------------------------------------
 
 
-@pytest.mark.parametrize("kind", list(AnalysisKind))
+@pytest.mark.parametrize("kind", EVIDENCE_KINDS)
 def test_after_a_temporary_failure_only_the_missing_batches_are_done(
     service: Service, video: Path, kind: AnalysisKind
 ) -> None:
@@ -335,14 +396,14 @@ def test_after_a_temporary_failure_only_the_missing_batches_are_done(
 
     service.attempt()
     assert_complete(service, job)
-    assert calls(service) == {other: 4 if other == kind else 3 for other in AnalysisKind}, (
+    assert calls(service) == {other: 4 if other == kind else 3 for other in EVIDENCE_KINDS}, (
         "only the failed batch is repeated"
     )
 
-    interrupted = {each: service.results.evidence(job.id, each) for each in AnalysisKind}
+    interrupted = {each: service.results.evidence(job.id, each) for each in EVIDENCE_KINDS}
     another_video = service.add(video)
     service.attempt()
-    in_one_go = {each: service.results.evidence(another_video.id, each) for each in AnalysisKind}
+    in_one_go = {each: service.results.evidence(another_video.id, each) for each in EVIDENCE_KINDS}
     assert interrupted == in_one_go, "the same evidence as without a failure"
 
 
@@ -355,7 +416,7 @@ def test_a_shutdown_between_two_batches_keeps_what_is_done(service: Service, vid
             stop_requested.set()
 
     service.text = FakeTextDetector(before_call=stop_in_second_call)
-    analysis = AnalysisStep(service.stages(), service.results, allow_simulated_models=True)
+    analysis = service.analysis()
     with service.sessions.begin() as session:
         running = IndexJobRepository(session).claim_next(datetime.now(UTC))
     with pytest.raises(ProcessingStoppedError):
@@ -381,6 +442,107 @@ def test_a_permanent_failure_ends_the_job_and_leaves_the_finished_analyses(servi
     assert (failed.status, failed.current_step, failed.error_message) == (JobStatus.FAILED, TEXT, "made up")
     assert service.outcomes(job) == [AnalysisOutcome.COMPLETED, None, None]
     assert len(service.results.evidence(job.id, SPEECH)) == SECONDS
+
+
+def no_memory(_: int) -> None:
+    raise MemoryError
+
+
+@pytest.mark.parametrize("attribute", ["speech", "text", "vectors", "text_vectors"])
+def test_a_full_memory_is_tried_again_and_the_work_goes_on(service: Service, video: Path, attribute: str) -> None:
+    job = service.add(video)
+    model = getattr(service, attribute)
+    model._before_call = fail_in_call(2, MemoryError())
+
+    service.attempt()
+    assert (stored(service.sessions, job).status, stored(service.sessions, job).attempts) == (JobStatus.QUEUED, 1)
+
+    service.attempt()
+    assert_complete(service, job)
+
+
+@pytest.mark.parametrize("place", ["text_vector_step", "index_step"])
+def test_a_full_memory_outside_of_a_model_is_temporary_too(
+    service: Service, video: Path, monkeypatch: pytest.MonkeyPatch, place: str
+) -> None:
+    job = service.add(video)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(f"app.indexing.{place}.read_segments", lambda *_: no_memory(1))
+        service.attempt()
+    assert stored(service.sessions, job).status == JobStatus.QUEUED
+
+    service.attempt()
+    assert_complete(service, job)
+
+
+def test_a_memory_that_stays_full_ends_the_job_after_three_attempts(service: Service, video: Path) -> None:
+    job = service.add(video)
+    service.speech = FakeSpeechRecognizer(before_call=no_memory)
+
+    for _ in range(3):
+        service.attempt()
+
+    failed = stored(service.sessions, job)
+    assert (failed.status, failed.attempts, failed.error_message) == (JobStatus.FAILED, 3, NO_MEMORY)
+
+
+def test_a_memory_that_fills_again_and_again_ends_the_job_although_it_makes_progress(
+    service: Service, video: Path
+) -> None:
+    """Every attempt saves one batch, so only the limit of all attempts can end the job."""
+    job = service.add(video)
+    limits = AttemptLimits(without_progress=3, total=4)
+
+    for _ in range(4):
+        service.speech = FakeSpeechRecognizer(before_call=fail_in_call(2, MemoryError()))
+        service.text = FakeTextDetector(before_call=fail_in_call(2, MemoryError()))
+        service.attempt(limits=limits)
+
+    assert (stored(service.sessions, job).status, stored(service.sessions, job).attempts) == (JobStatus.FAILED, 4)
+
+
+def test_failed_vectors_of_text_leave_the_active_index_and_the_finished_analyses(service: Service, video: Path) -> None:
+    service.pretend_that_the_models_are_real()
+    first = service.add(video)
+    service.attempt()
+    before = service.active_index(first)
+    second = service.add(video, first.video_id)
+    service.text_vectors = FakeTextEncoder(version="2")
+    service.text_vectors.vector_of = lambda text: (0.0,) * 8
+    service.pretend_that_the_models_are_real()
+
+    service.attempt()
+
+    failed = stored(service.sessions, second)
+    assert (failed.status, failed.error_message) == (JobStatus.FAILED, INVALID_ANSWER)
+    assert failed.current_step == "speech vectors"
+    assert service.outcomes(second) == [AnalysisOutcome.COMPLETED] * 3
+    assert service.active_index(first) == before
+
+
+def test_neither_words_nor_vectors_reach_the_log_of_the_service(
+    service: Service, video: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """In a run that goes well, and in one that fails in the text model with an error that quotes its input."""
+    with caplog.at_level("DEBUG"):
+        service.add(video)
+        service.attempt()
+        encoder = service.text_vectors
+        service.text_vectors = FakeTextEncoder(version="2")
+        service.text_vectors.vector_of = quote_the_text
+        service.add(video)
+        service.attempt()
+
+    words = {text for call in encoder.calls for text in call}
+    numbers = {str(number) for text in words for number in encoder.vector_of(text)}
+    assert "failed: RuntimeError" in caplog.text
+    leaks = [position for position, secret in enumerate(sorted(words | numbers)) if secret in caplog.text]
+    assert leaks == []
+
+
+def quote_the_text(text: str) -> None:
+    raise RuntimeError(text)
 
 
 class MixesUpTheClock(FakeSpeechRecognizer):
@@ -549,14 +711,14 @@ def calls(service: Service) -> dict[AnalysisKind, int]:
     return {SPEECH: len(service.speech.clips), TEXT: len(service.text.calls), VECTORS: len(service.vectors.calls)}
 
 
-@pytest.mark.parametrize("kind", list(AnalysisKind))
+@pytest.mark.parametrize("kind", EVIDENCE_KINDS)
 @pytest.mark.parametrize("change", [{"name": "other"}, {"version": "2"}, {"settings": "language=he"}])
 def test_a_new_job_with_one_changed_model_repeats_only_its_analysis(
     service: Service, video: Path, kind: AnalysisKind, change: dict[str, str]
 ) -> None:
     first = service.add(video)
     service.attempt()
-    evidence_before = {other: service.results.evidence(first.id, other) for other in AnalysisKind}
+    evidence_before = {other: service.results.evidence(first.id, other) for other in EVIDENCE_KINDS}
     model = getattr(service, ATTRIBUTES[kind])
     model.identity = replace(model.identity, **change)
 
@@ -564,11 +726,11 @@ def test_a_new_job_with_one_changed_model_repeats_only_its_analysis(
     service.attempt()
 
     assert_complete(service, second)
-    assert calls(service) == {other: 6 if other == kind else 3 for other in AnalysisKind}
-    for other in AnalysisKind:
+    assert calls(service) == {other: 6 if other == kind else 3 for other in EVIDENCE_KINDS}
+    for other in EVIDENCE_KINDS:
         uses_the_same_run = service.results.run(first.id, other).id == service.results.run(second.id, other).id
         assert uses_the_same_run == (other != kind)
-    assert {other: service.results.evidence(first.id, other) for other in AnalysisKind} == evidence_before, (
+    assert {other: service.results.evidence(first.id, other) for other in EVIDENCE_KINDS} == evidence_before, (
         "the results of the first model stay, for a comparison or a way back"
     )
 
@@ -666,7 +828,7 @@ def test_a_file_that_looks_damaged_because_it_is_being_replaced_is_tried_again(s
     assert_complete(service, job)
 
 
-@pytest.mark.parametrize("kind", list(AnalysisKind))
+@pytest.mark.parametrize("kind", EVIDENCE_KINDS)
 def test_a_file_that_changes_during_an_analysis_is_not_mixed(service: Service, video: Path, kind: AnalysisKind) -> None:
     job = service.add(video)
     file = service.storage / job.storage_key
@@ -691,7 +853,7 @@ def test_a_file_that_changes_during_an_analysis_is_not_mixed(service: Service, v
     assert len({run.source for run in runs}) == 2, "speech belongs to the exact file"
 
 
-@pytest.mark.parametrize("kind", list(AnalysisKind))
+@pytest.mark.parametrize("kind", EVIDENCE_KINDS)
 def test_a_model_that_changes_in_the_middle_is_not_mixed_with_the_old_one(
     service: Service, video: Path, kind: AnalysisKind
 ) -> None:

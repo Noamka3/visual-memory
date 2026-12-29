@@ -29,7 +29,7 @@ UNMANAGED_TABLE = "unmanaged_probe"
 ALL_TABLES = {
     *("alembic_version", "index_jobs", "thumbnails", "visual_evidence", "segments"),
     *("analysis_runs", "spoken_parts", "picture_texts", "picture_vectors", "job_analyses"),
-    *("search_indexes", "index_analyses", "active_indexes", "job_indexes"),
+    *("search_indexes", "index_analyses", "active_indexes", "job_indexes", "text_vectors"),
 }
 
 
@@ -244,6 +244,60 @@ def test_the_upgrade_stops_if_there_are_segments_of_unknown_origin(version_0006:
 
     assert version_0006.execute(text("SELECT count(*) FROM retrieval.segments")).scalar_one() == 1
     assert version_0006.execute(text("SELECT version_num FROM retrieval.alembic_version")).scalar_one() == "0006"
+
+
+@pytest.fixture
+def version_0007(migration_engine: Engine) -> Iterator[Connection]:
+    """Before the vectors of text, with a finished run of picture vectors."""
+    with migration_engine.connect() as connection:
+        transaction = connection.begin()
+        command.downgrade(alembic_config(connection), "0007")
+        connection.execute(text(ADD_ANALYSED_JOBS), {"ids": [FIRST], "times": ["2026-01-01"]})
+        run = ADD_RUN.replace("'speech'", "'visual vectors'").replace("batch_count,", "dimensions, batch_count,")
+        connection.execute(text(run.replace("'old', 1, 1)", "'old', 2, 1, 1)")), {"video_id": FIRST})
+        yield connection
+        transaction.rollback()
+
+
+ADD_PICTURE_VECTOR = """
+    INSERT INTO retrieval.picture_vectors (run_id, time_ms, dimensions, embedding)
+    SELECT id, 0, 2, CAST(:embedding AS vector) FROM retrieval.analysis_runs
+"""
+
+
+def test_vectors_of_pictures_stay_when_vectors_of_text_are_added(version_0007: Connection) -> None:
+    version_0007.execute(text(ADD_PICTURE_VECTOR), {"embedding": "[1,2]"})
+
+    command.upgrade(alembic_config(version_0007), "head")
+    after = version_0007.execute(text("SELECT embedding::text FROM retrieval.picture_vectors")).scalars().all()
+    command.downgrade(alembic_config(version_0007), "0007")
+
+    assert after == ["[1,2]"]
+    assert version_0007.execute(text("SELECT count(*) FROM retrieval.picture_vectors")).scalar_one() == 1
+
+
+def test_the_upgrade_stops_if_a_vector_cannot_be_compared(version_0007: Connection) -> None:
+    version_0007.execute(text(ADD_PICTURE_VECTOR), {"embedding": "[0,0]"})
+
+    with pytest.raises(IntegrityError, match="picture_vectors_length_check"), version_0007.begin_nested():
+        command.upgrade(alembic_config(version_0007), "head")
+
+    assert version_0007.execute(text("SELECT count(*) FROM retrieval.picture_vectors")).scalar_one() == 1
+    assert version_0007.execute(text("SELECT version_num FROM retrieval.alembic_version")).scalar_one() == "0007"
+
+
+def test_there_is_no_way_back_while_a_job_mentions_vectors_of_text(version_0007: Connection) -> None:
+    command.upgrade(alembic_config(version_0007), "head")
+    mention = """
+        INSERT INTO retrieval.job_analyses (job_id, video_id, kind, sound_track, outcome)
+        VALUES (:id, :id, 'speech vectors', 0, 'NOT_AVAILABLE')
+    """
+    version_0007.execute(text(mention), {"id": FIRST})
+
+    with pytest.raises(IntegrityError, match="job_analyses_kind_check"), version_0007.begin_nested():
+        command.downgrade(alembic_config(version_0007), "0007")
+
+    assert version_0007.execute(text("SELECT version_num FROM retrieval.alembic_version")).scalar_one() == "0008"
 
 
 def test_check_reports_no_pending_changes(migration_engine: Engine, foreign_tables: None) -> None:
