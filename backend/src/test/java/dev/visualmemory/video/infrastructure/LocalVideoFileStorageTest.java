@@ -205,6 +205,77 @@ class LocalVideoFileStorageTest {
         }
 
         /**
+         * With write but no read permission, a link can be created in the directory, but the directory
+         * cannot be opened to synchronize it.
+         */
+        @Test
+        void aNameThatCannotBeMadeDurableIsRemovedAgainAndOtherFilesStay() throws IOException {
+            assumeFalse("root".equals(System.getProperty("user.name")), "root ignores file permissions");
+            Path videos = root.resolve(VIDEOS_DIRECTORY);
+            StorageKey stored = newKey(VideoFormat.MP4);
+            storage.store(stored, new PatternStream(3), NO_LIMIT);
+            StorageKey key = newKey(VideoFormat.MP4);
+            Files.setPosixFilePermissions(videos, PosixFilePermissions.fromString("-wx------"));
+            try {
+                assertThatThrownBy(() -> storage.store(key, new PatternStream(10), NO_LIMIT))
+                        .isExactlyInstanceOf(VideoStorageException.class)
+                        .hasMessage("could not make the video file durable for storage key " + key)
+                        .hasCauseInstanceOf(IOException.class)
+                        .hasNoSuppressedExceptions();
+            } finally {
+                Files.setPosixFilePermissions(videos, PosixFilePermissions.fromString("rwxr-xr-x"));
+            }
+            assertThat(pathOf(key)).doesNotExist();
+            assertThat(pathOf(stored)).hasSize(3);
+            assertThat(incomingFiles()).isEmpty();
+        }
+
+        @Test
+        void afterAFailureItsOwnPublishedFileIsRemoved() throws IOException {
+            Path temporary = Files.writeString(root.resolve(INCOMING_DIRECTORY).resolve("own.part"), "own");
+            StorageKey key = newKey(VideoFormat.MP4);
+            Path published = Files.createLink(pathOf(key), temporary);
+
+            LocalVideoFileStorage.discardPublished(published, temporary, key, new VideoStorageException("failed"));
+
+            assertThat(published).doesNotExist();
+        }
+
+        /** The same content is not enough: it has to be the same file. */
+        @Test
+        void afterAFailureAFileOfAnotherOperationUnderTheSameNameStays() throws IOException {
+            Path temporary = Files.writeString(root.resolve(INCOMING_DIRECTORY).resolve("own.part"), "same");
+            StorageKey key = newKey(VideoFormat.MP4);
+            Path published = Files.writeString(pathOf(key), "same");
+
+            LocalVideoFileStorage.discardPublished(published, temporary, key, new VideoStorageException("failed"));
+
+            assertThat(published).hasContent("same");
+        }
+
+        @Test
+        void aPublishedFileThatCannotBeRemovedIsLoggedByKeyWithoutItsPath(CapturedOutput output) throws IOException {
+            assumeFalse("root".equals(System.getProperty("user.name")), "root ignores file permissions");
+            Path videos = root.resolve(VIDEOS_DIRECTORY);
+            Path temporary = Files.writeString(root.resolve(INCOMING_DIRECTORY).resolve("own.part"), "own");
+            StorageKey key = newKey(VideoFormat.MP4);
+            Path published = Files.createLink(pathOf(key), temporary);
+            VideoStorageException failure = new VideoStorageException("failed");
+            Files.setPosixFilePermissions(videos, PosixFilePermissions.fromString("r-xr-xr-x"));
+            try {
+                LocalVideoFileStorage.discardPublished(published, temporary, key, failure);
+            } finally {
+                Files.setPosixFilePermissions(videos, PosixFilePermissions.fromString("rwxr-xr-x"));
+            }
+
+            assertThat(failure.getSuppressed()).singleElement().isInstanceOf(IOException.class);
+            LogEvents logs = LogEvents.of(output);
+            assertThat(logs.messages()).contains("Could not remove the file of the failed storage key " + key
+                    + ": java.nio.file.AccessDeniedException");
+            assertThat(logs.text()).doesNotContain(published.toString());
+        }
+
+        /**
          * The directory of temporary files turns read-only once the content has been read. The
          * temporary file exists and the link under the key still works; only removing the
          * temporary file fails.
@@ -614,6 +685,23 @@ class LocalVideoFileStorageTest {
                 Files.setPosixFilePermissions(videos, PosixFilePermissions.fromString("rwxr-xr-x"));
             }
             assertThat(incoming).isEmptyDirectory();
+        }
+
+        /** An upload would otherwise fail only after its whole content was received. */
+        @ParameterizedTest
+        @ValueSource(strings = {".", VIDEOS_DIRECTORY})
+        void rejectsADirectoryThatCannotBeSynchronized(String unreadable) throws IOException {
+            assumeFalse("root".equals(System.getProperty("user.name")), "root ignores file permissions");
+            Path directory = root.resolve(unreadable);
+            Files.setPosixFilePermissions(directory, PosixFilePermissions.fromString("-wx------"));
+            try {
+                assertThatThrownBy(() -> new LocalVideoFileStorage(root))
+                        .isInstanceOf(IllegalStateException.class)
+                        .hasMessage("VIDEO_STORAGE_DIR (app.video-storage.dir) must support synchronizing its"
+                                + " directories with the disk.");
+            } finally {
+                Files.setPosixFilePermissions(directory, PosixFilePermissions.fromString("rwxr-xr-x"));
+            }
         }
 
         @Test

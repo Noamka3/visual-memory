@@ -1502,15 +1502,20 @@ The database repeats the application's validation as a last line of defence, so 
 2. Reads at most `maxBytes + 1` bytes: one byte past the limit is enough to detect it, and the arithmetic cannot overflow. Empty content is rejected. Every buffer is written fully, even if the channel writes it in parts.
 3. Asks the operating system to flush the data to the device (`FileChannel.force`, an fsync).
 4. Publishes it with a **hard link** to `videos/<key>`. Creating a link is atomic and fails if the name is taken, so a partial file is never visible under a key and an existing file is never overwritten. `ATOMIC_MOVE` is not used: on both Linux and macOS it silently replaces an existing target (verified with a probe on both systems).
-5. Removes the temporary name. On a failure it removes only the temporary file that this call created.
+5. Asks the operating system to flush the directory `videos/` too (*added on 2026-12-30*). The new name is part of the directory, not of the file, so flushing the file alone is not enough: `fsync(2)` says so, and it was seen (see *Durability* below).
+6. Removes the temporary name.
 
-**Startup checks (fail fast; the messages never echo the configured value, but an I/O failure is attached as the cause and its text names the directory, as the startup log line of Section 14.2 does):** the root is created if missing and resolved with `toRealPath()` (the root itself may be a symbolic link, chosen by the operator). `videos/` and `.incoming/` must be real directories, not symbolic links, and a probe file must be linkable from `.incoming/` into `videos/`. This proves the directory is writable and supports hard links between the two directories.
+On a failure it removes only files that this call created. If step 5 fails, the published file is removed again, but only if it still is the same file as the temporary one, so a file that another operation stored under this name stays.
+
+**Startup checks (fail fast; the messages never echo the configured value, but an I/O failure is attached as the cause and its text names the directory, as the startup log line of Section 14.2 does):** the root is created if missing and resolved with `toRealPath()` (the root itself may be a symbolic link, chosen by the operator). `videos/` and `.incoming/` must be real directories, not symbolic links, and a probe file must be linkable from `.incoming/` into `videos/`. This proves the directory is writable and supports hard links between the two directories. The root and `videos/` are also flushed once: it makes newly created directories durable, and a system that cannot do it (Windows, for example) is refused at the start and not after a whole upload.
 
 **Failures:** `VideoStorageException` (unchecked), with `VideoFileTooLargeException` (limit exceeded) and `VideoUploadReadException` (the caller's stream failed, so not a storage fault; in the HTTP upload that stream is the container's temporary copy of the file part, and a client disconnect is a multipart failure instead, Section 11.5) as subclasses. Messages name at most the storage key. Causes, and a returned `Resource`'s description, may contain absolute paths, so client responses are built only from fixed texts and typed values.
 
 **Limits (threat model: bugs and malformed keys, not a local attacker who can write to the storage directory):**
 - **Check, then use:** `open` checks with `NOFOLLOW_LINKS` that the entry is a regular file, then returns a resource that opens it later. A process that can write to the directory could swap the file in between. Only the backend writes there.
-- **Durability:** the file's data is flushed before it is published, but the directory entry created by the link is not flushed. After an operating system crash or power loss, a file can be missing even though `store` returned. A disk that acknowledges writes it has only cached is not covered either.
+- **Durability:** once `store` has returned, the file's data and its name are flushed. Until 2026-12-30 the name was not: in a simulated power cut (a copy of a mounted disk image, without unmounting) a video that had just been stored was gone every time, on ext4 and on APFS, while its row would have been safe in PostgreSQL. With step 5 it was there every time. This was no real power cut, and a disk that acknowledges writes it has only cached is not covered. On macOS, Java's `force` asks for `F_FULLFSYNC`, which plain `fsync` does not do there. The cost: about 3.5 ms for each upload on the developer's Mac.
+- **Not flushed:** the name of the root itself in the directory above, if the backend had to create it; and the directory after a `delete`. After a power cut a deleted file can be there again, without a video: an orphan like the others.
+- If the file of a failed upload cannot be removed, an error with its storage key is logged.
 - **Leftovers in `.incoming/`:** a file is left there if the process is killed while writing, or if removing the temporary name fails. When that happens after the link was created, the leftover is a second name of the stored file, so `delete` does not free its space until the leftover is removed. There is no automatic cleanup yet: it is risky if two instances ever share the directory. It is a future recovery task, together with orphan files from uploads (10.4).
 - `delete` removes whatever entry is under the key; on a symbolic link it removes the link itself, never its target.
 - Upload limits (max size, allowed container types) are enforced by backend before writing. Codec validation is deferred to the processing phase (see the adjustment in 10.1).
@@ -1584,7 +1589,7 @@ upload(title, contentType, stream)
 | Failure | Rows | File | Thrown |
 |---|---|---|---|
 | Validation | none | never written | `VideoUploadRejectedException` |
-| Too large, read or write failure | none | the storage removes only its own temporary file | the storage exception |
+| Too large, read or write failure, name not made durable | none | the storage removes only its own files | the storage exception |
 | A file already exists under the key | none | untouched (not this upload's) | `VideoStorageException` |
 | Clock, domain object, begin | none | **deleted** | the original failure |
 | Insert, rollback-only, not a new transaction | none (rolled back) | **deleted** after the rollback succeeded | the original failure |

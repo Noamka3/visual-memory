@@ -462,6 +462,7 @@ The lessons of the interface and of folders are in the steps above. From the bro
 | Correction: borders and end of a video | `3a4179c` | [52497977018](https://github.com/Noamka3/visual-memory/actions/runs/52497977018) |
 | 2.12c | `e99a089` | [52513383598](https://github.com/Noamka3/visual-memory/actions/runs/52513383598) |
 | Correction: private text in the log, stopped worker | `89d480f` (with `84ca807` and `ca306bf`, which only change `.gitignore`) | [52577917027](https://github.com/Noamka3/visual-memory/actions/runs/52577917027) |
+| 2.13a | `cd11b13` | [52707184728](https://github.com/Noamka3/visual-memory/actions/runs/52707184728) |
 | Correction: cancelled uploads | `8a1a764` | [52300269196](https://github.com/Noamka3/visual-memory/actions/runs/52300269196) |
 
 **Goal:** an uploaded video is processed in the background, and no job is lost or done twice when a service stops. The duration, the thumbnail, the segments and the pictures are real. Speech, on-screen text and embeddings come from stand-ins, *since step 2.11 only in the tests*; the real models are Phase 3.
@@ -712,6 +713,16 @@ The contract is in ARCHITECTURE §11.2, the handling of answers in §11.3. No mi
 - **Checked before the commit, at the developer's request:** an answer that names a member twice is refused now, because it is not defined which of the two counts. And the open connections were traced to Java's own `HttpClient`, in every version from 11 to 27 (ARCHITECTURE §11.2). No workaround was built.
 - **Lesson:** a library's defaults are part of the behaviour. Four of them mattered here: reading a body to its end, unpacking, accepting a value of another type, and taking the last of two members with the same name.
 - **Lesson:** "closed" is not "stopped". What a library does when it closes something has to be looked at, or measured.
+
+#### Correction: a stored video could be lost in a power cut
+
+Found on 2026-12-30 while step 2.13b was planned. The storage of Phase 1 flushed a video's content but not its name, which is part of the directory. This was a documented limit; the experiments for 2.13b showed that it is not a rare one.
+
+- **Measured:** the backend's own storage class wrote to a disk image, the image was copied without unmounting it, and the copy was opened. The video was missing every time, on ext4 and APFS, also right after the first start.
+- **Fixed:** the directory is flushed before `store` returns, and so before the database transaction begins. The boundaries of the transactions did not change. If flushing fails, the upload fails and leaves nothing behind.
+- **Decided with the developer:** removing the file after such a failure must never touch a file of another operation. So it is removed only if it is the same file as the temporary one, not just one with the same name.
+- **Tests:** ARCHITECTURE §10.2, TESTING.md ("Video storage in tests"). That the flush itself happens cannot be seen by a normal test; it was checked in the experiment, where opening the directory without flushing it lost the video too.
+- **Lesson:** a limit that is written down still has to be tried once. "Can be missing" turned out to be "is missing" for an upload just before a power cut.
 
 #### Upload security review
 

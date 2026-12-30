@@ -1,6 +1,7 @@
 package dev.visualmemory.video.infrastructure;
 
 import static java.nio.file.StandardOpenOption.CREATE_NEW;
+import static java.nio.file.StandardOpenOption.READ;
 import static java.nio.file.StandardOpenOption.WRITE;
 
 import dev.visualmemory.video.application.VideoFileStorage;
@@ -43,22 +44,24 @@ import org.springframework.core.io.Resource;
  *   <li>The file is published with a hard link to its final name. Creating a link is atomic and
  *       fails if the name is taken, so an existing file is never overwritten. {@code ATOMIC_MOVE}
  *       is not used: on Linux and macOS it silently replaces an existing target.</li>
- *   <li>The temporary name is removed. On failure, only a temporary file that this call
- *       created is removed.</li>
+ *   <li>The operating system is asked to flush the directory as well: the new name is part of it, and
+ *       not of the file. Without this, a power cut could leave a video in the database whose file is
+ *       gone.</li>
+ *   <li>The temporary name is removed. On failure, only files that this call created are removed.</li>
  * </ol>
  *
  * <p>Startup fails unless {@code videos/} and {@code .incoming/} are real directories (not
- * symbolic links) and a hard link from {@code .incoming/} into {@code videos/} works. The root
- * itself may be a symbolic link: the operator chooses it.
+ * symbolic links), a hard link from {@code .incoming/} into {@code videos/} works, and directories can
+ * be flushed. The root itself may be a symbolic link: the operator chooses it.
  *
  * <p>Limits (threat model: bugs and malformed keys, not a local attacker who can write to the
  * storage directory):
  * <ul>
  *   <li>{@link #open} checks the file and then returns a resource that opens it later. A process
  *       that can write to the directory could swap the file in between.</li>
- *   <li>The directory entry created by the link is not forced to the device. After an operating
- *       system crash or power loss, a stored file can be missing even though {@link #store}
- *       returned.</li>
+ *   <li>If the root itself had to be created, its own name in the directory above is not flushed.</li>
+ *   <li>{@link #delete} does not flush the directory. After a power cut, a deleted file can be there
+ *       again, without a video.</li>
  *   <li>A file can be left in {@code .incoming/}: if the process is killed while writing, or if
  *       removing the temporary name fails. If that happens after the link was created, the leftover
  *       is a second name of the stored file, so {@link #delete} does not free its disk space until
@@ -85,6 +88,7 @@ public final class LocalVideoFileStorage implements VideoFileStorage {
         this.videos = realSubdirectory(root, VIDEOS_DIRECTORY);
         this.incoming = realSubdirectory(root, INCOMING_DIRECTORY);
         verifyHardLinks();
+        verifyDirectoriesCanBeForced(root);
         log.info("Video storage directory: {}", root);
     }
 
@@ -101,6 +105,7 @@ public final class LocalVideoFileStorage implements VideoFileStorage {
         try {
             long size = writeAndForce(channel, content, maxBytes, key);
             publish(temporary, target, key);
+            makeNameDurable(target, temporary, key);
             removeTemporaryAfterPublish(temporary, key);
             return size;
         } catch (RuntimeException | Error failure) {
@@ -223,6 +228,25 @@ public final class LocalVideoFileStorage implements VideoFileStorage {
         }
     }
 
+    /** If this fails, the caller is told that nothing was stored, so the published file is removed again. */
+    private void makeNameDurable(Path target, Path temporary, StorageKey key) {
+        try {
+            forceDirectory(videos);
+        } catch (IOException ex) {
+            VideoStorageException failure =
+                    new VideoStorageException("could not make the video file durable for storage key " + key, ex);
+            discardPublished(target, temporary, key, failure);
+            throw failure;
+        }
+    }
+
+    /** Asks the operating system to flush the names in this directory to the device. */
+    private static void forceDirectory(Path directory) throws IOException {
+        try (FileChannel channel = FileChannel.open(directory, READ)) {
+            channel.force(true);
+        }
+    }
+
     /**
      * The file is already stored under its key, so a failure here is only logged. The leftover is a
      * second hard link: it keeps the data on disk even after {@link #delete}. The log names the
@@ -234,6 +258,21 @@ public final class LocalVideoFileStorage implements VideoFileStorage {
         } catch (IOException ex) {
             log.warn("Stored storage key {} but could not remove its temporary file {}: {}",
                     key, temporary.getFileName(), ex.getClass().getName());
+        }
+    }
+
+    /**
+     * Removes {@code target} only if it is the file that this call published: then it is the same file
+     * as {@code temporary}, under a second name.
+     */
+    static void discardPublished(Path target, Path temporary, StorageKey key, Throwable failure) {
+        try {
+            if (Files.isSameFile(target, temporary)) {
+                Files.delete(target);
+            }
+        } catch (IOException ex) {
+            failure.addSuppressed(ex);
+            log.error("Could not remove the file of the failed storage key {}: {}", key, ex.getClass().getName());
         }
     }
 
@@ -293,6 +332,17 @@ public final class LocalVideoFileStorage implements VideoFileStorage {
         } finally {
             removeProbe(link, linkCreated);
             removeProbe(source, sourceCreated);
+        }
+    }
+
+    /** Also makes the two directories themselves durable, which may have just been created. */
+    private void verifyDirectoriesCanBeForced(Path root) {
+        try {
+            forceDirectory(root);
+            forceDirectory(videos);
+        } catch (IOException ex) {
+            throw new IllegalStateException(
+                    SETTING + " must support synchronizing its directories with the disk.", ex);
         }
     }
 
