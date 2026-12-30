@@ -464,6 +464,7 @@ The lessons of the interface and of folders are in the steps above. From the bro
 | Correction: private text in the log, stopped worker | `89d480f` (with `84ca807` and `ca306bf`, which only change `.gitignore`) | [52577917027](https://github.com/Noamka3/visual-memory/actions/runs/52577917027) |
 | 2.13a | `cd11b13` | [52707184728](https://github.com/Noamka3/visual-memory/actions/runs/52707184728) |
 | Correction: videos lost in a power cut | `8aeceb1` | [52709567502](https://github.com/Noamka3/visual-memory/actions/runs/52709567502) |
+| 2.13b | `e232bb2` | [52714732526](https://github.com/Noamka3/visual-memory/actions/runs/52714732526) |
 | Correction: cancelled uploads | `8a1a764` | [52300269196](https://github.com/Noamka3/visual-memory/actions/runs/52300269196) |
 
 **Goal:** an uploaded video is processed in the background, and no job is lost or done twice when a service stops. The duration, the thumbnail, the segments and the pictures are real. Speech, on-screen text and embeddings come from stand-ins, *since step 2.11 only in the tests*; the real models are Phase 3.
@@ -492,7 +493,9 @@ The decisions approved with the plan are in ARCHITECTURE.md, Section 5.7. The pl
 | [2.12c](#212c-vectors-of-the-text) | Processing a video | Vectors of text for the segments, with a simulated model in the tests | implemented |
 | [2.13a](#213a-asking-about-a-job) | Connecting the backend | New calls from the backend to the ai-service: the state of a job and its thumbnail | implemented |
 | [2.13b](#213b-taking-over-the-thumbnail) | Connecting the backend | Storing the thumbnail in the backend, in its database, with migrations `V4` and `V5` | implemented |
-| Security review | Before 2.14 | Processing of untrusted videos: sandboxing, permissions and isolation of resources. *Added on 2026-12-30 by the developer* | not started |
+| [A1](#stage-a1-less-of-ffmpeg-for-a-video) | Security, before 2.14 | What ffprobe and ffmpeg may do with a video that nobody has checked. *The stages A1, A2 and B were added on 2026-12-30, after a security research that the developer asked for* | implemented |
+| A2 | Security, before 2.14 | Uploads: how many at once and how much disk space stays free (4 and 5 GB as settings to start with), slow uploads, and listening only on the own computer | not started |
+| B | Security, before 2.14 | Decoding in a container without rights, secrets and network. **Must:** no access to other videos or to the Docker socket, limits by the system, everything it returns is untrusted, recovery when it or the service is killed. To be compared first: one container that stays, or a new one for each video | not started |
 | 2.14 | Connecting the backend | Dispatcher that sends waiting jobs. **Acceptance requirement:** the backend may not hang on its own database either, if that no longer answers (ARCHITECTURE §11.2) | not started |
 | 2.15 | Connecting the backend | Retries with exponential backoff and jitter; built together with 2.14 | not started |
 | 2.16 | Connecting the backend | Poller that follows the progress. **Acceptance requirement, before it asks automatically:** a question may not hang on a database connection that no longer answers; and what happens to connections if the answers are no HTTP is decided (ARCHITECTURE §11.2) | not started |
@@ -738,6 +741,22 @@ The design is in ARCHITECTURE §11.9, the order of the jobs in §10.1. `VideoThu
 - **Found by a deliberate defect:** a replaced picture could have kept the name of its old job, and no Java test noticed. One does now.
 - **Lesson:** ask what a decision costs before solving the cases that it brings along. Four safeguards for files were designed before the question was asked whether it has to be a file.
 - **Lesson:** a lock only excludes those who ask for it. `FOR NO KEY UPDATE` lets a new job in, which the documentation says and an experiment showed.
+
+#### Stage A1: less of ffmpeg for a video
+
+The design is in ARCHITECTURE §6.2, "What ffprobe and ffmpeg may do with a video". Two new modules in the ai-service, `media_commands.py` and `ffprobe_refusals.py`. No migration, no new dependency, no new setting.
+
+- **Found by the research:** a program that is started by the service has all rights of the service. A harmless stand-in for a decoder that was taken over could read the service's password, every file of the user and the network. A1 does not change that; it makes it less likely. Stage B has to end it.
+- **Found while planning:** ffprobe decodes too. The documentation said that it did not, and nobody had looked. ffmpeg was built from its sources with a line that reports every decoder.
+- **Corrected while planning:** the first list of formats left out AC-3, which worked until then, and uncompressed sound. A real video of a Sony camera has just that.
+- **Decided with the developer:** a file with more than 16 streams is refused and not read in part. One version of ffprobe leaves out the rest without a word, and others report too little memory, which looked like a temporary problem.
+- **Decided with the developer:** a refusal is recognized in the first look at the file, instead of opening it a second time.
+- **Found by the independent review:** with its new limit, ffprobe stopped before it could state the size of a picture that is too large. Such a video was tried again as if the computer had a problem, or was called damaged. The test for this used a stand-in for ffprobe that answered as before, so it could not notice. There are now tests with real files.
+- **Found by the independent review:** ffmpeg counts the filled-up size of a picture, 5952 x 5952 for one of 5948 x 5948. Videos just below the limit got no thumbnail.
+- **Left for stage B, although planned for A1:** limits by the system for the processor time and the size of files. Python's way to set them is documented as unsafe in a program with threads.
+- **Lesson:** "it only reads the description" was an assumption about somebody else's program. It was wrong, and could have been checked.
+- **Lesson:** a limit that is applied without a word is a new defect. Sixteen of forty streams look like a complete answer.
+- **Lesson:** a stand-in answers as the program did when the stand-in was written. When the way the program is called changes, its answers have to be looked at again with the real one.
 
 #### Upload security review
 

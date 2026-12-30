@@ -214,6 +214,22 @@ Also not tested: slow clients exhausting the request threads; a storage device t
 - **End to end, the client:** `test_backend_job_client_e2e.py` runs `tests/e2e/java/JobClientProbe.java` with the classes of the backend's jar against the real ai-service. It needs a JDK, because Java compiles the program when it starts it.
 - **End to end, the thumbnail:** `test_backend_thumbnail_transfer_e2e.py` uploads a video to the backend and takes over its picture with `ThumbnailTransferProbe.java`, which starts the backend's own beans without a web server. The program is also killed (SIGKILL) while the transaction is open and right after its commit: it says when it has reached that place, so the test does not wait a fixed time.
 
+## What a change of the ffmpeg commands must not change (checked by hand)
+
+On 2026-12-30, before and after stage A1, facts, times, thumbnail, all pictures of the evidence and the sound were compared byte by byte, with ffmpeg 9.1 (macOS), 7.1.6 (Debian 13) and 6.1.1 (Ubuntu 24.04). Repeat it when the commands change. The videos are not in the repository.
+
+| Videos | Source and permission | Result on all three |
+|---|---|---|
+| 18 from phones and cameras, among them Nokia 6.1, an iPhone Live Photo, FLIR, and Sony A7 III in 4K with PCM | [metadata-extractor-images](https://github.com/drewnoakes/metadata-extractor-images): "You are free to use these media files however you wish" | 16 the same, 2 refused (MPEG-4 Part 2) |
+| 21 for browsers: 4K and HDR in HEVC, AV1, silent, rotated, several pictures and sounds | [Chromium's media test data](https://chromium.googlesource.com/chromium/src/+/refs/heads/main/media/test/data/), BSD licence | 19 the same, 2 refused (Theora and SubRip; ADPCM) |
+| 3 screen recordings | Wikimedia Commons: [1](https://commons.wikimedia.org/wiki/File:InFocus_M330_screencast_Mobizen_20150727.webm) (Apache 2.0), [2](https://commons.wikimedia.org/wiki/File:Screencast_of_Cfait_v0.4.1_(GUI).webm) (CC0), [3](https://commons.wikimedia.org/wiki/File:VisualEditor_screencast_-_2013-06-06_-_editing_categories_and_viewing_languages.webm) (CC BY-SA 4.0) | the same |
+| 12 s in 4K | NASA, `GSFC_20190626_WFIRST_m13235_widefield_Animation` | the same |
+| 23 made by ffmpeg: covers, subtitles, rotated, beginning late, uneven times, cut off | – | the same |
+| 10 large pictures, 5948 x 5948 and 8704 x 4352 in each of the five formats | – | the same: the first accepted, the second "too large" |
+| 300 damaged on purpose | – | same facts and same reasons on macOS and Ubuntu. The bytes of some thumbnails differ, as they do between two runs of the same code |
+
+**Debian's ffmpeg 7.1.6 and the tests:** 17 tests of the pictures fail there, before and after A1. That version states a shorter length for the test videos when it *makes* them; it reads a video of another version correctly. To be solved before tests run on Debian (stage B).
+
 ## Thumbnail tests (backend)
 
 - **`VideoThumbnailServiceTest`** (without a database): what is asked, in which order, and when nothing is asked at all.
@@ -319,6 +335,8 @@ Every video is made by ffmpeg during the test, in a temporary directory that is 
 - **`test_external_program.py`**: small Python scripts that each misbehave in one way: no output, an incomplete line, endless output, a closed output, an ignored request to end, a child process, 35 MB of error texts. The time limit holds, both processes are gone, no file stays open, and 200 MB of output does not stay in memory.
 - **`test_packet_timeline.py`**: the duration from packet times, without ffprobe: offsets, order, missing, negative and non-finite values, the 12 hours exactly and one millisecond more, the longest line and one byte more, and memory that does not grow.
 - **`test_video_probe.py`**: the real ffprobe with real files: ordinary, silent, rotated, with subtitles, sound only, a song with a cover picture, cut off, damaged, another format under a video's name, playlists that point to another file, and WebM without a stated duration. One test records a limit: damage in the middle is not noticed.
+- **`test_media_commands.py`** and **`test_ffprobe_refusals.py`**: the restrictions themselves, that no other module starts ffprobe or ffmpeg for a video, and which error texts count as a refusal. Lines that only look similar, or that come from the video, do not.
+- **Rare formats in the tests:** `make_webm_with` writes any stream into a file that calls itself a WebM, as an attacker would. The files are valid. No test contains an attack on a decoder.
 - **`test_video_probe_answers.py`**: a shell script in place of ffprobe, for answers that no real file gives reliably, such as sizes at the limit, disk errors and a killed program. A directory in place of the video stands for a disk that cannot be read. That the real ffprobe gives these answers when a disk fails was checked once by hand, on Linux, with a library that makes `read()` fail (2026-12-27).
 - **`test_segmentation.py`**: the boundaries around one, two, three and a hundred segments, 500 random durations and settings (a fixed seed), and 12 hours with the most demanding settings: no gap, no other overlap than the one asked for, and nothing outside the video.
 - **`test_frame_extractor.py`**: the real ffmpeg with videos in which every picture tells its own number, so a wrong time is noticed: late starts, a negative start, picture or sound first, uneven times, and parts against the whole. Also what counts as a difference, sizes and damaged videos.

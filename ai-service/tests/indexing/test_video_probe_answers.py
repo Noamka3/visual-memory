@@ -10,8 +10,23 @@ from threading import Event, Timer
 import pytest
 
 from app.indexing import video_probe
-from app.indexing.video_facts import MAX_DURATION_MS
-from app.indexing.video_probe import DAMAGED, MAX_ANSWER_BYTES, NOT_READABLE_NOW, VideoProbe, scan_timeout_seconds
+from app.indexing.media_commands import (
+    FFPROBE_DECODERS,
+    MAX_DECODED_PIXELS,
+    MAX_LISTED_STREAMS,
+    MAX_STREAMS,
+    ffprobe_command,
+)
+from app.indexing.video_facts import MAX_DURATION_MS, PICTURE_TOO_LARGE
+from app.indexing.video_probe import (
+    DAMAGED,
+    MAX_ANSWER_BYTES,
+    NOT_READABLE_NOW,
+    NOT_SUPPORTED,
+    TOO_MANY_STREAMS,
+    VideoProbe,
+    scan_timeout_seconds,
+)
 from app.jobs.errors import ProcessingError, ProcessingStoppedError, TemporaryProcessingError
 
 TWELVE_HOURS = MAX_DURATION_MS // 1000
@@ -29,6 +44,11 @@ def probe_that_runs(script: str, folder: Path, timeout_seconds: float = 20) -> V
     program.write_text(f"#!/bin/sh\n{script}\n")
     program.chmod(0o755)
     return VideoProbe(str(program), timeout_seconds, 300)
+
+
+def ffprobe_restrictions() -> str:
+    command = ffprobe_command("ffprobe", Path("video"), [])
+    return " ".join(command[1 : command.index("-i")])
 
 
 def probe_that_answers(answer: dict, folder: Path, packets: str = "") -> VideoProbe:
@@ -58,8 +78,94 @@ def test_every_run_of_ffprobe_is_restricted_to_local_files_of_the_two_formats(vi
     commands = (tmp_path / "commands").read_text().splitlines()
     assert len(commands) == 2
     for command in commands:
-        assert "-protocol_whitelist file -format_whitelist mov,matroska" in command
+        assert f"{ffprobe_restrictions()} " in command
         assert command.endswith(f"-i file:{video}")
+
+
+REFUSED_DECODER = f"[bmp @ 0x1] Codec (bmp) not on whitelist '{','.join(FFPROBE_DECODERS)}'"
+REFUSED_STREAM = (
+    f"[mov @ 0x1] Number of streams exceeds max_streams parameter ({MAX_LISTED_STREAMS}), "
+    "see the documentation if you wish to increase it"
+)
+REFUSED_PICTURE = (
+    f"[h264 @ 0x1] [IMGUTILS @ 0x2] Picture size 9000x9000 exceeds specified max pixel count {MAX_DECODED_PIXELS}, "
+    "see the documentation if you wish to increase it"
+)
+NO_MEMORY_ANSWER = json.dumps({"error": {"code": -errno.ENOMEM}})
+
+
+def ffprobe_that_says(answer: str, error_text: str, end: str) -> str:
+    """The script of a stand-in that also counts how often it was started."""
+    return f"""echo >> "$0.runs"; printf '%s' '{answer}'; cat >&2 <<'TEXT'\n{error_text}\nTEXT\n{end}"""
+
+
+@pytest.mark.parametrize(
+    ("answer", "error_text", "reason"),
+    [
+        ("{", REFUSED_DECODER, NOT_SUPPORTED),
+        ("{", REFUSED_PICTURE, PICTURE_TOO_LARGE),
+        (json.dumps(answer(width=0, height=0)), REFUSED_PICTURE, PICTURE_TOO_LARGE),
+        (NO_MEMORY_ANSWER, REFUSED_STREAM, TOO_MANY_STREAMS),
+    ],
+)
+def test_a_refused_file_fails_for_good_after_a_single_look(
+    video: Path, tmp_path: Path, answer: str, error_text: str, reason: str
+) -> None:
+    probe = probe_that_runs(ffprobe_that_says(answer, error_text, "exit 1"), tmp_path)
+
+    with pytest.raises(ProcessingError, match=reason):
+        probe.read(video, Event())
+
+    assert (tmp_path / "ffprobe.runs").read_text() == "\n"
+
+
+@pytest.mark.parametrize(
+    ("answer", "error_text", "end"),
+    [
+        ("{", "[bmp @ 0x1] Codec (bmp) not on whitelist", "exit 1"),
+        ("{", "Cannot allocate memory", "exit 1"),
+        ("{", REFUSED_DECODER, "kill -9 $$"),
+        ("{", REFUSED_PICTURE, "kill -9 $$"),
+        (NO_MEMORY_ANSWER, "Cannot allocate memory", "exit 1"),
+        (NO_MEMORY_ANSWER, REFUSED_STREAM, "kill -9 $$"),
+    ],
+    ids=[
+        *["only similar", "no memory", "refused and killed", "too large and killed"],
+        *["no memory for the streams", "too many and killed"],
+    ],
+)
+def test_a_problem_of_the_computer_stays_temporary(
+    video: Path, tmp_path: Path, answer: str, error_text: str, end: str
+) -> None:
+    probe = probe_that_runs(ffprobe_that_says(answer, error_text, end), tmp_path)
+
+    with pytest.raises(TemporaryProcessingError, match=NOT_READABLE_NOW):
+        probe.read(video, Event())
+
+
+def test_an_error_text_does_not_matter_if_ffprobe_could_answer(video: Path, tmp_path: Path) -> None:
+    every_refusal = f"{REFUSED_DECODER}\n{REFUSED_PICTURE}\n{REFUSED_STREAM}"
+    script = ffprobe_that_says(json.dumps(answer()), every_refusal, "exit 0")
+
+    assert probe_that_runs(script, tmp_path).read(video, Event()).duration_ms == 10_000
+
+
+def test_one_stream_more_than_accepted_is_refused_and_not_left_out(video: Path, tmp_path: Path) -> None:
+    streams = [{"index": index, "codec_type": "data"} for index in range(1, MAX_STREAMS)]
+    enough = answer()
+    enough["streams"] += streams
+    too_many = answer()
+    too_many["streams"] += [*streams, {"index": MAX_STREAMS, "codec_type": "data"}]
+
+    assert probe_that_answers(enough, tmp_path).read(video, Event()).duration_ms == 10_000
+    with pytest.raises(ProcessingError, match=TOO_MANY_STREAMS):
+        probe_that_answers(too_many, tmp_path).read(video, Event())
+
+
+@pytest.mark.parametrize("codec", ["mjpeg", "png", "mpeg4", "unknown"])
+def test_a_cover_format_is_not_accepted_as_the_video_itself(video: Path, tmp_path: Path, codec: str) -> None:
+    with pytest.raises(ProcessingError, match=NOT_SUPPORTED):
+        probe_that_answers(answer(codec_name=codec), tmp_path).read(video, Event())
 
 
 def test_missing_optional_facts_do_not_make_a_video_invalid(video: Path, tmp_path: Path) -> None:

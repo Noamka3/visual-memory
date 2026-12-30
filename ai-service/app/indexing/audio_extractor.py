@@ -19,7 +19,8 @@ from threading import Event
 from uuid import UUID
 
 from app.indexing.evidence_files import EvidenceFiles
-from app.indexing.external_program import SAFE_INPUT, ProgramTimeoutError, run_program
+from app.indexing.external_program import ProgramTimeoutError, run_program
+from app.indexing.media_commands import ffmpeg_command
 from app.indexing.missing_seconds import is_too_much_missing
 from app.indexing.video_facts import VideoFacts
 from app.indexing.video_probe import NOT_READABLE_NOW, VideoProbe
@@ -142,15 +143,15 @@ class AudioExtractor:
             ]
         )
         picture, sound = f"0:{facts.stream_index}", f"0:{facts.sound_index}"
-        return [
-            *[self._ffmpeg, "-v", "quiet", "-nostdin", *SAFE_INPUT],
-            # -copyts keeps the times of the file. -ss counts from the first picture or sound all the same.
-            *["-copyts", "-ss", _seconds(start_ms - facts.start_ms), "-t", _seconds(end_ms - start_ms)],
-            *["-i", f"file:{video}"],
+        # -copyts keeps the times of the file. -ss counts from the first picture or sound all the same.
+        begin, length = _seconds(start_ms - facts.start_ms), _seconds(end_ms - start_ms)
+        part_of_the_video = ["-copyts", "-ss", begin, "-t", length]
+        clip_and_lists = [
             *["-map", sound, "-af", filters, "-ac", "1", "-c:a", "pcm_s16le", str(directory / "sound.wav")],
             *["-map", picture, "-map", sound, "-c", "copy", "-f", "framecrc", str(directory / "packets.txt")],
             *["-map", sound, "-f", "framecrc", str(directory / "decoded.txt")],
         ]
+        return ffmpeg_command(self._ffmpeg, video, part_of_the_video, clip_and_lists)
 
     def _check_free_disk(self) -> None:
         if self._files.free_bytes() < self._min_free_disk_bytes:

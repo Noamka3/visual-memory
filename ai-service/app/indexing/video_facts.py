@@ -9,6 +9,8 @@ MAX_SIDE_PIXELS = 8192
 # 8192 x 4320, the largest common 8K picture. Decoders keep several whole pictures in memory.
 MAX_PICTURE_PIXELS = 35_389_440
 
+PICTURE_TOO_LARGE = "The picture of the video is too large."
+
 
 @dataclass(frozen=True)
 class AudioTrack:
@@ -72,4 +74,4 @@ def checked_duration_ms(seconds: float) -> int:
 def check_picture_size(width: int, height: int) -> None:
     is_too_large = max(width, height) > MAX_SIDE_PIXELS or width * height > MAX_PICTURE_PIXELS
     if is_too_large:
-        raise ProcessingError("The picture of the video is too large.")
+        raise ProcessingError(PICTURE_TOO_LARGE)

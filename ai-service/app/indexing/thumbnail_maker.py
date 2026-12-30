@@ -5,13 +5,13 @@ from pathlib import Path
 from threading import Event
 
 from app.indexing.external_program import (
-    SAFE_INPUT,
     LimitedOutput,
     OutputTooLargeError,
     ProgramTimeoutError,
     run_program,
 )
 from app.indexing.jpeg import is_complete_jpeg
+from app.indexing.media_commands import ffmpeg_command
 from app.indexing.picture_filters import fit_into
 from app.indexing.picture_quality import GreyPicture, is_usable, sharpness
 from app.indexing.video_facts import VideoFacts
@@ -90,9 +90,9 @@ class ThumbnailMaker:
         remaining_seconds = deadline - time.monotonic()
         if remaining_seconds <= 0:
             return None
-        command = [self._ffmpeg, "-v", "quiet", "-nostdin", *SAFE_INPUT]
-        command += ["-ss", f"{position_ms / 1000:.3f}", "-i", f"file:{video}"]
-        command += ["-map", f"0:{facts.stream_index}", "-frames:v", "1", *options, "-f", "image2pipe", "pipe:1"]
+        position = ["-ss", f"{position_ms / 1000:.3f}"]
+        one_picture = ["-map", f"0:{facts.stream_index}", "-frames:v", "1", *options, "-f", "image2pipe", "pipe:1"]
+        command = ffmpeg_command(self._ffmpeg, video, position, one_picture)
         output = LimitedOutput(max_bytes)
         try:
             exit_code = run_program(

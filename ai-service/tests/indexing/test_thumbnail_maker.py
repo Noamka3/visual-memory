@@ -9,6 +9,7 @@ import pytest
 
 from app.indexing import thumbnail_maker
 from app.indexing.external_program import find_required_program
+from app.indexing.media_commands import ffmpeg_command
 from app.indexing.picture_quality import GreyPicture
 from app.indexing.thumbnail_maker import (
     GREY_FILTER,
@@ -304,8 +305,44 @@ def test_every_run_is_restricted_to_local_files_and_leaves_no_file_behind(tmp_pa
 
     runs = (tmp_path / "runs").read_text().splitlines()
     assert len(runs) == 6, "five candidates and one JPEG"
-    assert all("-protocol_whitelist file -format_whitelist mov,matroska" in run for run in runs)
+    restrictions = ffmpeg_command("ffmpeg", video, [], [])
+    for run in runs:
+        assert " ".join(restrictions[1 : restrictions.index("-i")]) in run
     assert set(tmp_path.iterdir()) - before == {tmp_path / "runs"}
+
+
+def test_a_picture_that_grows_beyond_the_limit_is_not_decoded(tmp_path: Path) -> None:
+    """The file states 320 x 240. Its last second is 8704 x 4352, which takes more than a gigabyte."""
+    vp9 = ["-c:v", "libvpx-vp9", "-deadline", "realtime", "-cpu-used", "8", "-pix_fmt", "yuv420p"]
+    ffmpeg("-f", "lavfi", "-i", "testsrc=size=320x240:rate=2:duration=1", *vp9, tmp_path / "small.webm")
+    ffmpeg("-f", "lavfi", "-i", "testsrc=size=8704x4352:rate=2:duration=1", *vp9, tmp_path / "large.webm")
+    (tmp_path / "list.txt").write_text("file small.webm\nfile large.webm\n")
+    ffmpeg("-f", "concat", "-i", tmp_path / "list.txt", "-c", "copy", tmp_path / "grows.webm")
+    grows = tmp_path / "grows.webm"
+
+    restricted = ffmpeg_command(
+        find_required_program("ffmpeg"), grows, ["-ss", "1"], ["-frames:v", "1", "-f", "image2pipe", "-"]
+    )
+    limit = restricted.index("-max_pixels")
+    without_the_limit = restricted[:limit] + restricted[limit + 2 :]
+
+    def picture_from(command: list[str]) -> bytes:
+        return subprocess.run(command, capture_output=True, timeout=60, check=False).stdout
+
+    assert (facts_of(grows).width, facts_of(grows).height) == (320, 240)
+    assert picture_from(without_the_limit) != b""
+    assert picture_from(restricted) == b""
+
+
+@pytest.mark.parametrize(("ending", "codec"), [("mp4", "libx264"), ("webm", "libvpx-vp9")])
+def test_a_picture_that_is_just_small_enough_gets_a_thumbnail(tmp_path: Path, ending: str, codec: str) -> None:
+    """5948 x 5948 is accepted. Decoders make 5952 x 5952 of it, which is more than the largest accepted size."""
+    video = tmp_path / f"square.{ending}"
+    fast = ["-preset", "ultrafast"] if codec == "libx264" else ["-deadline", "realtime", "-cpu-used", "8"]
+    source = "testsrc2=size=5948x5948:rate=1:duration=1"
+    ffmpeg("-f", "lavfi", "-i", source, "-c:v", codec, *fast, "-pix_fmt", "yuv420p", video)
+
+    assert make_thumbnail(video) is not None
 
 
 def test_a_file_without_the_expected_stream_means_no_thumbnail(tmp_path: Path) -> None:

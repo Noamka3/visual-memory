@@ -19,6 +19,14 @@ def make_video(path: Path, *options: str) -> Path:
     return path
 
 
+def make_webm_with(path: Path, *arguments: str | Path) -> Path:
+    """A WebM with streams that the format does not allow. It only says that it is one, as an attacker would."""
+    matroska = path.with_suffix(".mkv")
+    ffmpeg(*arguments, matroska)
+    path.write_bytes(matroska.read_bytes().replace(b"matroska", b"webm\0\0\0\0", 1))
+    return path
+
+
 def make_silent_video(path: Path) -> Path:
     ffmpeg(*PICTURE, "-c:v", "libx264", "-pix_fmt", "yuv420p", path)
     return path

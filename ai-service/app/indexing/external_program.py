@@ -15,6 +15,7 @@ import subprocess
 import time
 from collections.abc import Callable
 from threading import Event
+from typing import IO
 
 from app.jobs.errors import ProcessingStoppedError
 
@@ -25,11 +26,6 @@ READ_SIZE = 64 * 1024
 CHECK_INTERVAL_SECONDS = 0.2
 # A killed program is gone at once, unless it is waiting for a disk that does not answer.
 MAX_SECONDS_TO_END = 5
-
-
-# For ffprobe and ffmpeg: only local files, and only the two formats the backend accepts ("mov" reads
-# MP4, "matroska" reads WebM). Without this, a file could name another file or an address to read.
-SAFE_INPUT = ["-protocol_whitelist", "file", "-format_whitelist", "mov,matroska"]
 
 
 class RequiredProgramMissingError(Exception):
@@ -79,21 +75,25 @@ def run_program(
     handle_output: Callable[[bytes], None],
     stop_requested: Event,
     check_resources: Callable[[], None] = no_check,
+    handle_errors: Callable[[bytes], None] | None = None,
 ) -> int:
     """Runs the command and returns its exit code, which is negative if a signal ended it.
 
     The output is handed over in pieces of at most READ_SIZE bytes and never collected here. An
     exception from handle_output ends the program too. Raises OSError if the program cannot start.
     check_resources is called about five times a second, and ends the program with an exception.
+    handle_errors gets the error texts in the same way. They can quote the video, so they must neither be
+    kept nor logged. Without it, the system throws them away. The call lasts until every pipe is closed, also by
+    programs that the command has started itself.
     """
     deadline = time.monotonic() + timeout_seconds
     process = subprocess.Popen(
         command,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
-        # The system throws the error texts away: they can neither fill the memory, nor block the
-        # program, nor reach a log.
-        stderr=subprocess.DEVNULL,
+        # Thrown away by the system, error texts can neither fill the memory, nor block the program, nor
+        # reach a log.
+        stderr=subprocess.DEVNULL if handle_errors is None else subprocess.PIPE,
         # Without this, the program would inherit the database password.
         env={"LC_ALL": "C"},
         # A group of its own, so that everything the program starts can be ended with it.
@@ -108,23 +108,28 @@ def run_program(
         check_resources()
 
     try:
-        _read_output(process, handle_output, check)
+        handlers = {process.stdout: handle_output}
+        if handle_errors is not None:
+            handlers[process.stderr] = handle_errors
+        _read_to_the_end(handlers, check)
         return _wait_for_exit(process, check)
     finally:
         _end(process)
 
 
-def _read_output(process: subprocess.Popen, handle_output: Callable[[bytes], None], check: Callable[[], None]) -> None:
-    while True:
+def _read_to_the_end(handlers: dict[IO[bytes], Callable[[bytes], None]], check: Callable[[], None]) -> None:
+    """Reads from whichever pipe has something. Waiting for one of them would let the other one fill up."""
+    open_pipes = list(handlers)
+    while open_pipes:
         check()
         # Waits only briefly, so the limits also hold while the program prints nothing.
-        has_output, _, _ = select.select([process.stdout], [], [], CHECK_INTERVAL_SECONDS)
-        if not has_output:
-            continue
-        piece = os.read(process.stdout.fileno(), READ_SIZE)
-        if not piece:
-            return
-        handle_output(piece)
+        pipes_with_output, _, _ = select.select(open_pipes, [], [], CHECK_INTERVAL_SECONDS)
+        for pipe in pipes_with_output:
+            piece = os.read(pipe.fileno(), READ_SIZE)
+            if piece:
+                handlers[pipe](piece)
+            else:
+                open_pipes.remove(pipe)
 
 
 def _wait_for_exit(process: subprocess.Popen, check: Callable[[], None]) -> int:
@@ -149,3 +154,5 @@ def _end(process: subprocess.Popen) -> None:
             # The system ends it when the disk answers. Waiting longer would block all other videos.
             logger.warning("An external program could not be ended yet")
     process.stdout.close()
+    if process.stderr is not None:
+        process.stderr.close()

@@ -7,12 +7,12 @@ from pathlib import Path
 from threading import Event
 
 from app.indexing.external_program import (
-    SAFE_INPUT,
     LimitedOutput,
     OutputTooLargeError,
     ProgramTimeoutError,
     run_program,
 )
+from app.indexing.media_commands import ffmpeg_command
 from app.indexing.picture_filters import fit_into
 from app.indexing.video_facts import VideoFacts
 from app.indexing.video_probe import NOT_READABLE_NOW
@@ -116,14 +116,15 @@ class FrameExtractor:
             "[all_looks]scale=2:2[report]"
         )
         times_in_ms = ["-fps_mode", "passthrough", "-enc_time_base", "1:1000"]
-        return [
-            *[self._ffmpeg, "-v", "quiet", "-nostdin", *SAFE_INPUT],
-            # -copyts keeps the times of the file. -ss counts from the first picture or sound all the same.
-            *["-copyts", "-ss", _seconds(read_from_ms - facts.start_ms), "-t", _seconds(end_ms - read_from_ms)],
-            *["-i", f"file:{video}", "-filter_complex", filters],
+        # -copyts keeps the times of the file. -ss counts from the first picture or sound all the same.
+        begin, length = _seconds(read_from_ms - facts.start_ms), _seconds(end_ms - read_from_ms)
+        part_of_the_video = ["-copyts", "-ss", begin, "-t", length]
+        pictures_and_report = [
+            *["-filter_complex", filters],
             *["-map", "[pictures]", *times_in_ms, "-q:v", str(JPEG_QUALITY), "-frame_pts", "1", f"{directory}/%d.jpg"],
             *["-map", "[report]", "-map", "[cuts]", *times_in_ms, "-f", "framecrc", "pipe:1"],
         ]
+        return ffmpeg_command(self._ffmpeg, video, part_of_the_video, pictures_and_report)
 
 
 def _seconds(time_ms: int) -> str:

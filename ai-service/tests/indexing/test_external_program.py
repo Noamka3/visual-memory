@@ -35,9 +35,10 @@ def run_script(
     timeout_seconds: float = ENOUGH_SECONDS,
     handle_output: Callable[[bytes], None] = ignore_output,
     stop_requested: Event | None = None,
+    handle_errors: Callable[[bytes], None] | None = None,
 ) -> int:
     command = [sys.executable, "-c", script]
-    return run_program(command, timeout_seconds, handle_output, stop_requested or Event())
+    return run_program(command, timeout_seconds, handle_output, stop_requested or Event(), handle_errors=handle_errors)
 
 
 def is_running(pid: int) -> bool:
@@ -191,6 +192,56 @@ def test_many_error_texts_neither_block_the_program_nor_reach_the_output() -> No
     assert (exit_code, b"".join(pieces)) == (0, b"done\n")
 
 
+def test_error_texts_are_handed_over_apart_from_the_output_if_asked_for() -> None:
+    output, errors = bytearray(), bytearray()
+    script = "import sys; print('answer'); print('problem', file=sys.stderr); sys.exit(3)"
+
+    exit_code = run_script(script, handle_output=output.extend, handle_errors=errors.extend)
+
+    assert (exit_code, bytes(output), bytes(errors)) == (3, b"answer\n", b"problem\n")
+
+
+def test_neither_output_nor_error_texts_block_the_program_however_much_there_is_of_both() -> None:
+    sizes = {"output": 0, "errors": 0}
+
+    def count(name: str) -> Callable[[bytes], None]:
+        def add(piece: bytes) -> None:
+            assert len(piece) <= READ_SIZE
+            sizes[name] += len(piece)
+
+        return add
+
+    # Written one after the other: a reader that waits for one of the two would never get to the other.
+    script = """
+import sys
+for _ in range(20):
+    sys.stderr.buffer.write(b"e" * 1_000_000); sys.stderr.flush()
+    sys.stdout.buffer.write(b"o" * 1_000_000); sys.stdout.flush()
+"""
+    exit_code = run_script(script, handle_output=count("output"), handle_errors=count("errors"))
+
+    assert exit_code == 0
+    assert sizes == {"output": 20_000_000, "errors": 20_000_000}
+
+
+@pytest.mark.parametrize(
+    "script",
+    [
+        "import sys, time; sys.stdout.close(); time.sleep(60)",
+        "import os, sys, time; os.close(1); time.sleep(60)",
+        "import sys\nwhile True: sys.stderr.write('e' * 1000)",
+    ],
+    ids=["silent", "output closed", "endless error texts"],
+)
+def test_the_time_limit_also_holds_while_error_texts_are_read(script: str) -> None:
+    began = time.monotonic()
+
+    with pytest.raises(ProgramTimeoutError):
+        run_script(script, SHORT_LIMIT_SECONDS, handle_errors=ignore_output)
+
+    assert time.monotonic() - began < SHORT_LIMIT_SECONDS + CLEAN_UP_MARGIN_SECONDS
+
+
 def test_a_huge_output_is_handed_over_in_small_pieces_and_not_kept() -> None:
     sizes = []
     memory_before = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
@@ -232,10 +283,13 @@ def test_repeated_runs_leave_no_open_files_behind() -> None:
         return len(os.listdir("/dev/fd"))
 
     before = open_files()
+    # Keeping the failures keeps their processes too, so Python does not close anything by itself.
+    failures = []
     for _ in range(5):
         run_script("print('x')")
-        with pytest.raises(ProgramTimeoutError):
-            run_script("import time; time.sleep(60)", timeout_seconds=0.05)
+        with pytest.raises(ProgramTimeoutError) as failure:
+            run_script("import time; time.sleep(60)", timeout_seconds=0.05, handle_errors=bytearray().extend)
+        failures.append(failure)
 
     assert open_files() == before
 

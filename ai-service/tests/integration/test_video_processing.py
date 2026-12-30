@@ -32,14 +32,14 @@ from app.indexing.search_index import SegmentSettings
 from app.indexing.text_vector_step import TextVectorStep
 from app.indexing.thumbnail_maker import ThumbnailMaker, is_acceptable_jpeg
 from app.indexing.video_files import FILE_MISSING, VideoFiles
-from app.indexing.video_probe import DAMAGED, VideoProbe
+from app.indexing.video_probe import DAMAGED, NOT_SUPPORTED, TOO_MANY_STREAMS, VideoProbe
 from app.jobs.errors import JobNotRunningError
 from app.jobs.index_job import AttemptLimits, IndexJob, JobStatus
 from app.jobs.worker import IndexJobWorker
 from app.main import create_app
 from app.repositories.index_job_repository import IndexJobRepository
 from app.repositories.thumbnail_repository import ThumbnailRepository
-from tests.indexing.media import ffmpeg, make_silent_video
+from tests.indexing.media import PICTURE, ffmpeg, make_silent_video, make_webm_with
 from tests.integration.conftest import IsolatedDatabase
 from tests.integration.worker_helpers import SHORT_WAIT, add_job, stored, wait_until
 
@@ -139,6 +139,28 @@ def test_bad_videos_fail_with_a_reason_and_the_next_one_succeeds(
     everything_said = caplog.text + str([missing_answer, damaged_answer, good_answer])
     for private in (str(storage), damaged_key, good_key, "h264", "moov"):
         assert private not in everything_said
+
+
+def test_refused_videos_fail_at_the_first_attempt_and_their_texts_stay_out_of_the_log(
+    sessions: sessionmaker[Session], storage: Path, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    title = ["-metadata", "title=PRIVATE-TITLE"]
+    rare = make_webm_with(tmp_path / "rare.webm", *PICTURE, *title, "-c:v", "magicyuv")
+    twenty_streams = [*["-map", "0:v"] * 20, "-c:v", "libx264", "-pix_fmt", "yuv420p"]
+    crowded = make_webm_with(tmp_path / "crowded.webm", *PICTURE, *title, *twenty_streams)
+
+    with caplog.at_level("DEBUG"):
+        for video, reason in ((rare, NOT_SUPPORTED), (crowded, TOO_MANY_STREAMS)):
+            job = add_job(sessions)
+            (storage / job.storage_key).write_bytes(video.read_bytes())
+            IndexJobWorker(sessions, pipeline(sessions, storage)).run_once()
+
+            failed = stored(sessions, job)
+            assert (failed.status, failed.attempts, failed.error_message) == (JobStatus.FAILED, 1, reason)
+            assert failed.current_step == "probe"
+
+    for text in ("PRIVATE-TITLE", "magicyuv", "whitelist", "max_streams", str(storage)):
+        assert text not in caplog.text
 
 
 def test_a_shutdown_during_ffprobe_puts_the_job_back(

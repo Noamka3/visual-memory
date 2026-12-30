@@ -1,4 +1,4 @@
-"""Reads the facts about a video with ffprobe, without decoding it (docs/ARCHITECTURE.md, Section 6.2)."""
+"""Reads the facts about a video with ffprobe (docs/ARCHITECTURE.md, Section 6.2)."""
 
 import errno
 import hashlib
@@ -9,14 +9,16 @@ from pathlib import Path
 from threading import Event
 
 from app.indexing.external_program import (
-    SAFE_INPUT,
     LimitedOutput,
     OutputTooLargeError,
     ProgramTimeoutError,
     run_program,
 )
+from app.indexing.ffprobe_refusals import FfprobeRefusals
+from app.indexing.media_commands import MAX_STREAMS, PICTURE_DECODERS, ffprobe_command
 from app.indexing.packet_timeline import PacketTimeline, parse_seconds
 from app.indexing.video_facts import (
+    PICTURE_TOO_LARGE,
     AudioTrack,
     SubtitleTrack,
     VideoFacts,
@@ -28,6 +30,8 @@ from app.jobs.errors import ProcessingError, TemporaryProcessingError
 DAMAGED = "The video file is damaged or incomplete."
 NOT_READABLE_NOW = "The video could not be read at the moment."
 TOOK_TOO_LONG = "Reading the video took too long."
+NOT_SUPPORTED = "This kind of video is not supported."
+TOO_MANY_STREAMS = "The video file contains too many streams."
 
 CAT = "/bin/cat"
 
@@ -69,7 +73,8 @@ class VideoProbe:
             raise
 
     def _read_facts(self, video: Path, stop_requested: Event) -> VideoFacts:
-        answer = self._ask_for_facts(video, stop_requested)
+        refusals = FfprobeRefusals()
+        answer = self._ask_for_facts(video, refusals, stop_requested)
         streams = answer.get("streams", [])
         # A cover picture is stored as a video stream too, and would make a song look like a video.
         pictures = [stream for stream in streams if _is_type(stream, "video") and not _is_cover(stream)]
@@ -77,9 +82,16 @@ class VideoProbe:
         if not pictures:
             raise _SuspectedDamageError("This file contains no video.")
         picture = pictures[0]
+        # ffprobe may open JPEG and PNG for the sake of cover pictures. A video made of them stays refused.
+        codec = picture.get("codec_name")
+        if codec is not None and codec not in PICTURE_DECODERS:
+            raise ProcessingError(NOT_SUPPORTED)
 
         width, height = _positive_int(picture.get("width")), _positive_int(picture.get("height"))
         if width is None or height is None:
+            # ffprobe states no size for a VP9 picture that it may not decode.
+            if refusals.picture_is_too_large:
+                raise ProcessingError(PICTURE_TOO_LARGE)
             raise _SuspectedDamageError(DAMAGED)
         check_picture_size(width, height)
 
@@ -119,18 +131,28 @@ class VideoProbe:
             ),
         )
 
-    def _ask_for_facts(self, video: Path, stop_requested: Event) -> dict:
+    def _ask_for_facts(self, video: Path, refusals: FfprobeRefusals, stop_requested: Event) -> dict:
         answer = LimitedOutput(MAX_ANSWER_BYTES)
         options = ["-show_error", "-show_entries", FACTS, "-of", "json"]
         try:
-            self._run_ffprobe(options, video, self._timeout_seconds, answer.add, stop_requested)
+            self._run_ffprobe(options, video, self._timeout_seconds, answer.add, stop_requested, refusals.add)
         except OutputTooLargeError:
             raise ProcessingError(DAMAGED) from None
         try:
             facts = json.loads(answer.content)
         except ValueError:
-            # ffprobe answers in JSON about every file, so it did not run properly.
+            # ffprobe stops in the middle of its answer if it may not decode a stream. It answers in JSON about
+            # every other file, so otherwise it did not run properly.
+            if refusals.decoder_was_refused:
+                raise ProcessingError(NOT_SUPPORTED) from None
+            if refusals.picture_is_too_large:
+                raise ProcessingError(PICTURE_TOO_LARGE) from None
             raise TemporaryProcessingError(NOT_READABLE_NOW) from None
+
+        # Some versions leave out what is too much, and others report an error.
+        has_too_many_streams = "error" in facts and refusals.has_too_many_streams
+        if has_too_many_streams or len(facts.get("streams", [])) > MAX_STREAMS:
+            raise ProcessingError(TOO_MANY_STREAMS)
 
         # The exit code is 1 for every error, so only the error number tells them apart.
         if "error" in facts:
@@ -187,17 +209,22 @@ class VideoProbe:
         timeout_seconds: float,
         handle_output: Callable[[bytes], None],
         stop_requested: Event,
+        handle_errors: Callable[[bytes], None] | None = None,
     ) -> int:
-        command = [self._ffprobe, "-v", "quiet", *SAFE_INPUT, *options, "-i", f"file:{video}"]
-        return _run(command, timeout_seconds, handle_output, stop_requested)
+        command = ffprobe_command(self._ffprobe, video, options)
+        return _run(command, timeout_seconds, handle_output, stop_requested, handle_errors)
 
 
 def _run(
-    command: list[str], timeout_seconds: float, handle_output: Callable[[bytes], None], stop_requested: Event
+    command: list[str],
+    timeout_seconds: float,
+    handle_output: Callable[[bytes], None],
+    stop_requested: Event,
+    handle_errors: Callable[[bytes], None] | None = None,
 ) -> int:
     """run_program, with its failures translated into what they mean for the job."""
     try:
-        exit_code = run_program(command, timeout_seconds, handle_output, stop_requested)
+        exit_code = run_program(command, timeout_seconds, handle_output, stop_requested, handle_errors=handle_errors)
     except ProgramTimeoutError:
         raise _SuspectedDamageError(TOOK_TOO_LONG) from None
     except OSError as error:

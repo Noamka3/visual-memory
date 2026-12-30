@@ -250,7 +250,7 @@ ai-service/
 │   ├── core/                settings (pydantic-settings), logging, error types
 │   ├── db/                  engine factory, declarative base and tables (schema 'retrieval'), readiness probe, Alembic options
 │   ├── jobs/                the job and its rules, accepting and reading jobs, worker loop with recovery, single-worker lock
-│   ├── indexing/            pipeline orchestration + one or a few modules per step, and running ffmpeg safely
+│   ├── indexing/            pipeline orchestration + one or a few modules per step, and running ffmpeg with limits
 │   ├── retrieval/           query encoding, vector search, full-text search, fusion
 │   ├── agent/               LangGraph state, nodes, tools, graph builder
 │   ├── ml/                  encoder / ASR / OCR / moment-model wrappers behind Protocols
@@ -588,10 +588,28 @@ Each step is a small class/function with a clear input/output, so it can be unit
 
 *Telling a damaged file from a failing disk.* ffprobe's exit code does not help: it is 1 for every error. Its error number (`-show_error`) is reliable only when the file cannot be opened. Checked with the real ffprobe 6.1.1 and a disk that fails after a given number of bytes: in the middle of an MP4 it answers "invalid data", as for a damaged file, and in the middle of a WebM it reports success with facts missing. So the whole file is read once by `/bin/cat` when the disk is in doubt: before a video is refused as damaged, without a picture or too slow to read, and after every scan. It is not read for an ordinary video, nor when ffprobe's facts already show that a limit is passed. What is read arrives in pieces of at most 64 KiB and is forgotten at once. The reading has the time limit of a scan and ends at a shutdown. If it fails, or passes its limit, the disk is the problem and the job is tried again. An answer that is not JSON (for example exit code 127, not enough memory to load ffprobe) is a problem of the computer too. *Not covered:* a disk that fails for a moment and works again when the file is read.
 
-*Safety.* No shell; the program gets an argument list, an environment without the service's secrets, and a process group of its own, which is killed as a whole. It may open only local files, and only as MP4 or WebM. The path is resolved and must be inside the storage. Error texts of the program are discarded by the system (`/dev/null`), so they need no limit of their own; reasons shown to the user are fixed texts. The service does not start its worker without ffprobe.
+*Safety.* No shell; the program gets an argument list, an environment without the service's secrets, and a process group of its own, which is killed as a whole. What it may do with the file is described below. The path is resolved and must be inside the storage. Error texts of the program are discarded by the system (`/dev/null`), so they need no limit of their own; the only exception is the first look of ffprobe, described below. Reasons shown to the user are fixed texts. The service does not start its worker without ffprobe.
+
+*What ffprobe and ffmpeg may do with a video (stage A1 of the security work, 2026-12-30).* Both programs look into all streams of a file before they do what they are asked for, and decode a little of each. Seen with versions of 6.1.1 and 9.1 that were built to report every decoder: a cover picture, an attached picture and a second video stream were decoded in every run, also by ffprobe. So every command for a video is made in one place, `media_commands.py`, with all restrictions:
+
+| Restriction | Value | Against |
+|---|---|---|
+| Protocols and formats | local files; MP4 and WebM | a file that names another file or an address |
+| Decoders | pictures: H.264, HEVC, VP8, VP9, AV1. Sound: AAC, MP3, Opus, Vorbis, FLAC, AC-3, E-AC-3, PCM with 16 or 24 bits | the several hundred others, which hardly any video needs and where most of the known defects are |
+| Decoders, only for ffprobe | in addition the subtitles `mov_text` and WebVTT, and JPEG and PNG for cover pictures | ffprobe refuses a whole file if it may not open one of its streams |
+| Size of a picture | 36,194,304 pixels: the limit of the table above, with 64 more on each side, because decoders fill a picture up to whole blocks and ffmpeg counts those too | a picture that becomes larger than the file has stated |
+| Streams | 16 | each stream gets a decoder with pictures of its own |
+| Threads of each decoder | 4 (before: one more than the computer has processors) | each keeps pictures in memory |
+
+- **A refused video fails for good, at the first attempt**, with "This kind of video is not supported.", "The picture of the video is too large." or "The video file contains too many streams." ffprobe's exit code and answer do not tell this apart from a problem of the computer, so its error texts are read as well (`ffprobe_refusals.py`): the whole line has to be ffmpeg's own, with our own list or limit in it, and ffprobe's answer has to fit. The texts can quote the video. They are read in pieces, only one line of at most 1,000 bytes is kept at a time, and nothing of them is saved or logged. Everything else stays a temporary problem.
+- **JPEG and PNG are only for covers.** A video whose own picture is not one of the five formats is refused, also if ffprobe could open it.
+- **What changed for videos:** those with MPEG-4 Part 2 pictures (cameras and phones of the 2000s), with a stream in another format, with a cover in BMP, or with a second video stream that is too large and stops ffprobe (H.264 does, VP9 does not) were processed before and are refused now. All others give exactly the same times, pictures and sound as before (TESTING.md), so evidence that was collected earlier stays valid.
+- **Threads that are not limited:** those of the encoder that writes our own small pictures. It does not see the file, only pictures that are already decoded and scaled down.
+- **Measured** (macOS, ffmpeg 9.1): the memory of three small files made to use much of it fell from about 1,250 to 20 MB, from 1,550 to 500 MB and from 1,600 to 400 MB. Four threads are slower than all processors, and still 7 times faster than playing a 4K video in HEVC.
+- **What this is not.** It makes the part of ffmpeg that a video can reach smaller. It is **no isolation, and no hard limit**: the code that reads the structure of the file is not covered, a defect in a decoder that is left gives an attacker all rights of the service, and memory, processor time and disk are not limited by the system. That is required of stage B, a decoder without rights, secrets and network.
 
 *Not enforced yet:*
-- The memory and processor time of ffprobe are not limited, only its running time. A real limit needs a container.
+- The memory and processor time of ffprobe and ffmpeg are not limited by the system, only their running time. The restrictions above make it harder to use much of them. A real limit is required of stage B.
 - ffprobe runs with the rights of the service. It is told to open only this file, but the system does not enforce that.
 - If the service itself is killed (`SIGKILL`), a running ffprobe is not ended with it. Checked with the real service: the program went on running while the restarted worker processed the same video. For ffprobe this costs only computer time, because it writes nothing and its output has no reader any more, but its time limit is gone with the service. Linux can end a child with its parent, macOS cannot, and a portable solution needs a supervising process. Step 2.21 decides and tests this; a step that writes files must not assume that it is alone.
 - **A disk that hangs.** A program that waits for such a disk may not react even to `SIGKILL`. The worker waits 5 s for it to end, logs a warning and goes on; the system ends the program when the disk answers. Finding the file and asking for its size happen in the service itself and have no time limit. On a local disk this does not matter; it has to be solved before the storage moves to a network.
@@ -727,7 +745,7 @@ ffmpeg takes a disk that fails for the end of the video, so the whole file is re
 | Files of one part before the choice | 90 MB (`test1`) | 500 MB | the job fails |
 | Kept pictures | 168 MB for an hour (`test1`); about 100 KB each in seven other videos | 500 MB for each hour, at least 500 MB | the job fails |
 | Free disk space | | 5 GB must stay free (`EVIDENCE_MIN_FREE_DISK_BYTES`) | tried again later |
-| Memory of ffmpeg | up to 225 MB | not limited (Section 6.2) | |
+| Memory of ffmpeg | up to 225 MB; 520 MB for 8192 x 4320 | not limited by the system (Section 6.2) | |
 
 The first, second and fourth are checked about five times a second while ffmpeg writes. Between two checks it can write more: about 10 MB, estimated from the fastest speed that was measured. The space of other programs is not reserved.
 
