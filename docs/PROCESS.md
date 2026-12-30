@@ -465,6 +465,7 @@ The lessons of the interface and of folders are in the steps above. From the bro
 | 2.13a | `cd11b13` | [52707184728](https://github.com/Noamka3/visual-memory/actions/runs/52707184728) |
 | Correction: videos lost in a power cut | `8aeceb1` | [52709567502](https://github.com/Noamka3/visual-memory/actions/runs/52709567502) |
 | 2.13b | `e232bb2` | [52714732526](https://github.com/Noamka3/visual-memory/actions/runs/52714732526) |
+| Stage A1 | `5af7428` | [52764954635](https://github.com/Noamka3/visual-memory/actions/runs/52764954635) |
 | Correction: cancelled uploads | `8a1a764` | [52300269196](https://github.com/Noamka3/visual-memory/actions/runs/52300269196) |
 
 **Goal:** an uploaded video is processed in the background, and no job is lost or done twice when a service stops. The duration, the thumbnail, the segments and the pictures are real. Speech, on-screen text and embeddings come from stand-ins, *since step 2.11 only in the tests*; the real models are Phase 3.
@@ -494,7 +495,8 @@ The decisions approved with the plan are in ARCHITECTURE.md, Section 5.7. The pl
 | [2.13a](#213a-asking-about-a-job) | Connecting the backend | New calls from the backend to the ai-service: the state of a job and its thumbnail | implemented |
 | [2.13b](#213b-taking-over-the-thumbnail) | Connecting the backend | Storing the thumbnail in the backend, in its database, with migrations `V4` and `V5` | implemented |
 | [A1](#stage-a1-less-of-ffmpeg-for-a-video) | Security, before 2.14 | What ffprobe and ffmpeg may do with a video that nobody has checked. *The stages A1, A2 and B were added on 2026-12-30, after a security research that the developer asked for* | implemented |
-| A2 | Security, before 2.14 | Uploads: how many at once and how much disk space stays free (4 and 5 GB as settings to start with), slow uploads, and listening only on the own computer | not started |
+| A2 | Security, before 2.14 | Uploads: how many at once and how much disk space stays free (4 and 5 GB as settings to start with), slow uploads, and listening only on the own computer. *Added on 2026-12-30:* one backend for each storage directory (a lock), and removing the temporary files that a crash or a power cut left behind (ARCHITECTURE §10.5) | not started |
+| [2.13c](#files-that-no-video-refers-to-research-and-plan) | Connecting the backend, after A2 and before B | No file without a video: a note in the database before every upload and with every deletion, recovery at the start, and an identifier that ties the database to its storage directory (migration `V6`, ARCHITECTURE §10.5). *Added on 2026-12-30 by the developer* | planned |
 | B | Security, before 2.14 | Decoding in a container without rights, secrets and network. **Must:** no access to other videos or to the Docker socket, limits by the system, everything it returns is untrusted, recovery when it or the service is killed. To be compared first: one container that stays, or a new one for each video | not started |
 | 2.14 | Connecting the backend | Dispatcher that sends waiting jobs. **Acceptance requirement:** the backend may not hang on its own database either, if that no longer answers (ARCHITECTURE §11.2) | not started |
 | 2.15 | Connecting the backend | Retries with exponential backoff and jitter; built together with 2.14 | not started |
@@ -757,6 +759,18 @@ The design is in ARCHITECTURE §6.2, "What ffprobe and ffmpeg may do with a vide
 - **Lesson:** "it only reads the description" was an assumption about somebody else's program. It was wrong, and could have been checked.
 - **Lesson:** a limit that is applied without a word is a new defect. Sixteen of forty streams look like a complete answer.
 - **Lesson:** a stand-in answers as the program did when the stand-in was written. When the way the program is called changes, its answers have to be looked at again with the real one.
+
+#### Files that no video refers to: research and plan
+
+Asked for by the developer on 2026-12-30. Research and planning only: nothing is built. The design is in ARCHITECTURE §10.5.
+
+- **Found:** the more serious gap is in the deletion, not in the upload. If the backend is killed during the commit of a deletion, the video that the user deleted stays on the disk, and nothing says so.
+- **Found:** a file without a row is not always an orphan. PostgreSQL can finish the commit of an upload after the backend was killed.
+- **Found:** after a simulated power cut, the temporary name of a video that was stored successfully was there again. It would keep the content after a deletion.
+- **Decided with the developer:** notes in the database instead of comparing the directory with the database; recovery only at the start; flushing the directory with every deletion; a procedure for backup and restore; the order Dependabot, A2, 2.13c, B, 2.14.
+- **Asked for by the developer:** a wrong or missing storage directory must not remove a note, and a single backend must not depend on the port. The answer is an identifier and a lock, two small files.
+- **Changed while planning:** first this was to be a part of step 2.18, together with the table for the ai-service. The two turned out to be separate, so there was no reason to wait. The first idea also kept a row locked while a file was deleted; with two states, no connection is held.
+- **Lesson:** the lock of a file is lost if the same process opens and closes that file again. Seen only because the prototype tried it.
 
 #### Upload security review
 

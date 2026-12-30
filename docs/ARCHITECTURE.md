@@ -498,7 +498,7 @@ RETURNING *;
 | **A failed video can be processed again.** The user asks for it, the backend creates a **new** job for the video, and the video goes from `FAILED` back to `UPLOADED`. The states of a job do not change: `SUCCEEDED` and `FAILED` stay final. Phase 3 uses the same mechanism for videos that are already `INDEXED`. | Otherwise a failure is permanent, and videos processed with stand-ins could never get real results |
 | **An ai-service that is switched off does not use up attempts.** When no connection can be made, the job stays `PENDING` and is tried again after a pause. Other retryable errors (a timeout, a `5xx`) still count towards the maximum. | Otherwise leaving the ai-service off for a while marks every waiting video as failed |
 | **A job may finish between two polls.** The poller then sees `SUCCEEDED` or `FAILED` while the job is still `SUBMITTED`. It records both transitions, through `PROCESSING`, in one transaction. | The transition table stays as it is, and no job gets stuck |
-| **Deleting a video does not wait for the ai-service.** The rows and the files are deleted as in Section 11.10. In the same transaction the backend records, in a small table, that the ai-service still has data of this video to remove, and repeats the request until it succeeds. | Deleting works while the ai-service is off, and no derived data is forgotten |
+| **Deleting a video does not wait for the ai-service.** The rows and the files are deleted as in Section 11.10. In the same transaction the backend records, in a small table, that the ai-service still has data of this video to remove, and repeats the request until it succeeds. (The files get a table of their own, Section 10.5.) | Deleting works while the ai-service is off, and no derived data is forgotten |
 | **Stand-in results are not called "Ready".** Until Phase 3 the interface shows an `INDEXED` video as "Processed". | Nothing can be searched yet |
 | **`ffmpeg` and `ffprobe` are system requirements** of the ai-service and of CI. | The Probe step, the thumbnail and the visual evidence need a media decoder |
 
@@ -1552,7 +1552,7 @@ On a failure it removes only files that this call created. If step 5 fails, the 
 - **Durability:** once `store` has returned, the file's data and its name are flushed. Until 2026-12-30 the name was not: in a simulated power cut (a copy of a mounted disk image, without unmounting) a video that had just been stored was gone every time, on ext4 and on APFS, while its row would have been safe in PostgreSQL. With step 5 it was there every time. This was no real power cut, and a disk that acknowledges writes it has only cached is not covered. On macOS, Java's `force` asks for `F_FULLFSYNC`, which plain `fsync` does not do there. The cost: about 3.5 ms for each upload on the developer's Mac.
 - **Not flushed:** the name of the root itself in the directory above, if the backend had to create it; and the directory after a `delete`. After a power cut a deleted file can be there again, without a video: an orphan like the others.
 - If the file of a failed upload cannot be removed, an error with its storage key is logged.
-- **Leftovers in `.incoming/`:** a file is left there if the process is killed while writing, or if removing the temporary name fails. When that happens after the link was created, the leftover is a second name of the stored file, so `delete` does not free its space until the leftover is removed. There is no automatic cleanup yet: it is risky if two instances ever share the directory. It is a future recovery task, together with orphan files from uploads (10.4).
+- **Leftovers in `.incoming/`:** a file is left there if the process is killed while writing, or if removing the temporary name fails. When that happens after the link was created, the leftover is a second name of the stored file, so `delete` does not free its space until the leftover is removed. There is no automatic cleanup yet; it is designed in Section 10.5.
 - **A full disk stops everything, not only uploads.** Tried on 2026-12-30 with throwaway containers. An upload fails cleanly: no file and no temporary file stay. PostgreSQL is worse off: when the disk with its write-ahead log (WAL) is full, it stops, and it cannot start again until there is room. After room was made and it was started, all 11 pictures whose storing had been confirmed were there and complete. Videos and the database share one disk on a development computer, so uploads can cause this. Nothing checks the free space before an upload yet; this has to be decided before a deployment (Section 17.7). *Only the evidence files of the ai-service keep a reserve (Section 6.3).*
 - `delete` removes whatever entry is under the key; on a symbolic link it removes the link itself, never its target.
 - Upload limits (max size, allowed container types) are enforced by backend before writing. Codec validation is deferred to the processing phase (see the adjustment in 10.1).
@@ -1638,9 +1638,92 @@ upload(title, contentType, stream)
 
 **Why an unknown commit keeps the file:** a commit can fail after the data was committed: the database's reply can be lost (the Spring Framework reference, chapter "Resilience", section "Combining @Retryable with Other Annotations", describes a committed transaction whose reply was lost, surfacing as `TransactionSystemException`), or an after-commit callback can throw. So the exception type, `UnexpectedRollbackException` included, is not trusted as proof of a rollback. An orphan file costs only disk space; a row pointing to a deleted file is a broken video.
 
-**What this does not guarantee.** The file system and the database share no transaction, so the upload is **not atomic** across them. The guarantee is one-directional: the service never deletes a file that a committed row may point to. Orphan files remain possible (the cases above, and the `.incoming/` leftovers of 10.2). There is no automatic cleanup, reconciliation, retry or idempotency key yet; all are future work that needs approval. A recovery tool would compare `videos/` with `core.videos` and remove only files older than any upload in progress.
+**What this does not guarantee.** The file system and the database share no transaction, so the upload is **not atomic** across them. The guarantee is one-directional: the service never deletes a file that a committed row may point to. Orphan files remain possible (the cases above, and the `.incoming/` leftovers of 10.2). There is no automatic cleanup, retry or idempotency key yet. The cleanup is designed in Section 10.5. (*Corrected on 2026-12-30:* this section used to propose a tool that compares `videos/` with `core.videos` and deletes files older than any upload in progress. That is not safe, for example with a restored database.)
 
 **Logs:** a warning for an unknown commit outcome (video id and exception class) or a failed rollback (storage key and exception class), and an error for a failed delete (storage key and exception class). Exception messages are never logged by the service and never returned to clients: database messages can contain row values, and storage causes can contain paths.
+
+### 10.5 Files that no video refers to
+
+> **Status: designed on 2026-12-30, NOT built.** The direction is approved; building it needs an approval of its own. The lock and the removal of temporary files at the start belong to stage A2, everything else to step 2.13c ([PROCESS.md](PROCESS.md), Phase 2). Until then Sections 10.2, 10.4 and 11.10 describe what the code does.
+
+**The problem.** The packaged backend was killed at exact moments, with a throwaway database and storage directory. No video ever lost its file, but files stayed behind, and starting again removed none of them:
+
+| Moment | What stays | In the log |
+|---|---|---|
+| The request arrives | Tomcat's temporary file | nothing |
+| The file is copied | the `.part` file and Tomcat's temporary file | nothing |
+| After the file, before the commit | a complete video without a row | nothing |
+| **During the commit of a deletion** | **the video that the user has deleted** | **nothing** |
+| The connection is lost during that commit | the same; the user sees `503`, and `404` when trying again | an error that does not name the video |
+| The file cannot be removed | the same; the user sees `204` | the storage key |
+
+After a deletion this is a matter of privacy, and not only of disk space.
+
+**Not chosen: comparing the directory with the database and deleting the rest.** It is fast (about 100,000 names in 52 ms), and not safe. When the backend was killed during the commit of an upload, the file had no row at first; within 2.5 s PostgreSQL had finished the commit, and the video was valid. And with an empty, wrong or restored database, every file looks like one that nobody needs. A tool that only *reports* the differences may be added when it is needed.
+
+**Chosen: write it down first.** A table `core.unattached_files` (migration `V6`): the storage key, a state and the time. A row, called a *note* here, means "this file may exist, and no video refers to it".
+
+| State | Meaning | Who may delete the file |
+|---|---|---|
+| `UPLOADING` | an upload is working on it | nobody |
+| `TO_DELETE` | it was decided for good | anybody, at any time, also twice |
+
+Two rules make it safe:
+1. A file is deleted only after its note `TO_DELETE` is committed. There is no way back from this state.
+2. A video is saved only by the transaction that also removes its note `UPLOADING`. If the note is not there, everything is rolled back.
+
+So a file that may be deleted can never belong to a video. PostgreSQL's lock on the row decides if both happen at once.
+
+**Upload:** (1) a short transaction adds the note `UPLOADING`; (2) the file is written, **without a transaction and without a connection**, as today; (3) a short transaction removes the note and saves the video and its job. After a known failure, the note becomes `TO_DELETE` and the file is deleted as below.
+
+**Deletion:** (1) the transaction that deletes the rows also adds the note `TO_DELETE`; (2) the file is deleted, without a transaction, and the directory is flushed; (3) a short transaction removes the note. If (2) fails, the note stays.
+
+**Recovery, once at every start.** The list of notes is read before the first request can arrive, so it cannot contain an active upload, and no clock is needed. The notes are then worked through beside the normal work: `UPLOADING` becomes `TO_DELETE`, and every `TO_DELETE` goes through steps 2 and 3 of a deletion. If an old commit is still running in PostgreSQL, the recovery waits for its row for a limited time and otherwise leaves the note for the next start. A note that fails is logged by its key; it stops neither the others nor the backend.
+
+**The right storage.** Deleting a file that is not there counts as success, otherwise a deletion could not be repeated. On a wrong or missing disk, this would remove the note although the file still exists elsewhere. Therefore:
+- The storage directory gets an identifier, a random UUID in the file `.storage-id`, and the database keeps the same one (`V6`, one row).
+- At the start both must be the same, otherwise the backend refuses to start. A database without an identifier takes that of the directory, or both get a new one. A database that holds neither videos nor notes may be connected to another directory, because nothing refers to the old one.
+- If a file to be deleted is missing, the identifier is read again before this counts as success. Flushing the directory fails too if it is gone. In both cases the note stays.
+- *Limit:* the first start after `V6` trusts the directory that is configured then.
+
+**Only one backend.** At the start, before it changes any file, the backend locks a file `.lock` in the storage directory (`FileChannel.tryLock`) and keeps it until it ends. If it is taken, the backend refuses to start. The port is not enough: a second backend can use another one. Together with the identifier this also covers a second backend with the same database and another directory.
+- The system releases the lock when the process ends, also after `SIGKILL`, so nothing has to be cleaned up (seen on macOS and Ubuntu).
+- **The file `.lock` must never be opened anywhere else.** When the same process opens and closes it a second time, the system releases the lock without a word (seen on both; the documentation of Java's `FileLock` warns of it). This is why the identifier is in a file of its own.
+- *Limit:* one computer. Several computers, or a network disk, need another solution, for example a lock in PostgreSQL.
+
+**Temporary files and second names.**
+- Tomcat's temporary files move to a fixed directory inside the storage directory. Today each start gets a new one in the system's temporary directory, and nobody looks into the old ones.
+- After the lock is taken, and before the first request, everything in the two temporary directories is a leftover and is deleted. Nothing can be active then, so no rule about the age of a file is needed. Only names in the form that the backend or Tomcat gives them are deleted. A file that cannot be deleted is logged and does not stop the start.
+- **A second name keeps the content of a deleted video.** It stays if removing the temporary name of a stored file fails, and in a simulated power cut (ext4, 3 of 3) it was there *again* after a successful upload. After a power cut there is always a start, which removes it. For the other case, a deletion first removes every name in `.incoming/` that is the same file (`Files.isSameFile`), and then the video's own name. This order can be repeated after a crash. The file of an active upload is another file and stays.
+
+**Power cut.** In the same simulation a deleted file was there again (3 of 3), and not if the directory was flushed first (3 of 3). So the note may only be removed after the flush. The price is about 3.5 ms for each deletion on the developer's Mac (Section 10.2).
+
+**If the outcome of a commit is unknown,** nobody guesses. The next start reads the notes, and the database has the answer:
+
+| Commit of | What the backend does now | If it had succeeded | If it had not |
+|---|---|---|---|
+| the note `UPLOADING` | writes no file; the upload fails | the next start removes the note; there is no file | nothing is left |
+| the upload | keeps the file; "outcome unknown", as today | the video exists and the note is gone | the next start deletes the file |
+| the change to `TO_DELETE` | does not touch the file | the next start deletes the file | the same |
+| the deletion | does not touch the file; the answer is an error, and the video's id is logged | the video is gone, and the next start deletes the file | the video is still there, complete |
+| removing the note | nothing; the file is already gone | nothing is left | the next start repeats it without effect |
+
+*Accepted:* the file then stays until the next start. A repeated attempt in between needs a schedule, which the backend does not have before step 2.14.
+
+**Backup and restore.**
+1. *Backup:* stop the backend and the ai-service. Dump the database and copy the storage directory, including `.storage-id`. Keep both together under one date. Then no upload is active, and every note in the backup is right.
+2. *Restore:* stop both services, and keep the present database and directory until the result is checked. Restore both parts **of the same date**, and start.
+3. *Check:* list the videos without a file and the files without a video. Nothing is deleted automatically.
+
+- **A dump made while the backend was running** can hold the note of an upload that was completed later. A start would delete that file. So before the first start after such a restore, delete the notes `UPLOADING`, and only those.
+- **Only the database is older than the files:** files without a row have no note and stay. Videos deleted since then are in the list again, without a file.
+- A restore brings back what was deleted after the backup. That is what a backup is, and it matters for a promise to delete (Section 17.7).
+
+**In the code.** `VideoFiles` (application layer) becomes the only class that stores and deletes files, and knows the notes. `UploadVideoService` and `VideoDeletionService` use it instead of `VideoFileStorage`, and `VideoContentService` still only reads. The notes are behind a port with a JDBC adapter, like the thumbnails. Lock and identifier are a class of their own in the infrastructure layer. No new dependency, no change of the API. The table for data that the ai-service still has to remove (Section 5.7) stays separate: another receiver, another key, another time.
+
+**Tried with a prototype, not with the backend's code:** 75 starts, each with six uploads and two deletions at once, stopped at any step. Every kind of commit was sometimes unknown: finished, rolled back, or finished only after the next start. Of about 12,700 successful uploads, no video was without a file, and at the end there was no file without a video, no note, no temporary file and no second name. The additional transaction costs about 0.6 ms for each upload (local container).
+
+**Tests that the step needs:** kill the real backend at every moment of the first table, start it again, and find neither an orphan nor a video without a file; a commit that finishes after the restart; every row of the table of unknown commits; an empty database with a full directory, where no file may be deleted; a wrong, a missing and a disappearing storage directory, where the note stays; a second backend on another port; the lock after `SIGKILL`, and that no code opens `.lock` again; a second name before, during and after a deletion; an upload that is active while the recovery works; a file that cannot be deleted at first; a restore from a backup. On macOS and Ubuntu. The tests that share one database between several storage directories have to be changed for the identifier (`tests/e2e`, and the Spring tests of the backend).
 
 ---
 
@@ -2143,7 +2226,7 @@ The pictures are in a table of their own, so listing videos never reads one (a t
 
 - **Order:** the rows first, then the file. One transaction locks the video, deletes its thumbnail (*since step 2.13b*), its ingestion jobs and then the video itself. The file is deleted only after the commit succeeded. The other order could leave a video in the library whose file is gone.
 - **If deleting the file fails,** the video is already gone for the user, so the answer stays `204`. The file remains as an orphan that takes up space, and an error with its storage key is logged. This is the rule of Section 10.4: an orphan file is better than a row without a file.
-- **If the outcome of the commit is unknown,** the file is kept and the answer is an error.
+- **If the outcome of the commit is unknown,** the file is kept and the answer is an error. If the deletion had succeeded, the file stays for good, and the log does not say which one. The same happens if the backend is killed at that moment. Step 2.13c ends both (Section 10.5).
 - **While the video is processed** (its job is `SUBMITTED` or `PROCESSING`) the answer is `409 VIDEO_IN_PROCESSING`. This cannot happen before Phase 2. From Phase 2 on, deleting must also remove the video's index, thumbnail and other derived data (Sections 5.7, 11.1 and 11.2).
 - **No migration.** The service deletes the jobs itself. The foreign key without `ON DELETE` stays, so nothing else can delete a video by accident.
 - **Permanent.** There is no recycle bin. The interface therefore always asks first, and names the video.
