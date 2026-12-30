@@ -468,6 +468,7 @@ The lessons of the interface and of folders are in the steps above. From the bro
 | Stage A1 | `5af7428` | [52764954635](https://github.com/Noamka3/visual-memory/actions/runs/52764954635) |
 | Plan: files without a video (documentation) | `db07a96` | [52768932867](https://github.com/Noamka3/visual-memory/actions/runs/52768932867) |
 | Updates of dependencies | `4d1443e` | [52774209442](https://github.com/Noamka3/visual-memory/actions/runs/52774209442) |
+| 2.13c | `0c759f1` | [52786100763](https://github.com/Noamka3/visual-memory/actions/runs/52786100763) |
 | Correction: cancelled uploads | `8a1a764` | [52300269196](https://github.com/Noamka3/visual-memory/actions/runs/52300269196) |
 
 **Goal:** an uploaded video is processed in the background, and no job is lost or done twice when a service stops. The duration, the thumbnail, the segments and the pictures are real. Speech, on-screen text and embeddings come from stand-ins, *since step 2.11 only in the tests*; the real models are Phase 3.
@@ -497,7 +498,7 @@ The decisions approved with the plan are in ARCHITECTURE.md, Section 5.7. The pl
 | [2.13a](#213a-asking-about-a-job) | Connecting the backend | New calls from the backend to the ai-service: the state of a job and its thumbnail | implemented |
 | [2.13b](#213b-taking-over-the-thumbnail) | Connecting the backend | Storing the thumbnail in the backend, in its database, with migrations `V4` and `V5` | implemented |
 | [A1](#stage-a1-less-of-ffmpeg-for-a-video) | Security, before 2.14 | What ffprobe and ffmpeg may do with a video that nobody has checked. *The stages A1, A2 and B were added on 2026-12-30, after a security research that the developer asked for* | implemented |
-| A2 | Security, before 2.14 | Uploads: how many at once and how much disk space stays free (4 and 5 GB as settings to start with), slow uploads, and listening only on the own computer. | not started |
+| [A2](#stage-a2-what-is-done-and-what-is-left) | Security, before 2.14 | Uploads: how many at once and how much disk space stays free (4 and 5 GB as settings to start with), slow uploads, and listening only on the own computer. *Two smaller requirements were built with step 2.13c* | not started, none of the four named here |
 | [2.13c](#213c-one-backend-and-no-temporary-files-left) | Connecting the backend, before A2 | One backend for each storage directory (a lock), and removing the temporary files that a crash or a power cut left behind (ARCHITECTURE §10.5) | implemented |
 | [2.13d](#files-that-no-video-refers-to-research-and-plan) | Connecting the backend, before A2 | No file without a video: a note in the database before every upload and with every deletion, recovery at the start, and an identifier that ties the database to its storage directory (migration `V6`, ARCHITECTURE §10.5). *Added on 2026-12-30 by the developer* | planned |
 | B | Security, before 2.14 | Decoding in a container without rights, secrets and network. **Must:** no access to other videos or to the Docker socket, limits by the system, everything it returns is untrusted, recovery when it or the service is killed. To be compared first: one container that stays, or a new one for each video | not started |
@@ -767,7 +768,7 @@ The design is in ARCHITECTURE §6.2, "What ffprobe and ffmpeg may do with a vide
 
 The first part of the plan "Files that no video refers to" (ARCHITECTURE §10.5). `VideoStorageLock` and `StorageDirectories` in `video.infrastructure`. No migration, no new dependency, no new setting.
 
-- **Changed order, decided with the developer:** this and step 2.13d come before stage A2. The plan was ready, and A2 needs both parts of this step: it counts the free disk space, which leftovers take away.
+- **Changed order, decided with the developer:** this and step 2.13d come before stage A2. The plan was ready, and A2 builds on it: leftovers would take away the disk space that A2 is to keep free.
 - **Changed place:** Tomcat receives uploads in `.requests/` in the storage directory. The copies of a crash were in a directory with another name at every start, so a clean-up could not have found them.
 - **No rule about the age of a file.** With the lock, and before the web server starts, no temporary file can be in use. End-to-end tests check this order in the log, for both directories.
 - **The tests against the jar of the previous version:** all five new end-to-end tests fail there, and pass with this step.
@@ -799,6 +800,24 @@ Asked for by the developer on 2026-12-30. Research and planning only: nothing is
 - **Asked for by the developer:** a wrong or missing storage directory must not remove a note, and a single backend must not depend on the port. The answer is an identifier and a lock, two small files.
 - **Changed while planning:** first this was to be a part of step 2.18, together with the table for the ai-service. The two turned out to be separate, so there was no reason to wait. The first idea also kept a row locked while a file was deleted; with two states, no connection is held.
 - **Lesson:** the lock of a file is lost if the same process opens and closes that file again. Seen only because the prototype tried it.
+
+#### Stage A2: what is done and what is left
+
+Compared with the code on 2026-12-30, after step 2.13c (`0c759f1`).
+
+| Requirement | State | Today |
+|---|---|---|
+| Temporary files of requests are found and removed | **done** in 2.13c | removed at the next start (ARCHITECTURE §10.5) |
+| One backend for each storage directory | **done** in 2.13c | a second one does not start |
+| **Limit of uploads at once** (4 to start with, a setting) | **open** | no limit |
+| **Reserve of free disk space** (5 GB to start with, a setting), also with several uploads at once | **open** | the backend never asks for the free space. Only the evidence files of the ai-service keep a reserve |
+| **Protection against slow uploads** | **open** | every upload keeps one of Tomcat's threads (200 by default) until it has arrived. In the security research, 210 slow uploads blocked the whole backend |
+| **Listening only on the own computer** | **open** | `server.address` is not set, so the backend listens on all networks of the computer, without any login. Until this is built, do not run it in a network that others use |
+| Limits are checked before the expensive work | **open** | only the size is limited while the request arrives; there is nothing to check yet for the limits above |
+| The other parts of the API still answer while uploads are at their limit | **open** | follows from the limits above, and needs a test of its own |
+
+- Both copies of an upload are on the disk of the storage directory since step 2.13c. The reserve therefore has to count an upload **twice**, and only one disk has to be asked.
+- The clean-up at the start does not replace the reserve: nothing is removed while the backend runs.
 
 #### Upload security review
 

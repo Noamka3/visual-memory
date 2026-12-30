@@ -1901,7 +1901,7 @@ The service checks the size again while storing (Section 10.4).
 - *Protocol-level errors* (invalid request line, an undecodable path such as `/%zz`, oversized headers) are answered by Tomcat before Spring runs, with Tomcat's own HTML error page, not a problem detail. In the second review's probes (`/%zz…`, a garbage request line, a 20 KB header, an unsupported `Expect`) the page contained only the status line, no request values; this is not covered by a test.
 - *A failure after the response was committed* cannot change the status already sent.
 
-**Not ready for public exposure.** There is no authentication, authorization or rate limiting yet. An upload temporarily needs up to twice its size on disk: Tomcat's temporary part file plus the stored copy. The API must stay on a trusted network (local development) until these are added.
+**Not ready for public exposure.** There is no authentication, authorization or rate limiting yet. An upload temporarily needs up to twice its size on disk: Tomcat's temporary part file plus the stored copy. The API must stay on a trusted network (local development) until these are added. The backend listens on all networks of the computer (`server.address` is not set), and neither the number of uploads at once, nor slow uploads, nor the free disk space are limited; that is stage A2 ([PROCESS.md](PROCESS.md#stage-a2-what-is-done-and-what-is-left)).
 
 ### 11.6 Catalog endpoints (backend)
 
