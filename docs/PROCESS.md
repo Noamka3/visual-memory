@@ -469,6 +469,8 @@ The lessons of the interface and of folders are in the steps above. From the bro
 | Plan: files without a video (documentation) | `db07a96` | [52768932867](https://github.com/Noamka3/visual-memory/actions/runs/52768932867) |
 | Updates of dependencies | `4d1443e` | [52774209442](https://github.com/Noamka3/visual-memory/actions/runs/52774209442) |
 | 2.13c | `0c759f1` | [52786100763](https://github.com/Noamka3/visual-memory/actions/runs/52786100763) |
+| A2 compared with the code (documentation) | `d5619cb` | [52789601890](https://github.com/Noamka3/visual-memory/actions/runs/52789601890) |
+| FastAPI 0.168.4 (Dependabot, pull request 2) | `555ba46` | [52799377770](https://github.com/Noamka3/visual-memory/actions/runs/52799377770) |
 | Correction: cancelled uploads | `8a1a764` | [52300269196](https://github.com/Noamka3/visual-memory/actions/runs/52300269196) |
 
 **Goal:** an uploaded video is processed in the background, and no job is lost or done twice when a service stops. The duration, the thumbnail, the segments and the pictures are real. Speech, on-screen text and embeddings come from stand-ins, *since step 2.11 only in the tests*; the real models are Phase 3.
@@ -498,7 +500,7 @@ The decisions approved with the plan are in ARCHITECTURE.md, Section 5.7. The pl
 | [2.13a](#213a-asking-about-a-job) | Connecting the backend | New calls from the backend to the ai-service: the state of a job and its thumbnail | implemented |
 | [2.13b](#213b-taking-over-the-thumbnail) | Connecting the backend | Storing the thumbnail in the backend, in its database, with migrations `V4` and `V5` | implemented |
 | [A1](#stage-a1-less-of-ffmpeg-for-a-video) | Security, before 2.14 | What ffprobe and ffmpeg may do with a video that nobody has checked. *The stages A1, A2 and B were added on 2026-12-30, after a security research that the developer asked for* | implemented |
-| [A2](#stage-a2-what-is-done-and-what-is-left) | Security, before 2.14 | Uploads: how many at once and how much disk space stays free (4 and 5 GB as settings to start with), slow uploads, and listening only on the own computer. *Two smaller requirements were built with step 2.13c* | not started, none of the four named here |
+| [A2](#stage-a2-what-is-done-and-what-is-left) | Security, before 2.14 | Uploads: how many at once and how much disk space stays free (4 and 5 GB as settings to start with), slow uploads, and listening only on the own computer. *Two smaller requirements were built with step 2.13c* | listening only on the own computer: implemented; the other three: not started |
 | [2.13c](#213c-one-backend-and-no-temporary-files-left) | Connecting the backend, before A2 | One backend for each storage directory (a lock), and removing the temporary files that a crash or a power cut left behind (ARCHITECTURE §10.5) | implemented |
 | [2.13d](#files-that-no-video-refers-to-research-and-plan) | Connecting the backend, before A2 | No file without a video: a note in the database before every upload and with every deletion, recovery at the start, and an identifier that ties the database to its storage directory (migration `V6`, ARCHITECTURE §10.5). *Added on 2026-12-30 by the developer* | planned |
 | B | Security, before 2.14 | Decoding in a container without rights, secrets and network. **Must:** no access to other videos or to the Docker socket, limits by the system, everything it returns is untrusted, recovery when it or the service is killed. To be compared first: one container that stays, or a new one for each video | not started |
@@ -803,7 +805,7 @@ Asked for by the developer on 2026-12-30. Research and planning only: nothing is
 
 #### Stage A2: what is done and what is left
 
-Compared with the code on 2026-12-30, after step 2.13c (`0c759f1`).
+Compared with the code on 2026-12-30, after step 2.13c (`0c759f1`); the line about the own computer was built afterwards.
 
 | Requirement | State | Today |
 |---|---|---|
@@ -812,12 +814,28 @@ Compared with the code on 2026-12-30, after step 2.13c (`0c759f1`).
 | **Limit of uploads at once** (4 to start with, a setting) | **open** | no limit |
 | **Reserve of free disk space** (5 GB to start with, a setting), also with several uploads at once | **open** | the backend never asks for the free space. Only the evidence files of the ai-service keep a reserve |
 | **Protection against slow uploads** | **open** | every upload keeps one of Tomcat's threads (200 by default) until it has arrived. In the security research, 210 slow uploads blocked the whole backend |
-| **Listening only on the own computer** | **open** | `server.address` is not set, so the backend listens on all networks of the computer, without any login. Until this is built, do not run it in a network that others use |
+| **Listening only on the own computer** | **done** | `server.address=127.0.0.1`; `SERVER_ADDRESS` opens it on purpose, with a warning; an empty value is refused (ARCHITECTURE §11.3) |
+| **Requests for a foreign host name are refused** (DNS rebinding), by the backend and the ai-service | **open**, required | neither checks the `Host` header; see "DNS rebinding" below. Vite does already |
 | Limits are checked before the expensive work | **open** | only the size is limited while the request arrives; there is nothing to check yet for the limits above |
 | The other parts of the API still answer while uploads are at their limit | **open** | follows from the limits above, and needs a test of its own |
 
 - Both copies of an upload are on the disk of the storage directory since step 2.13c. The reserve therefore has to count an upload **twice**, and only one disk has to be asked.
+- **Found while building "only the own computer":** an empty `SERVER_ADDRESS` opened the backend to every network. The end-to-end tests had set the address themselves, so they could never have noticed what the default does; they use the default now.
 - The clean-up at the start does not replace the reserve: nothing is removed while the backend runs.
+
+#### DNS rebinding: what was tried
+
+A website can let its own name point to `127.0.0.1` after its page was loaded. To the browser, the local service then belongs to that website. Tried on 2026-12-30 with throwaway services, a hostile page and Playwright's Chromium 161. Research only, nothing is built.
+
+| Who asks | Backend | ai-service | Vite (development and preview) |
+|---|---|---|---|
+| An ordinary hostile website | reading: the browser hides the answer (no CORS headers). Changing: refused (`CrossSiteRequestFilter`, or the browser's question beforehand) | the same: adding a job fails at the browser's question beforehand | reading and deleting fail |
+| Rebinding, with Chromium's own protection (Local Network Access) | stopped by the browser | stopped by the browser | stopped by the browser |
+| **Rebinding, without that protection** | **reading works: the list of videos and the videos themselves.** Changing is refused with `403` | **reading works, and so does adding a job** | refused with `403`, because of the foreign name |
+
+- **Three separate things:** *CORS* decides whether another website may read an answer; the backend sends no such headers, which is right. *CSRF* is a change on behalf of the user; `CrossSiteRequestFilter` stops it, also with rebinding, because the browser sends `Origin` but no `Sec-Fetch-Site` for such a page. *Rebinding* makes the hostile page the same origin, so neither rule applies to reading. Only the name in `Host` gives it away.
+- **The browser's protection is no replacement:** it is new, asks the user, and not every browser has it.
+- **Lesson:** Playwright answers the browser's question beforehand (preflight) itself when a page's requests are intercepted. A first run therefore showed an attack that does not exist. The hostile page has to come from a real server.
 
 #### Upload security review
 

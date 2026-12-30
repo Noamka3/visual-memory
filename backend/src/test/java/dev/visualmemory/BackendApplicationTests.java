@@ -6,10 +6,12 @@ import dev.visualmemory.support.TestcontainersConfiguration;
 import dev.visualmemory.support.UnreachableAiServiceConfiguration;
 import dev.visualmemory.video.infrastructure.VideoStorageProperties;
 import jakarta.servlet.MultipartConfigElement;
+import java.net.InetAddress;
 import java.nio.file.Path;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.web.server.autoconfigure.ServerProperties;
 import org.springframework.context.annotation.Import;
 
 @SpringBootTest
@@ -21,6 +23,9 @@ class BackendApplicationTests {
 
     @Autowired
     private MultipartConfigElement multipartConfig;
+
+    @Autowired
+    private ServerProperties server;
 
     @Test
     void contextLoads() {
@@ -35,6 +40,12 @@ class BackendApplicationTests {
 
         assertThat(storageRoot.getParent()).isEqualTo(temporaryRoot);
         assertThat(storageRoot.getFileName().toString()).matches("[0-9a-f-]{36}");
+    }
+
+    /** The backend has no login, so without a setting only this computer may reach it. */
+    @Test
+    void listensOnlyOnThisComputerByDefault() {
+        assertThat(server.getAddress()).isNotNull().matches(InetAddress::isLoopbackAddress, "is a loopback address");
     }
 
     /** The application's only multipart configuration is the one derived from the 1GB upload limit. */

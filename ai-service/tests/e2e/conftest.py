@@ -384,8 +384,11 @@ def backend_jar(
     storage_dir: Path,
     log_path: Path,
     jvm_options: tuple[str, ...] = (),
+    environment: dict[str, str] | None = None,
 ) -> Iterator[RunningService]:
     """The packaged backend jar on a free port, with the given storage directory and JVM options.
+
+    No address is given, so every end-to-end test uses the backend's own default: this computer only.
 
     It is handed over only after require_isolation has passed, so no request of a test reaches a
     backend that writes anywhere else.
@@ -401,13 +404,13 @@ def backend_jar(
         "AI_SERVICE_BASE_URL": f"http://127.0.0.1:{ai_service_port}",
         "VIDEO_STORAGE_DIR": str(storage_dir),
     }
+    env |= environment or {}
     command = [
         find_java(),
         *jvm_options,
         "-jar",
         str(find_backend_jar()),
         f"--server.port={port}",
-        "--server.address=127.0.0.1",
         # Names this launch's database sessions, so that they can be told from those of any other jar.
         f"--spring.datasource.hikari.data-source-properties.ApplicationName={session_name}",
     ]
