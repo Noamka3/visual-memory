@@ -39,6 +39,7 @@ from app.jobs.worker import IndexJobWorker
 from app.main import create_app
 from app.repositories.index_job_repository import IndexJobRepository
 from app.repositories.thumbnail_repository import ThumbnailRepository
+from tests.conftest import THIS_COMPUTER
 from tests.indexing.media import PICTURE, ffmpeg, make_silent_video, make_webm_with
 from tests.integration.conftest import IsolatedDatabase
 from tests.integration.worker_helpers import SHORT_WAIT, add_job, stored, wait_until
@@ -55,7 +56,7 @@ def storage(tmp_path: Path) -> Path:
 @contextmanager
 def running_service(database: IsolatedDatabase, storage: Path, **settings: object) -> Iterator[TestClient]:
     all_settings = {"worker_enabled": True, "worker_idle_seconds": SHORT_WAIT, "video_storage_dir": storage, **settings}
-    with TestClient(create_app(database.ai_settings(**all_settings))) as client:
+    with TestClient(create_app(database.ai_settings(**all_settings)), base_url=THIS_COMPUTER) as client:
         yield client
 
 

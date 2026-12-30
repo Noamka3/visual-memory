@@ -16,6 +16,7 @@ from app.db.models import ThumbnailRow
 from app.indexing.thumbnail_maker import MAX_JPEG_BYTES
 from app.main import create_app
 from app.repositories.thumbnail_repository import ThumbnailRepository
+from tests.conftest import THIS_COMPUTER
 from tests.integration.conftest import IsolatedDatabase
 
 pytestmark = pytest.mark.integration
@@ -23,7 +24,7 @@ pytestmark = pytest.mark.integration
 
 @pytest.fixture
 def client(migrated_database: IsolatedDatabase, admin_engine: Engine) -> Iterator[TestClient]:
-    with TestClient(create_app(migrated_database.ai_settings())) as test_client:
+    with TestClient(create_app(migrated_database.ai_settings()), base_url=THIS_COMPUTER) as test_client:
         yield test_client
     with admin_engine.begin() as connection:
         connection.execute(text("DELETE FROM retrieval.index_jobs"))

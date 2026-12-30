@@ -4,52 +4,19 @@ Run with ``uv run pytest -m e2e`` after building the backend jar (see docs/TESTI
 of every screen are covered by the frontend's own tests; here only the whole chain is checked.
 """
 
-import shutil
-import subprocess
 from collections.abc import Iterator
 from pathlib import Path
-from tempfile import TemporaryDirectory
 
 import pytest
 from playwright.sync_api import Page, expect, sync_playwright
 
-from tests.conftest import unused_local_port
-from tests.e2e.conftest import REPOSITORY_DIR, RunningService, base_environment, running, secrets_of, wait_until_up
+from tests.e2e.conftest import RunningService
 from tests.e2e.video_api import MP4_HEADER, get, multipart, upload
-from tests.integration.conftest import IsolatedDatabase
 
 pytestmark = pytest.mark.e2e
 
-FRONTEND_DIR = REPOSITORY_DIR / "frontend"
-VITE = FRONTEND_DIR / "node_modules" / "vite" / "bin" / "vite.js"
-FRONTEND_STARTUP_SECONDS = 30
 # WebM, because Playwright's Chromium cannot play MP4. Four seconds of a test picture.
 LECTURE = Path(__file__).parent / "files" / "lecture.webm"
-
-
-@pytest.fixture(scope="module")
-def frontend_url(
-    backend: RunningService, isolated_database: IsolatedDatabase, tmp_path_factory: pytest.TempPathFactory
-) -> Iterator[str]:
-    """The frontend of this checkout, built into a temporary directory and served in front of the backend."""
-    node = shutil.which("node")
-    if node is None or not VITE.is_file():
-        pytest.fail("Node.js and the frontend's packages are required: run 'npm ci' in frontend/")
-    port = unused_local_port()
-    url = f"http://127.0.0.1:{port}"
-    vite = [node, str(VITE)]
-    # Not in pytest's directory: CI searches that for credentials, and minified code can look like one.
-    with TemporaryDirectory() as site:
-        subprocess.run([*vite, "build", "--outDir", site], cwd=FRONTEND_DIR, env=base_environment(), check=True)
-        with running(
-            [*vite, "preview", "--outDir", site, "--port", str(port)],
-            cwd=FRONTEND_DIR,
-            env=base_environment() | {"BACKEND_URL": backend.base_url},
-            log_path=tmp_path_factory.mktemp("frontend") / "frontend.log",
-            secrets=secrets_of(isolated_database),
-        ) as process:
-            wait_until_up(url, FRONTEND_STARTUP_SECONDS, process)
-            yield url
 
 
 @pytest.fixture

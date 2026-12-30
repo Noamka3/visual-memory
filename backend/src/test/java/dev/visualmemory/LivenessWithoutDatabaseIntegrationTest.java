@@ -5,6 +5,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import dev.visualmemory.support.MockMvcHostConfiguration;
 import dev.visualmemory.support.TestcontainersConfiguration;
 import dev.visualmemory.support.UnreachableAiServiceConfiguration;
 import java.time.Duration;
@@ -29,7 +30,8 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
     "spring.datasource.hikari.validation-timeout=500"
 })
 @AutoConfigureMockMvc
-@Import({TestcontainersConfiguration.class, UnreachableAiServiceConfiguration.class})
+@Import({TestcontainersConfiguration.class, UnreachableAiServiceConfiguration.class,
+        MockMvcHostConfiguration.class})
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 class LivenessWithoutDatabaseIntegrationTest {
 

@@ -1,13 +1,17 @@
 package dev.visualmemory.video.infrastructure;
 
 import dev.visualmemory.video.application.VideoUploadValidator;
+import jakarta.servlet.DispatcherType;
 import jakarta.servlet.MultipartConfigElement;
+import jakarta.servlet.http.HttpServletRequest;
 import java.nio.file.Path;
 import java.util.regex.Pattern;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.util.unit.DataSize;
+import org.springframework.web.multipart.MultipartResolver;
+import org.springframework.web.multipart.support.StandardServletMultipartResolver;
 
 /**
  * Wires the upload validator and derives the servlet multipart limits from the upload limit
@@ -27,7 +31,7 @@ import org.springframework.util.unit.DataSize;
  *
  * <p>Spring Boot's auto-configuration creates its own {@link MultipartConfigElement} only when none
  * is defined, so this one replaces it and the {@code spring.servlet.multipart.*} size properties
- * are not used. The multipart resolver itself still comes from the auto-configuration.
+ * are not used.
  */
 @Configuration(proxyBeanMethods = false)
 @EnableConfigurationProperties(VideoUploadProperties.class)
@@ -42,6 +46,26 @@ public class VideoUploadConfiguration {
     @Bean
     VideoUploadValidator videoUploadValidator() {
         return new VideoUploadValidator();
+    }
+
+    /** Named as Spring MVC looks for it; Spring Boot then does not create its own. */
+    @Bean
+    MultipartResolver multipartResolver() {
+        return new RequestsOnlyMultipartResolver();
+    }
+
+    /**
+     * Receives the body of an upload for the request itself, and never for its error page. A request that
+     * was refused already (another website, a foreign host name, a path that Tomcat does not serve) goes to
+     * the error page with its body still unread. By default Spring would receive it there completely, so any
+     * website could fill the disk with uploads that are refused only at their end.
+     */
+    private static final class RequestsOnlyMultipartResolver extends StandardServletMultipartResolver {
+
+        @Override
+        public boolean isMultipart(HttpServletRequest request) {
+            return request.getDispatcherType() != DispatcherType.ERROR && super.isMultipart(request);
+        }
     }
 
     @Bean

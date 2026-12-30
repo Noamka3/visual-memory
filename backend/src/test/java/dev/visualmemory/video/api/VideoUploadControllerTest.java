@@ -18,6 +18,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import dev.visualmemory.ingestion.domain.JobId;
 import dev.visualmemory.support.LogEvents;
+import dev.visualmemory.support.MockMvcHostConfiguration;
 import dev.visualmemory.video.application.UploadVideoService;
 import dev.visualmemory.video.application.UploadedVideo;
 import dev.visualmemory.video.application.VideoFileTooLargeException;
@@ -49,6 +50,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
+import org.springframework.context.annotation.Import;
 import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.orm.jpa.JpaSystemException;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -70,6 +72,7 @@ import org.springframework.web.multipart.MultipartException;
  * Multipart parsing and size limits need a real server: see {@code VideoUploadHttpTest}.
  */
 @WebMvcTest(VideoUploadController.class)
+@Import(MockMvcHostConfiguration.class)
 @ExtendWith(OutputCaptureExtension.class)
 class VideoUploadControllerTest {
 
@@ -266,6 +269,7 @@ class VideoUploadControllerTest {
             request.setMethod("POST");
             request.setRequestURI(ROUTE);
             request.setContentType("multipart/form-data; boundary=abc");
+            request.addHeader("Host", "localhost");
             return request;
         };
     }

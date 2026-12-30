@@ -6,6 +6,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.sun.net.httpserver.HttpHandler;
 import dev.visualmemory.support.AiServiceStub;
+import dev.visualmemory.support.MockMvcHostConfiguration;
 import dev.visualmemory.support.TestcontainersConfiguration;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.AfterAll;
@@ -21,7 +22,7 @@ import org.springframework.test.web.servlet.MockMvc;
 /** The wired backend against a real HTTP stub of the ai-service, through the production client. */
 @SpringBootTest
 @AutoConfigureMockMvc
-@Import(TestcontainersConfiguration.class)
+@Import({TestcontainersConfiguration.class, MockMvcHostConfiguration.class})
 class AiServiceHealthIntegrationTest {
 
     private static final AtomicReference<HttpHandler> READINESS = new AtomicReference<>();

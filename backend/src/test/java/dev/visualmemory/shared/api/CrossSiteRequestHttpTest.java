@@ -46,7 +46,8 @@ class CrossSiteRequestHttpTest {
         assertThat(response.statusCode()).as(response.body()).isEqualTo(403);
         assertThat(response.headers().firstValue("Content-Type")).contains("application/problem+json");
         assertThat(response.headers().firstValue("X-Request-ID").orElseThrow()).matches(LogEvents.REQUEST_ID);
-        assertThat(response.body()).contains("\"code\":\"FORBIDDEN\"");
+        assertThat(response.body()).isEqualTo("{\"detail\":\"Forbidden.\",\"instance\":\"about:blank\","
+                + "\"status\":403,\"title\":\"Forbidden\",\"code\":\"FORBIDDEN\"}");
         assertThat(storedFolders()).isZero();
     }
 

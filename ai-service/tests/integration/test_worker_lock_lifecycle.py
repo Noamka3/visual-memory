@@ -19,7 +19,7 @@ from app.jobs.index_job import IndexJob
 from app.jobs.single_worker_lock import AnotherWorkerIsRunningError, create_single_worker_lock
 from app.jobs.worker import IndexJobWorker
 from app.main import create_app
-from tests.conftest import unused_local_port
+from tests.conftest import THIS_COMPUTER, unused_local_port
 from tests.integration.conftest import DATABASE_NAME, SERVICE_ROOT, IsolatedDatabase
 from tests.integration.worker_helpers import TEST_LIMIT_SECONDS, add_job, wait_until
 
@@ -121,7 +121,7 @@ def test_the_lock_is_kept_while_a_job_outlives_the_shutdown(
     add_job(sessions)
     application = create_app(migrated_database.ai_settings(worker_enabled=True))
     try:
-        with TestClient(application):
+        with TestClient(application, base_url=THIS_COMPUTER):
             assert has_started.wait(TEST_LIMIT_SECONDS)
 
         assert not lock_is_free(migrated_database)

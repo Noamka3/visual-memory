@@ -500,7 +500,7 @@ The decisions approved with the plan are in ARCHITECTURE.md, Section 5.7. The pl
 | [2.13a](#213a-asking-about-a-job) | Connecting the backend | New calls from the backend to the ai-service: the state of a job and its thumbnail | implemented |
 | [2.13b](#213b-taking-over-the-thumbnail) | Connecting the backend | Storing the thumbnail in the backend, in its database, with migrations `V4` and `V5` | implemented |
 | [A1](#stage-a1-less-of-ffmpeg-for-a-video) | Security, before 2.14 | What ffprobe and ffmpeg may do with a video that nobody has checked. *The stages A1, A2 and B were added on 2026-12-30, after a security research that the developer asked for* | implemented |
-| [A2](#stage-a2-what-is-done-and-what-is-left) | Security, before 2.14 | Uploads: how many at once and how much disk space stays free (4 and 5 GB as settings to start with), slow uploads, and listening only on the own computer. *Two smaller requirements were built with step 2.13c* | listening only on the own computer: implemented; the other three: not started |
+| [A2](#stage-a2-what-is-done-and-what-is-left) | Security, before 2.14 | Uploads: how many at once and how much disk space stays free (4 and 5 GB as settings to start with), slow uploads, and listening only on the own computer. *Two smaller requirements were built with step 2.13c* | listening only on the own computer, and refusing foreign host names: implemented; the other three: not started |
 | [2.13c](#213c-one-backend-and-no-temporary-files-left) | Connecting the backend, before A2 | One backend for each storage directory (a lock), and removing the temporary files that a crash or a power cut left behind (ARCHITECTURE §10.5) | implemented |
 | [2.13d](#files-that-no-video-refers-to-research-and-plan) | Connecting the backend, before A2 | No file without a video: a note in the database before every upload and with every deletion, recovery at the start, and an identifier that ties the database to its storage directory (migration `V6`, ARCHITECTURE §10.5). *Added on 2026-12-30 by the developer* | planned |
 | B | Security, before 2.14 | Decoding in a container without rights, secrets and network. **Must:** no access to other videos or to the Docker socket, limits by the system, everything it returns is untrusted, recovery when it or the service is killed. To be compared first: one container that stays, or a new one for each video | not started |
@@ -813,9 +813,9 @@ Compared with the code on 2026-12-30, after step 2.13c (`0c759f1`); the line abo
 | One backend for each storage directory | **done** in 2.13c | a second one does not start |
 | **Limit of uploads at once** (4 to start with, a setting) | **open** | no limit |
 | **Reserve of free disk space** (5 GB to start with, a setting), also with several uploads at once | **open** | the backend never asks for the free space. Only the evidence files of the ai-service keep a reserve |
-| **Protection against slow uploads** | **open** | every upload keeps one of Tomcat's threads (200 by default) until it has arrived. In the security research, 210 slow uploads blocked the whole backend |
+| **Protection against slow uploads** | **open** | every upload keeps one of Tomcat's threads (200 by default) until it has arrived. Also a refused one: a client that sends only the beginning and stays connected keeps the thread for about 60 s after its answer. In the security research, 210 slow uploads blocked the whole backend |
 | **Listening only on the own computer** | **done** | `server.address=127.0.0.1`; `SERVER_ADDRESS` opens it on purpose, with a warning; an empty value is refused (ARCHITECTURE §11.3) |
-| **Requests for a foreign host name are refused** (DNS rebinding), by the backend and the ai-service | **open**, required | neither checks the `Host` header; see "DNS rebinding" below. Vite does already |
+| **Requests for a foreign host name are refused** (DNS rebinding), by the backend and the ai-service | **done** | `AllowedHostFilter` and `TrustedHostMiddleware` (ARCHITECTURE §11.3); see "DNS rebinding" below. Vite did already |
 | Limits are checked before the expensive work | **open** | only the size is limited while the request arrives; there is nothing to check yet for the limits above |
 | The other parts of the API still answer while uploads are at their limit | **open** | follows from the limits above, and needs a test of its own |
 
@@ -825,7 +825,7 @@ Compared with the code on 2026-12-30, after step 2.13c (`0c759f1`); the line abo
 
 #### DNS rebinding: what was tried
 
-A website can let its own name point to `127.0.0.1` after its page was loaded. To the browser, the local service then belongs to that website. Tried on 2026-12-30 with throwaway services, a hostile page and Playwright's Chromium 161. Research only, nothing is built.
+A website can let its own name point to `127.0.0.1` after its page was loaded. To the browser, the local service then belongs to that website. Tried on 2026-12-30 with throwaway services, a hostile page and Playwright's Chromium 161. The table shows the state **before** the protection was built. Afterwards every request of the last line got `400` from both services, and the other lines did not change.
 
 | Who asks | Backend | ai-service | Vite (development and preview) |
 |---|---|---|---|
@@ -834,6 +834,11 @@ A website can let its own name point to `127.0.0.1` after its page was loaded. T
 | **Rebinding, without that protection** | **reading works: the list of videos and the videos themselves.** Changing is refused with `403` | **reading works, and so does adding a job** | refused with `403`, because of the foreign name |
 
 - **Three separate things:** *CORS* decides whether another website may read an answer; the backend sends no such headers, which is right. *CSRF* is a change on behalf of the user; `CrossSiteRequestFilter` stops it, also with rebinding, because the browser sends `Origin` but no `Sec-Fetch-Site` for such a page. *Rebinding* makes the hostile page the same origin, so neither rule applies to reading. Only the name in `Host` gives it away.
+- **Built:** one small filter in the backend, and in the ai-service the middleware that Starlette already brings. *Not chosen:* Spring Security has the same check, but would bring a whole system for logins; it is worth another look when there are users.
+- **Found while building:** Tomcat answered an empty `Host`, and a request of HTTP/1.0 without any. Starlette's middleware redirects `example.org` to `www.example.org` if only the latter is allowed; that is switched off.
+- **Found by the independent review, older than this step:** a refused upload was first received completely, up to 1 GB, and only then answered. The refusal went to the error page, and on the way there Spring received the body. Any website could trigger it through `CrossSiteRequestFilter`. *The first correction* let both filters answer by themselves; the second review showed the same through `/WEB-INF/x`, a path that Tomcat refuses before any filter. *Now* the multipart resolver ignores the error page, which is the one place that all these ways share. A test sends only the beginning of an upload and expects the answer.
+- **Lesson:** correct the cause and not the place where it was seen. The correction of the cause was also the smaller one.
+- **Tests that had to change:** MockMvc and Starlette's `TestClient` do not send one of our names by themselves. They do now; the check was not loosened for them.
 - **The browser's protection is no replacement:** it is new, asks the user, and not every browser has it.
 - **Lesson:** Playwright answers the browser's question beforehand (preflight) itself when a page's requests are intercepted. A first run therefore showed an attack that does not exist. The hostile page has to come from a real server.
 

@@ -18,6 +18,7 @@ import dev.visualmemory.ingestion.domain.IngestionJob;
 import dev.visualmemory.ingestion.domain.JobId;
 import dev.visualmemory.ingestion.domain.JobStatus;
 import dev.visualmemory.support.LogEvents;
+import dev.visualmemory.support.MockMvcHostConfiguration;
 import dev.visualmemory.video.application.VideoCatalogService;
 import dev.visualmemory.video.application.VideoDetails;
 import dev.visualmemory.video.application.VideoNotFoundException;
@@ -45,6 +46,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
+import org.springframework.context.annotation.Import;
 import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.dao.InvalidDataAccessApiUsageException;
@@ -65,6 +67,7 @@ import tools.jackson.databind.ObjectMapper;
  * {@code VideoCatalogHttpTest}.
  */
 @WebMvcTest(VideoCatalogController.class)
+@Import(MockMvcHostConfiguration.class)
 @ExtendWith(OutputCaptureExtension.class)
 class VideoCatalogControllerTest {
 
@@ -150,12 +153,19 @@ class VideoCatalogControllerTest {
     }
 
     @Test
+    void aForeignHostNameNeverReachesTheCatalog() throws Exception {
+        mvc.perform(get(DETAILS).header("Host", "evil.example")).andExpect(status().isBadRequest());
+
+        verifyNoInteractions(catalog);
+    }
+
+    @Test
     void showsAVideoWithItsPlaybackUrlAndOnlyTheIdAndStatusOfItsLatestJob() throws Exception {
         IngestionJob job = new IngestionJob(JobId.newId(), VIDEO.id(), JobStatus.FAILED, 7, null, MARKER,
                 CREATED.plusSeconds(5), CREATED, CREATED.plusSeconds(9));
         when(catalog.details(VIDEO.id())).thenReturn(new VideoDetails(VIDEO, job));
 
-        String body = mvc.perform(get(DETAILS).header("Host", "evil.example").header("X-Forwarded-Host", "evil.example")
+        String body = mvc.perform(get(DETAILS).header("Host", "127.0.0.1:9").header("X-Forwarded-Host", "evil.example")
                         .header("X-Forwarded-Proto", "https").header("X-Forwarded-Prefix", "/evil"))
                 .andExpect(status().isOk())
                 .andExpect(header().string("Content-Type", MediaType.APPLICATION_JSON_VALUE))

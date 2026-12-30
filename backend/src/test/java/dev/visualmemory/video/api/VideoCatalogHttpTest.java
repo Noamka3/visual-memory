@@ -472,14 +472,21 @@ class VideoCatalogHttpTest {
         void urlsInResponsesNeverComeFromRequestHeaders() throws Exception {
             UUID video = insertVideo("host", BASE);
 
-            RawResponse response = raw("GET", LIST + "/" + video, "Host: evil.example",
+            RawResponse refused = raw("GET", LIST + "/" + video, "Host: evil.example");
+            assertThat(refused.status()).isEqualTo(400);
+            assertThat(refused.head() + refused.body()).doesNotContain("evil").doesNotContain(video.toString());
+            assertThat(refused.head()).as("the refusal can be found in the log").contains("X-Request-ID: ");
+            assertThat(raw("DELETE", LIST + "/" + video, "Host: evil.example", "Sec-Fetch-Site: cross-site").status())
+                    .as("the host is checked before anything else").isEqualTo(400);
+
+            RawResponse response = raw("GET", LIST + "/" + video, "Host: 127.0.0.1:9",
                     "X-Forwarded-Host: evil.example", "X-Forwarded-Proto: https", "X-Forwarded-Prefix: /evil",
                     "Forwarded: host=evil.example;proto=https");
 
             assertThat(response.status()).isEqualTo(200);
             assertThat(json.readTree(response.body()).get("playbackUrl").asString())
                     .isEqualTo("/api/v1/videos/" + video + "/content");
-            assertThat(response.head() + response.body()).doesNotContain("evil");
+            assertThat(response.head() + response.body()).doesNotContain("evil").doesNotContain("127.0.0.1");
         }
     }
 

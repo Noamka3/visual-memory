@@ -1,14 +1,19 @@
+import re
+from collections.abc import Iterable
 from pathlib import Path
-from typing import Literal, Self
+from typing import Annotated, Literal, Self
 
 from pydantic import Field, SecretStr, field_validator, model_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 from app.indexing.segmentation import check_segment_settings
 
 # psycopg reads a connect timeout of 0 or less as "no timeout" (it then waits up to 130 s) and
 # raises 1 to 2, so 2 is the smallest value that means what it says.
 MIN_CONNECT_TIMEOUT_SECONDS = 2
+
+# A name, an IPv4 address, or an IPv6 address in brackets. No port and no wildcard.
+HOST_NAME = re.compile(r"[a-z0-9.-]+|\[[0-9a-f:.]+\]")
 
 
 class Settings(BaseSettings):
@@ -29,6 +34,10 @@ class Settings(BaseSettings):
 
     service_name: str = "ai-service"
     app_env: Literal["dev", "test"] = "dev"
+
+    # Only requests for these host names are answered, whatever the port. A website could otherwise let its
+    # own name point to this computer (DNS rebinding). Separated by commas; NoDecode, because it is no JSON.
+    ai_service_allowed_hosts: Annotated[tuple[str, ...], NoDecode] = ("localhost", "127.0.0.1", "[::1]")
 
     # Database connection (the service's own role; never the admin).
     # 127.0.0.1 (not "localhost", which may resolve to several addresses) for local development;
@@ -95,6 +104,18 @@ class Settings(BaseSettings):
     db_readiness_timeout_seconds: float = Field(default=3.0, gt=0, le=30)
     db_readiness_statement_timeout_ms: int = Field(default=1000, ge=1, le=30000)
     db_readiness_max_concurrency: int = Field(default=2, ge=1, le=10)
+
+    @field_validator("ai_service_allowed_hosts", mode="before")
+    @classmethod
+    def _allowed_hosts_must_be_host_names(cls, value: str | Iterable[str]) -> tuple[str, ...]:
+        entries = value.split(",") if isinstance(value, str) else value
+        hosts = tuple(str(entry).strip().lower() for entry in entries)
+        if not hosts or not all(HOST_NAME.fullmatch(host) for host in hosts):
+            raise ValueError(
+                "AI_SERVICE_ALLOWED_HOSTS must be a list of host names, separated by commas, "
+                "without ports and wildcards"
+            )
+        return hosts
 
     @field_validator("ai_db_password")
     @classmethod

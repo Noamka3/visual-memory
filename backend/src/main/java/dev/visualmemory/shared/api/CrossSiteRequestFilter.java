@@ -8,7 +8,6 @@ import java.io.IOException;
 import java.util.Set;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
 import org.springframework.http.HttpHeaders;
 import org.springframework.stereotype.Component;
@@ -24,11 +23,11 @@ import org.springframework.web.filter.OncePerRequestFilter;
  * another site. This is not a login: whoever can reach the server directly can still use it.
  */
 @Component
-@Order(CrossSiteRequestFilter.AFTER_REQUEST_ID)
+@Order(CrossSiteRequestFilter.AFTER_HOST_CHECK)
 class CrossSiteRequestFilter extends OncePerRequestFilter {
 
     /** The refusal then carries a request identifier, and the body of the request was not read yet. */
-    static final int AFTER_REQUEST_ID = Ordered.HIGHEST_PRECEDENCE + 1;
+    static final int AFTER_HOST_CHECK = AllowedHostFilter.AFTER_REQUEST_ID + 1;
 
     private static final Logger log = LoggerFactory.getLogger(CrossSiteRequestFilter.class);
     private static final String FETCH_SITE_HEADER = "Sec-Fetch-Site";

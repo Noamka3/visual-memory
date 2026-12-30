@@ -31,6 +31,36 @@ def test_settings_read_values_from_environment(monkeypatch: pytest.MonkeyPatch) 
     assert settings.ai_db_password.get_secret_value() == SECRET
 
 
+def test_only_this_computer_is_an_allowed_host_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AI_DB_PASSWORD", SECRET)
+
+    assert Settings().ai_service_allowed_hosts == ("localhost", "127.0.0.1", "[::1]")
+
+
+def test_allowed_hosts_are_read_as_a_list(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AI_DB_PASSWORD", SECRET)
+    monkeypatch.setenv("AI_SERVICE_ALLOWED_HOSTS", " ai-service , Library.example,[::1]")
+
+    assert Settings().ai_service_allowed_hosts == ("ai-service", "library.example", "[::1]")
+
+
+@pytest.mark.parametrize(
+    "hosts", ["", " ", ",", "localhost,", "*", "*.example", "localhost:8000", "http://localhost", "::1", "a b"]
+)
+def test_a_list_that_does_not_name_hosts_is_rejected(monkeypatch: pytest.MonkeyPatch, hosts: str) -> None:
+    monkeypatch.setenv("AI_DB_PASSWORD", SECRET)
+    monkeypatch.setenv("AI_SERVICE_ALLOWED_HOSTS", hosts)
+
+    with pytest.raises(pydantic.ValidationError, match="AI_SERVICE_ALLOWED_HOSTS must be a list of host names"):
+        Settings()
+
+
+@pytest.mark.parametrize("hosts", [(), ("*",), ("*.example",), ("localhost:8000",), ("localhost", "")])
+def test_a_list_given_in_code_is_checked_too(hosts: tuple[str, ...]) -> None:
+    with pytest.raises(pydantic.ValidationError, match="AI_SERVICE_ALLOWED_HOSTS must be a list of host names"):
+        Settings(ai_db_password=SECRET, ai_service_allowed_hosts=hosts)
+
+
 def test_settings_reject_unknown_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("AI_DB_PASSWORD", SECRET)
     monkeypatch.setenv("APP_ENV", "staging")

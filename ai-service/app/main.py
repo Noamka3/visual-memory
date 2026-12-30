@@ -3,6 +3,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
+from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.api import health, index_jobs
@@ -77,6 +78,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.state.worker = worker
     application.state.index_job_intake = IndexJobIntake(sessions)
     application.state.index_job_reader = IndexJobReader(sessions)
+    # Runs before the routes. Without the redirect, a foreign name is only refused.
+    application.add_middleware(
+        TrustedHostMiddleware, allowed_hosts=resolved_settings.ai_service_allowed_hosts, www_redirect=False
+    )
     install_error_handlers(application)
     application.include_router(health.router)
     application.include_router(index_jobs.router)

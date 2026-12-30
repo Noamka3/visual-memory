@@ -25,6 +25,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from uuid import UUID
 
 import pytest
@@ -51,7 +52,10 @@ AI_SERVICE_DIR = Path(__file__).resolve().parents[2]
 REPOSITORY_DIR = AI_SERVICE_DIR.parent
 BACKEND_TARGET_DIR = REPOSITORY_DIR / "backend" / "target"
 BACKEND_JAR_VARIABLE = "E2E_BACKEND_JAR"
+FRONTEND_DIR = REPOSITORY_DIR / "frontend"
+VITE = FRONTEND_DIR / "node_modules" / "vite" / "bin" / "vite.js"
 BACKEND_STARTUP_SECONDS = 120
+FRONTEND_STARTUP_SECONDS = 30
 AI_SERVICE_STARTUP_SECONDS = 30
 STOP_SECONDS = 15
 POLL_SECONDS = 0.25
@@ -465,3 +469,34 @@ def ai_service(
         base_url = f"http://127.0.0.1:{port}"
         wait_until_up(f"{base_url}/health", AI_SERVICE_STARTUP_SECONDS, process)
         yield RunningService(base_url, log_path, process)
+
+
+def vite_command() -> list[str]:
+    node = shutil.which("node")
+    if node is None or not VITE.is_file():
+        pytest.fail("Node.js and the frontend's packages are required: run 'npm ci' in frontend/")
+    return [node, str(VITE)]
+
+
+@pytest.fixture(scope="module")
+def frontend_url(
+    backend: RunningService,
+    isolated_database: IsolatedDatabase,  # noqa: F811
+    tmp_path_factory: pytest.TempPathFactory,
+) -> Iterator[str]:
+    """The frontend of this checkout, built into a temporary directory and served in front of the backend."""
+    port = unused_local_port()
+    url = f"http://127.0.0.1:{port}"
+    vite = vite_command()
+    # Not in pytest's directory: CI searches that for credentials, and minified code can look like one.
+    with TemporaryDirectory() as site:
+        subprocess.run([*vite, "build", "--outDir", site], cwd=FRONTEND_DIR, env=base_environment(), check=True)
+        with running(
+            [*vite, "preview", "--outDir", site, "--port", str(port)],
+            cwd=FRONTEND_DIR,
+            env=base_environment() | {"BACKEND_URL": backend.base_url},
+            log_path=tmp_path_factory.mktemp("frontend") / "frontend.log",
+            secrets=secrets_of(isolated_database),
+        ) as process:
+            wait_until_up(url, FRONTEND_STARTUP_SECONDS, process)
+            yield url

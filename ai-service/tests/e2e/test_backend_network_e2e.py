@@ -51,9 +51,14 @@ def network_address() -> str:
         return str(probe.getsockname()[0])
 
 
-def is_reachable(service: RunningService, address: str) -> bool:
+def status_from(service: RunningService, address: str) -> int:
     port = urlsplit(service.base_url).port
-    return http_get(f"http://{address}:{port}/actuator/health/liveness", timeout=5).status == 200
+    return http_get(f"http://{address}:{port}/actuator/health/liveness", timeout=5).status
+
+
+def is_reachable(service: RunningService, address: str) -> bool:
+    """Any answer counts, also a refusal: only a backend that listens there can give one."""
+    return status_from(service, address) != 0
 
 
 def warnings_of(service: RunningService) -> list[str]:
@@ -64,8 +69,8 @@ def test_without_a_setting_only_this_computer_reaches_the_backend(
     start_backend: StartBackend, network_address: str
 ) -> None:
     with start_backend({}) as backend:
-        assert is_reachable(backend, "127.0.0.1")
-        assert is_reachable(backend, "localhost")
+        assert status_from(backend, "127.0.0.1") == 200
+        assert status_from(backend, "localhost") == 200
         assert not is_reachable(backend, network_address)
         assert warnings_of(backend) == []
 
@@ -73,8 +78,12 @@ def test_without_a_setting_only_this_computer_reaches_the_backend(
 def test_the_backend_can_be_opened_on_purpose_and_warns(start_backend: StartBackend, network_address: str) -> None:
     """Also shows that the test above would notice an open backend."""
     with start_backend({"SERVER_ADDRESS": "0.0.0.0"}) as backend:
-        assert is_reachable(backend, network_address)
+        assert status_from(backend, network_address) == 400, "reached, but its new name is not allowed yet"
         assert len(warnings_of(backend)) == 1
+
+    allowed_hosts = f"127.0.0.1,{network_address}"
+    with start_backend({"SERVER_ADDRESS": "0.0.0.0", "BACKEND_ALLOWED_HOSTS": allowed_hosts}) as backend:
+        assert status_from(backend, network_address) == 200
 
 
 @pytest.mark.parametrize("lazy", ["false", "true"])

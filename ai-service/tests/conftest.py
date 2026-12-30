@@ -22,8 +22,11 @@ DEVELOPMENT_ENVIRONMENT_VARIABLES = (
     "POSTGRES_USER",
     "POSTGRES_PASSWORD",
     "POSTGRES_DB",
+    "AI_SERVICE_ALLOWED_HOSTS",
 )
 
+# The service answers only requests for its own names, so a test client has to use one of them.
+THIS_COMPUTER = "http://127.0.0.1"
 UNIT_TEST_PASSWORD = "unit-test-placeholder-not-a-real-secret"
 
 
@@ -107,5 +110,5 @@ def settings() -> Settings:
 
 @pytest.fixture
 def client(settings: Settings) -> Iterator[TestClient]:
-    with TestClient(create_app(settings)) as test_client:
+    with TestClient(create_app(settings), base_url=THIS_COMPUTER) as test_client:
         yield test_client

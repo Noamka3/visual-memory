@@ -13,7 +13,7 @@ from app.core.config import Settings
 from app.db.health import DatabaseHealthCheck, create_database_health_check
 from app.jobs.worker import IndexJobWorker
 from app.main import create_app
-from tests.conftest import leaked_secrets
+from tests.conftest import THIS_COMPUTER, leaked_secrets
 from tests.integration.conftest import IsolatedDatabase, random_password
 from tests.integration.stalling_proxy import StallingProxy, stalling_proxy
 from tests.integration.worker_helpers import SHORT_WAIT, wait_until
@@ -48,7 +48,7 @@ def timed_readiness(check: DatabaseHealthCheck) -> tuple[bool, float]:
 
 
 def test_readiness_endpoint_is_up_with_a_reachable_database(settings: Settings) -> None:
-    with TestClient(create_app(settings)) as client:
+    with TestClient(create_app(settings), base_url=THIS_COMPUTER) as client:
         response = client.get("/health/ready")
 
     assert response.status_code == 200
@@ -68,7 +68,7 @@ def test_readiness_says_whether_the_worker_is_alive(
 
     monkeypatch.setattr(IndexJobWorker, "run_once", fail_when_asked)
     settings = migrated_database.ai_settings(worker_enabled=True, worker_idle_seconds=SHORT_WAIT)
-    with TestClient(create_app(settings)) as client:
+    with TestClient(create_app(settings), base_url=THIS_COMPUTER) as client:
         while_it_works = client.get("/health/ready")
         defects.set()
         wait_until(lambda: client.get("/health/ready").status_code == 503)
@@ -86,7 +86,7 @@ def test_readiness_says_whether_the_worker_is_alive(
 def test_readiness_endpoint_stays_up_for_more_requests_than_the_concurrency_limit(settings: Settings) -> None:
     requests = settings.db_readiness_max_concurrency + 1
 
-    with TestClient(create_app(settings)) as client:
+    with TestClient(create_app(settings), base_url=THIS_COMPUTER) as client:
         status_codes = [client.get("/health/ready").status_code for _ in range(requests)]
 
     assert status_codes == [200] * requests
@@ -147,7 +147,7 @@ def test_concurrent_probes_beyond_the_limit_fail_fast(
 def test_readiness_endpoint_reports_down_within_budget_when_the_database_hangs(
     stalled_proxy: StallingProxy, settings: Settings
 ) -> None:
-    with TestClient(create_app(through(stalled_proxy, settings))) as client:
+    with TestClient(create_app(through(stalled_proxy, settings)), base_url=THIS_COMPUTER) as client:
         started = time.monotonic()
         response = client.get("/health/ready")
         elapsed = time.monotonic() - started
@@ -163,7 +163,7 @@ def test_authentication_failure_is_reported_without_credentials(
     wrong_password = random_password()
     wrong = isolated_database.ai_settings(ai_db_password=wrong_password)  # validated: stays a SecretStr
 
-    with caplog.at_level(logging.DEBUG), TestClient(create_app(wrong)) as client:
+    with caplog.at_level(logging.DEBUG), TestClient(create_app(wrong), base_url=THIS_COMPUTER) as client:
         response = client.get("/health/ready")
 
     assert response.status_code == 503
