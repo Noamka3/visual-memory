@@ -14,6 +14,7 @@ import dev.visualmemory.video.domain.Video;
 import dev.visualmemory.video.domain.VideoRepository;
 import dev.visualmemory.video.infrastructure.LocalVideoFileStorage;
 import dev.visualmemory.video.infrastructure.UploadVideoServiceConfiguration;
+import dev.visualmemory.video.infrastructure.VideoStorageLock;
 import dev.visualmemory.video.infrastructure.VideoUploadConfiguration;
 import java.io.ByteArrayInputStream;
 import java.nio.file.Path;
@@ -45,6 +46,7 @@ class UploadVideoServiceWiringTest {
     private final PlatformTransactionManager transactionManager = mock(PlatformTransactionManager.class);
     private final ApplicationContextRunner contextRunner = new ApplicationContextRunner()
             .withUserConfiguration(VideoUploadConfiguration.class, UploadVideoServiceConfiguration.class)
+            .withBean(VideoStorageLock.class, () -> VideoStorageLock.take(root))
             .withBean(VideoFileStorage.class, () -> new LocalVideoFileStorage(root))
             .withBean(VideoRepository.class, () -> videos)
             .withBean(IngestionJobRepository.class, () -> mock(IngestionJobRepository.class))

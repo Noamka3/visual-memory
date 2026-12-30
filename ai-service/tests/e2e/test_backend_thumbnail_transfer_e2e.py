@@ -99,9 +99,10 @@ class BackendProgram:
 
 @pytest.fixture
 def program(
-    backend_class_path: str, ai_service_port: int, video_storage_dir: Path, isolated_database: IsolatedDatabase
+    backend_class_path: str, ai_service_port: int, tmp_path: Path, isolated_database: IsolatedDatabase
 ) -> BackendProgram:
-    return BackendProgram(backend_class_path, ai_service_port, video_storage_dir, isolated_database)
+    # A storage directory of its own: only one backend can use one, and the running backend has its own.
+    return BackendProgram(backend_class_path, ai_service_port, tmp_path / "program-storage", isolated_database)
 
 
 @pytest.fixture

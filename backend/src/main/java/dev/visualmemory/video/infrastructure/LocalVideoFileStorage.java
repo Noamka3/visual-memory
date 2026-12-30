@@ -21,6 +21,7 @@ import java.nio.file.Path;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.regex.Pattern;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.core.io.FileSystemResource;
@@ -65,7 +66,7 @@ import org.springframework.core.io.Resource;
  *   <li>A file can be left in {@code .incoming/}: if the process is killed while writing, or if
  *       removing the temporary name fails. If that happens after the link was created, the leftover
  *       is a second name of the stored file, so {@link #delete} does not free its disk space until
- *       the leftover is removed. Leftovers are not cleaned up automatically yet.</li>
+ *       the leftover is removed, at the next start ({@link #removeLeftovers}).</li>
  * </ul>
  */
 public final class LocalVideoFileStorage implements VideoFileStorage {
@@ -73,6 +74,10 @@ public final class LocalVideoFileStorage implements VideoFileStorage {
     static final String VIDEOS_DIRECTORY = "videos";
     static final String INCOMING_DIRECTORY = ".incoming";
     static final String TEMPORARY_SUFFIX = ".part";
+
+    /** A random UUID and the suffix, exactly as {@link #store} names its temporary files. */
+    private static final Pattern TEMPORARY_NAME =
+            Pattern.compile("[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}" + Pattern.quote(TEMPORARY_SUFFIX));
 
     private static final Logger log = LoggerFactory.getLogger(LocalVideoFileStorage.class);
     private static final int BUFFER_BYTES = 64 * 1024;
@@ -84,12 +89,20 @@ public final class LocalVideoFileStorage implements VideoFileStorage {
     /** Prepares and checks the directory; fails fast with an {@link IllegalStateException}. */
     public LocalVideoFileStorage(Path configuredRoot) {
         Objects.requireNonNull(configuredRoot, "storage root is required");
-        Path root = prepareRoot(configuredRoot);
-        this.videos = realSubdirectory(root, VIDEOS_DIRECTORY);
-        this.incoming = realSubdirectory(root, INCOMING_DIRECTORY);
+        Path root = StorageDirectories.prepareRoot(configuredRoot);
+        this.videos = StorageDirectories.realSubdirectory(root, VIDEOS_DIRECTORY);
+        this.incoming = StorageDirectories.realSubdirectory(root, INCOMING_DIRECTORY);
         verifyHardLinks();
         verifyDirectoriesCanBeForced(root);
         log.info("Video storage directory: {}", root);
+    }
+
+    /**
+     * Removes the temporary files of an earlier run. Only at the start, while {@link VideoStorageLock} is
+     * held: later, a temporary file may belong to an upload that is running.
+     */
+    void removeLeftovers() {
+        StorageDirectories.removeLeftovers(incoming, TEMPORARY_NAME);
     }
 
     @Override
@@ -282,36 +295,6 @@ public final class LocalVideoFileStorage implements VideoFileStorage {
         } catch (IOException ex) {
             failure.addSuppressed(ex);
         }
-    }
-
-    private static Path prepareRoot(Path configuredRoot) {
-        try {
-            Path absolute = configuredRoot.toAbsolutePath().normalize();
-            Files.createDirectories(absolute);
-            return absolute.toRealPath();
-        } catch (IOException ex) {
-            throw new IllegalStateException(SETTING + " must be a directory that can be created and read.", ex);
-        }
-    }
-
-    private static Path realSubdirectory(Path root, String name) {
-        Path directory = root.resolve(name);
-        try {
-            Files.createDirectory(directory);
-        } catch (FileAlreadyExistsException ex) {
-            // Already present; checked below.
-        } catch (IOException ex) {
-            throw new IllegalStateException(SETTING + " must be a writable directory.", ex);
-        }
-        try {
-            if (!Files.readAttributes(directory, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS).isDirectory()) {
-                throw new IllegalStateException(
-                        SETTING + " must contain '" + name + "' as a directory, not a file or a symbolic link.");
-            }
-        } catch (IOException ex) {
-            throw new IllegalStateException(SETTING + " must be a readable directory.", ex);
-        }
-        return directory;
     }
 
     /** Links a probe file from {@code .incoming/} into {@code videos/}, exactly as {@link #store} does. */

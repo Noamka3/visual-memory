@@ -63,6 +63,7 @@ INHERITED_VARIABLES = ("PATH", "HOME", "JAVA_HOME", "TMPDIR", "LANG", "SYSTEMROO
 class RunningService:
     base_url: str
     log_path: Path
+    process: subprocess.Popen
 
     def log(self) -> str:
         return self.log_path.read_text(encoding="utf-8", errors="replace")
@@ -415,7 +416,7 @@ def backend_jar(
     with running(command, cwd=working_dir, env=env, log_path=log_path, secrets=secrets_of(database)) as process:
         base_url = f"http://127.0.0.1:{port}"
         wait_until_up(f"{base_url}/actuator/health/liveness", BACKEND_STARTUP_SECONDS, process)
-        service = RunningService(base_url, log_path)
+        service = RunningService(base_url, log_path, process)
         require_isolation(service.log(), storage_dir, sessions_named(database, session_name))
         yield service
 
@@ -460,4 +461,4 @@ def ai_service(
     with running(command, cwd=AI_SERVICE_DIR, env=env, log_path=log_path, secrets=secrets_of(database)) as process:
         base_url = f"http://127.0.0.1:{port}"
         wait_until_up(f"{base_url}/health", AI_SERVICE_STARTUP_SECONDS, process)
-        yield RunningService(base_url, log_path)
+        yield RunningService(base_url, log_path, process)

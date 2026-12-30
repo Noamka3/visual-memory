@@ -591,6 +591,93 @@ class LocalVideoFileStorageTest {
     }
 
     @Nested
+    class Leftovers {
+
+        private static final String LEFTOVER = "0f8fad5b-d9cb-469f-a165-70867728950e.part";
+
+        @Test
+        void removesWhatAnEarlierRunLeftBehindAndKeepsTheVideos(CapturedOutput output) throws IOException {
+            StorageKey key = newKey(VideoFormat.MP4);
+            storage.store(key, new ByteArrayInputStream("kept".getBytes(UTF_8)), NO_LIMIT);
+            Files.writeString(incoming(LEFTOVER), "half a video");
+
+            storage.removeLeftovers();
+
+            assertThat(incomingFiles()).isEmpty();
+            assertThat(pathOf(key)).hasContent("kept");
+            assertThat(output).contains("Removed 1 temporary file(s) of an earlier run from .incoming");
+        }
+
+        /** Otherwise the content would stay on the disk after the video is deleted. */
+        @Test
+        void removesASecondNameOfAStoredVideoAndNotItsContent() throws IOException {
+            StorageKey key = newKey(VideoFormat.MP4);
+            storage.store(key, new ByteArrayInputStream("kept".getBytes(UTF_8)), NO_LIMIT);
+            Files.createLink(incoming(LEFTOVER), pathOf(key));
+
+            storage.removeLeftovers();
+
+            assertThat(incomingFiles()).isEmpty();
+            assertThat(pathOf(key)).hasContent("kept");
+            assertThat(Files.getAttribute(pathOf(key), "unix:nlink")).isEqualTo(1);
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"notes.txt", "holiday.part", LEFTOVER + ".bak", "x" + LEFTOVER, ".DS_Store"})
+        void aFileThatTheBackendDidNotNameStays(String name, CapturedOutput output) throws IOException {
+            Files.writeString(incoming(name), "not ours");
+
+            storage.removeLeftovers();
+
+            assertThat(incoming(name)).hasContent("not ours");
+            assertThat(output).doesNotContain("temporary file(s)");
+        }
+
+        @Test
+        void aLinkIsRemovedAndNeverItsTarget() throws IOException {
+            Path target = Files.writeString(root.resolve("elsewhere"), "not ours");
+            Files.createSymbolicLink(incoming(LEFTOVER), target);
+
+            storage.removeLeftovers();
+
+            assertThat(incomingFiles()).isEmpty();
+            assertThat(target).hasContent("not ours");
+        }
+
+        @Test
+        void aLeftoverThatCannotBeRemovedIsLoggedWithoutItsPathAndTheOthersAreRemoved(CapturedOutput output)
+                throws IOException {
+            Files.createDirectories(incoming(LEFTOVER).resolve("not empty"));
+            Files.writeString(incoming("7c9e6679-7425-40de-944b-e07fc1f90ae7.part"), "half a video");
+
+            storage.removeLeftovers();
+
+            assertThat(incomingFiles()).containsExactly(incoming(LEFTOVER));
+            // The whole message, so nothing like the path of the directory was added.
+            assertThat(LogEvents.of(output).events()).extracting(LogEvents.Event::message)
+                    .contains("Could not remove the temporary file " + LEFTOVER
+                            + ": java.nio.file.DirectoryNotEmptyException");
+        }
+
+        @Test
+        void aDirectoryThatCannotBeReadDoesNotStopTheStart(CapturedOutput output) throws IOException {
+            assumeFalse("root".equals(System.getProperty("user.name")), "root ignores file permissions");
+            Path incoming = root.resolve(INCOMING_DIRECTORY);
+            Files.setPosixFilePermissions(incoming, PosixFilePermissions.fromString("-wx------"));
+            try {
+                assertThatNoException().isThrownBy(storage::removeLeftovers);
+            } finally {
+                Files.setPosixFilePermissions(incoming, PosixFilePermissions.fromString("rwxr-xr-x"));
+            }
+            assertThat(output).contains("Could not look for temporary files in .incoming: ");
+        }
+
+        private Path incoming(String name) {
+            return root.resolve(INCOMING_DIRECTORY).resolve(name);
+        }
+    }
+
+    @Nested
     class Startup {
 
         @Test

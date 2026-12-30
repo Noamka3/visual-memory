@@ -13,12 +13,11 @@ import dev.visualmemory.video.infrastructure.VideoStorageProperties;
 import jakarta.servlet.Filter;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.RequestDispatcher;
-import jakarta.servlet.ServletContext;
+import jakarta.servlet.MultipartConfigElement;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.ServletRequest;
 import jakarta.servlet.ServletResponse;
 import jakarta.servlet.http.HttpServletRequest;
-import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -51,7 +50,6 @@ import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.web.context.WebApplicationContext;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -66,7 +64,7 @@ import tools.jackson.databind.ObjectMapper;
  * control just under it that gets past parsing.
  *
  * <p>After every rejected upload: no new rows, no files in {@code videos/} or {@code .incoming/},
- * and no multipart temporary file left in Tomcat's temporary directory.
+ * and no multipart temporary file left in the directory where Tomcat receives requests.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
         "app.video-upload.max-size=1MB",
@@ -98,7 +96,7 @@ class VideoUploadHttpTest {
     private VideoStorageProperties storage;
 
     @Autowired
-    private WebApplicationContext context;
+    private MultipartConfigElement multipartConfig;
 
     @Autowired
     private FinishedRequests finishedRequests;
@@ -487,19 +485,19 @@ class VideoUploadHttpTest {
 
         private void expectInternalReadFailure(HttpResponse<String> response, CapturedOutput output) throws IOException {
             expectProblem(response, 500, "UPLOAD_FAILED");
-            assertThat(response.body()).doesNotContain(tomcatTempDir().toString());
+            assertThat(response.body()).doesNotContain(requestsDirectory().toString());
             LogEvents logs = LogEvents.of(output);
             assertThat(logs.messages())
                     .contains("code=UPLOAD_FAILED")
                     .contains("java.io.FileNotFoundException");
             assertThat(logs.text())
                     .doesNotContain(MARKER)
-                    .doesNotContain(tomcatTempDir().toString());
+                    .doesNotContain(requestsDirectory().toString());
         }
 
         /** Runs the request while Tomcat cannot write its temporary files; restores the permissions after. */
         private HttpResponse<String> withReadOnlyTempDir(Request request) throws Exception {
-            Path tempDir = tomcatTempDir();
+            Path tempDir = requestsDirectory();
             Set<PosixFilePermission> original = Files.getPosixFilePermissions(tempDir);
             Files.setPosixFilePermissions(tempDir, PosixFilePermissions.fromString("r-xr-xr-x"));
             try {
@@ -581,7 +579,7 @@ class VideoUploadHttpTest {
 
     /** Tomcat deletes the parts when the request ends, which can be just after the response arrives. */
     private void assertNoTemporaryFiles() throws Exception {
-        Path tempDir = tomcatTempDir();
+        Path tempDir = requestsDirectory();
         long deadline = System.nanoTime() + WAIT.toNanos();
         long left = uploadTempFiles(tempDir);
         while (left > 0 && System.nanoTime() < deadline) {
@@ -591,8 +589,8 @@ class VideoUploadHttpTest {
         assertThat(left).as("multipart temporary files left behind").isZero();
     }
 
-    private Path tomcatTempDir() {
-        return ((File) context.getServletContext().getAttribute(ServletContext.TEMPDIR)).toPath();
+    private Path requestsDirectory() {
+        return Path.of(multipartConfig.getLocation());
     }
 
     private static long uploadTempFiles(Path dir) throws IOException {
