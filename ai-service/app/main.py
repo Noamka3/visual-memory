@@ -27,6 +27,7 @@ from app.indexing.video_files import VideoFiles
 from app.indexing.video_probe import VideoProbe
 from app.jobs.index_job import AttemptLimits
 from app.jobs.intake import IndexJobIntake
+from app.jobs.job_reader import IndexJobReader
 from app.jobs.single_worker_lock import create_single_worker_lock
 from app.jobs.worker import IndexJobWorker
 
@@ -75,6 +76,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.state.single_worker_lock = single_worker_lock
     application.state.worker = worker
     application.state.index_job_intake = IndexJobIntake(sessions)
+    application.state.index_job_reader = IndexJobReader(sessions)
     install_error_handlers(application)
     application.include_router(health.router)
     application.include_router(index_jobs.router)

@@ -25,7 +25,7 @@ pytestmark = pytest.mark.e2e
 
 AI_READINESS_BUDGET_SECONDS = 3.0  # ai-service default DB_READINESS_TIMEOUT_SECONDS
 MARGIN_SECONDS = 0.5
-CLIENT_LOGGER = "dev.visualmemory.aiservice.infrastructure.HttpAiServiceClient"
+CLIENT_LOGGER = "dev.visualmemory.aiservice.infrastructure.AiServiceHttp"
 CLIENT_ID = "client-chosen-7d2e"
 
 

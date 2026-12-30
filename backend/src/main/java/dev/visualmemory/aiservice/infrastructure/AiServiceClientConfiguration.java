@@ -1,6 +1,7 @@
 package dev.visualmemory.aiservice.infrastructure;
 
 import dev.visualmemory.aiservice.AiServiceClient;
+import dev.visualmemory.aiservice.AiServiceJobClient;
 import java.net.http.HttpClient;
 import java.time.Duration;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
@@ -9,7 +10,6 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.http.client.ClientHttpRequestFactory;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.web.client.RestClient;
-import tools.jackson.databind.json.JsonMapper;
 
 /**
  * Builds the dedicated, bounded HTTP client for the ai-service.
@@ -19,8 +19,6 @@ import tools.jackson.databind.json.JsonMapper;
  *       deterministically and the timeout behavior verified by the tests is the production one.</li>
  *   <li>The connect timeout bounds connection setup; the read timeout is a deadline for the
  *       whole response (headers and body).</li>
- *   <li>Responses are decoded with Jackson's default mapper rather than the application-wide
- *       one, so the ai-service contract does not change with unrelated JSON settings.</li>
  *   <li>Creating the client opens no connection: the backend starts even when the ai-service is down.</li>
  *   <li>The {@link HttpClient} is a bean, so Spring closes it on shutdown.</li>
  * </ul>
@@ -40,10 +38,19 @@ public class AiServiceClientConfiguration {
     }
 
     @Bean
-    AiServiceClient aiServiceClient(RestClient.Builder restClientBuilder, HttpClient aiServiceHttpClient,
+    AiServiceHttp aiServiceHttp(RestClient.Builder restClientBuilder, HttpClient aiServiceHttpClient,
             AiServiceProperties properties) {
-        return new HttpAiServiceClient(aiServiceRestClient(restClientBuilder, aiServiceHttpClient, properties),
-                JsonMapper.shared());
+        return new AiServiceHttp(aiServiceRestClient(restClientBuilder, aiServiceHttpClient, properties));
+    }
+
+    @Bean
+    AiServiceClient aiServiceClient(AiServiceHttp aiServiceHttp) {
+        return new HttpAiServiceClient(aiServiceHttp);
+    }
+
+    @Bean
+    AiServiceJobClient aiServiceJobClient(AiServiceHttp aiServiceHttp) {
+        return new HttpAiServiceJobClient(aiServiceHttp);
     }
 
     static RestClient aiServiceRestClient(RestClient.Builder restClientBuilder, HttpClient httpClient,
@@ -58,12 +65,17 @@ public class AiServiceClientConfiguration {
         return HttpClient.newBuilder()
                 .connectTimeout(properties.connectTimeout())
                 .followRedirects(HttpClient.Redirect.NEVER)
+                // By default every new connection asks for HTTP/2, which the ai-service does not speak.
+                .version(HttpClient.Version.HTTP_1_1)
                 .build();
     }
 
     private static ClientHttpRequestFactory requestFactory(HttpClient httpClient, Duration readTimeout) {
         JdkClientHttpRequestFactory requestFactory = new JdkClientHttpRequestFactory(httpClient);
         requestFactory.setReadTimeout(readTimeout);
+        // Nothing the ai-service sends gets much smaller, and unpacking has failures of its own: Spring
+        // unpacks before it hands over an answer, and at the read timeout it does so on a closed stream.
+        requestFactory.enableCompression(false);
         return requestFactory;
     }
 }

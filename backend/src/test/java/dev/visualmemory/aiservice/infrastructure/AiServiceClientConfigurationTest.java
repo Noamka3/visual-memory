@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import dev.visualmemory.aiservice.AiServiceClient;
+import dev.visualmemory.aiservice.AiServiceJobClient;
 import dev.visualmemory.support.AiServiceStub;
 import java.net.http.HttpClient;
 import java.time.Duration;
@@ -47,6 +48,14 @@ class AiServiceClientConfigurationTest {
         }
     }
 
+    /** The ai-service speaks only HTTP/1.1, and logs a warning for every connection that asks for more. */
+    @Test
+    void asksForNoOtherVersionOfHttp() {
+        try (HttpClient httpClient = AiServiceClientConfiguration.httpClient(PROPERTIES)) {
+            assertThat(httpClient.version()).isEqualTo(HttpClient.Version.HTTP_1_1);
+        }
+    }
+
     @Test
     void refusesToBuildAClientForAnInvalidBaseUrl() {
         AiServiceProperties withCredentials =
@@ -65,7 +74,7 @@ class AiServiceClientConfigurationTest {
         AtomicReference<HttpClient> httpClient = new AtomicReference<>();
 
         contextRunner.run(context -> {
-            assertThat(context).hasSingleBean(AiServiceClient.class);
+            assertThat(context).hasSingleBean(AiServiceClient.class).hasSingleBean(AiServiceJobClient.class);
             httpClient.set(context.getBean(HttpClient.class));
             assertThat(httpClient.get().isTerminated()).isFalse();
         });

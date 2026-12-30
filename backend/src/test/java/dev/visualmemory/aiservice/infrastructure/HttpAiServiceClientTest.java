@@ -26,7 +26,6 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.client.MockRestServiceServer;
 import org.springframework.web.client.RestClient;
-import tools.jackson.databind.json.JsonMapper;
 
 /** Response handling against mocked HTTP responses (no network). */
 @ExtendWith(OutputCaptureExtension.class)
@@ -44,7 +43,7 @@ class HttpAiServiceClientTest {
     void setUp() {
         RestClient.Builder builder = RestClient.builder().baseUrl(BASE_URL);
         server = MockRestServiceServer.bindTo(builder).build();
-        client = new HttpAiServiceClient(builder.build(), JsonMapper.shared());
+        client = new HttpAiServiceClient(new AiServiceHttp(builder.build()));
     }
 
     private void respondToReadiness(HttpStatus status, MediaType contentType, String body) {
@@ -186,7 +185,10 @@ class HttpAiServiceClientTest {
     @CsvSource(delimiter = '|', value = {
         "{\"status\":\"UP\",\"checks\":{\"database\":\"UP\"}                 | truncated JSON",
         "[]                                                                    | wrong JSON shape",
+        "{\"status\":\"DOWN\",\"status\":\"UP\",\"checks\":{\"database\":\"UP\"}} | status named twice",
+        "{\"status\":\"UP\",\"checks\":{\"database\":\"DOWN\",\"database\":\"UP\"}} | check named twice",
         "{\"status\":\"MAYBE\",\"checks\":{\"database\":\"UP\"}}              | unknown status value",
+        "{\"status\":0,\"checks\":{\"database\":\"UP\"}}                      | status is a number",
         "{\"status\":\"UP\",\"checks\":{\"database\":\"SOMETIMES\"}}          | unknown check value",
         "null                                                                  | JSON null body",
     })
@@ -265,7 +267,7 @@ class HttpAiServiceClientTest {
                 .hasMessageNotContaining(BODY_MARKER)
                 .hasNoCause();
         LogEvents logs = LogEvents.of(output);
-        assertThat(logs.from(HttpAiServiceClient.class)).singleElement().satisfies(event -> {
+        assertThat(logs.from(AiServiceHttp.class)).singleElement().satisfies(event -> {
             assertThat(event.level()).isEqualTo("WARN");
             assertThat(event.message()).startsWith("AI service call /health/ready failed: ");
         });

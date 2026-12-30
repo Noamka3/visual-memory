@@ -65,8 +65,9 @@ def test_a_body_that_is_too_large_is_refused(client: TestClient) -> None:
     assert (declared_size.status_code, hidden_size.status_code) == (413, 413)
 
 
-def test_an_invalid_job_id_in_the_address_is_refused(client: TestClient) -> None:
-    response = client.get(f"/v1/index-jobs/{MARKER}")
+@pytest.mark.parametrize("path", ["", "/thumbnail"], ids=["state", "thumbnail"])
+def test_an_invalid_job_id_in_the_address_is_refused(client: TestClient, path: str) -> None:
+    response = client.get(f"/v1/index-jobs/{MARKER}{path}")
 
     assert (response.status_code, response.json()["code"]) == (400, "INVALID_REQUEST")
     assert MARKER not in response.text
@@ -85,8 +86,24 @@ def test_an_unreachable_database_is_reported_without_details(
     assert leaked_secrets(response.text + caplog.text, (UNIT_TEST_PASSWORD, VIDEO_ID)) == []
 
 
+@pytest.mark.parametrize("path", ["", "/thumbnail"], ids=["state", "thumbnail"])
+def test_a_question_without_a_database_is_answered_as_a_temporary_problem(client: TestClient, path: str) -> None:
+    response = client.get(f"/v1/index-jobs/{uuid4()}{path}")
+
+    assert (response.status_code, response.json()["code"]) == (503, "DATABASE_UNAVAILABLE")
+
+
+def test_an_address_that_does_not_exist_is_told_from_an_unknown_job(client: TestClient) -> None:
+    response = client.get(f"/v1/index-jobs/{uuid4()}/picture")
+
+    assert (response.status_code, response.json()["code"]) == (404, "NOT_FOUND")
+
+
 def test_every_answer_of_the_job_api_is_documented(client: TestClient) -> None:
     paths = client.get("/openapi.json").json()["paths"]
 
     assert paths["/v1/index-jobs"]["post"]["responses"].keys() == {"202", "4XX", "409", "503"}
     assert paths["/v1/index-jobs/{job_id}"]["get"]["responses"].keys() == {"200", "4XX", "404", "503"}
+    thumbnail_responses = paths["/v1/index-jobs/{job_id}/thumbnail"]["get"]["responses"]
+    assert thumbnail_responses.keys() == {"200", "4XX", "404", "503"}
+    assert thumbnail_responses["200"]["content"].keys() == {"image/jpeg"}

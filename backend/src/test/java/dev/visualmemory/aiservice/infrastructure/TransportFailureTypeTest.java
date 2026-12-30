@@ -17,14 +17,14 @@ class TransportFailureTypeTest {
         HttpConnectTimeoutException timeout = new HttpConnectTimeoutException("connect timed out");
         timeout.initCause(new ConnectException("connect timed out"));
 
-        String type = HttpAiServiceClient.transportFailureType(new ResourceAccessException("I/O error", timeout));
+        String type = AiServiceHttp.transportFailureType(new ResourceAccessException("I/O error", timeout));
 
         assertThat(type).isEqualTo("HttpConnectTimeoutException");
     }
 
     @Test
     void fallsBackToTheFailureItselfWithoutIoCause() {
-        assertThat(HttpAiServiceClient.transportFailureType(new RestClientException("other")))
+        assertThat(AiServiceHttp.transportFailureType(new RestClientException("other")))
                 .isEqualTo("RestClientException");
     }
 
@@ -35,7 +35,7 @@ class TransportFailureTypeTest {
         first.initCause(second); // first -> second -> first -> ...
 
         String type = assertTimeoutPreemptively(Duration.ofSeconds(1),
-                () -> HttpAiServiceClient.transportFailureType(first));
+                () -> AiServiceHttp.transportFailureType(first));
 
         assertThat(type).isEqualTo("RuntimeException");
     }

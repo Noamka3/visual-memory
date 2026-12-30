@@ -5,12 +5,12 @@
 > Changing an approved decision requires approval.
 > Open decisions are listed in [Section 16](#16-open-decisions). [Section 17](#17-long-term-direction) is long-term direction, not part of the approved implementation plan.
 >
-> **Implementation status (as of 2026-12-27).** The step-by-step record is in [PROCESS.md](PROCESS.md).
+> **Implementation status (as of 2026-12-29).** The step-by-step record is in [PROCESS.md](PROCESS.md).
 > - **Phase 0: complete**, committed and green in GitHub Actions.
 > - **Phase 1, steps 1.1 to 1.9: complete**, committed and green in GitHub Actions (latest commit `52f078e`): the `core` schema migrations, the domain model, persistence, local file storage, upload validation, the upload service, the upload endpoint (Section 11.5), the catalog endpoints `GET /api/v1/videos` and `GET /api/v1/videos/{id}` (Section 11.6) and the content endpoint `GET` and `HEAD /api/v1/videos/{id}/content` with HTTP Range (Sections 8.1 and 11.7).
 > - **Phase 1, step 1.10: complete**, committed and green in GitHub Actions (latest commit `280cdc2`): the final verification, plus the backend's JSON logs and `X-Request-ID` (Section 14.2).
 > - **Phase 1, step 1.11 (web frontend): approved on 2026-12-26, implemented.** Its design is in [FRONTEND.md](FRONTEND.md). Steps 1.12 and 1.13 (Sections 11.8, 11.10 and 11.11) followed. Committed and green in GitHub Actions (`23220d2`). **Phase 1 is complete.**
-> - **Phase 2: in progress** (plan approved on 2026-12-27). Built: steps 2.1 to 2.12c, the ai-service's side up to the analysis without real models, its results in PostgreSQL, the search index with its segments, and the way to vectors of text (Sections 5.4, 5.5, 6.2 to 6.6 and 11.9). Not built: everything in the backend and the frontend. Its 22 steps are in [PROCESS.md](PROCESS.md#phase-2--background-processing-and-indexing); the decisions made with it are in Section 5.7.
+> - **Phase 2: in progress** (plan approved on 2026-12-27). Built: steps 2.1 to 2.12c, the ai-service's side up to the analysis without real models, its results in PostgreSQL, the search index with its segments, and the way to vectors of text (Sections 5.4, 5.5, 6.2 to 6.6 and 11.9); and step 2.13a, the backend's client that asks about jobs (Section 11.2). Not built: everything that uses this client, and the frontend. Its 22 steps are in [PROCESS.md](PROCESS.md#phase-2--background-processing-and-indexing); the decisions made with it are in Section 5.7.
 > - **Phases 3 to 7: not started.** The ai-service skeleton and its health checks were delivered early, in Phase 0. Everything else this document says about them is design.
 
 ## Table of Contents
@@ -168,10 +168,11 @@ backend/
         │   ├── application/    SearchService (adds playback URLs)
         │   ├── domain/         Moment, AiSearchClient (port)
         │   └── infrastructure/ HttpAiSearchClient
-        ├── aiservice/          internal ai-service API: AiServiceClient (port), health DTOs,
-        │   │                   AiServiceException hierarchy
+        ├── aiservice/          internal ai-service API: AiServiceClient (health) and AiServiceJobClient
+        │   │                   (ports), their DTOs, AiServiceException hierarchy
         │   ├── infrastructure/ AiServiceProperties, AiServiceClientConfiguration (bounded RestClient),
-        │   │                   HttpAiServiceClient, BoundedJsonBodyReader, AiServiceResponseValidator
+        │   │                   AiServiceHttp (sends, closes, reports failures), AiServiceResponse (bounded
+        │   │                   reading), AiServiceResponseValidator, one HTTP client for each port
         │   └── health/         AiServiceHealthIndicator ("aiService" component)
         └── shared/
             ├── error/          GlobalExceptionHandler, domain exceptions
@@ -247,7 +248,7 @@ ai-service/
 │   ├── api/                 routers + Pydantic request/response schemas
 │   ├── core/                settings (pydantic-settings), logging, error types
 │   ├── db/                  engine factory, declarative base and tables (schema 'retrieval'), readiness probe, Alembic options
-│   ├── jobs/                the job and its rules, intake service, worker loop with recovery, single-worker lock
+│   ├── jobs/                the job and its rules, accepting and reading jobs, worker loop with recovery, single-worker lock
 │   ├── indexing/            pipeline orchestration + one or a few modules per step, and running ffmpeg safely
 │   ├── retrieval/           query encoding, vector search, full-text search, fusion
 │   ├── agent/               LangGraph state, nodes, tools, graph builder
@@ -1621,12 +1622,36 @@ upload(title, contentType, stream)
 
 | Method | Path | Purpose | Success |
 |--------|------|---------|---------|
-| `POST` | `/v1/index-jobs` | Persist job, then accept. Idempotent by `jobId`. The `storageKey` must be the file of that `videoId`. | `202` `{jobId, status, currentStep, error}`; `409` on same `jobId` with different payload |
-| `GET` | `/v1/index-jobs/{jobId}` | Job status, current step, error | `200`; `404` if unknown (backend resubmits) |
+| `POST` | `/v1/index-jobs` | Persist job, then accept. Idempotent by `jobId`. The `storageKey` must be the file of that `videoId`. | `202` `{jobId, status, currentStep, durationMs, error}`; `409` on same `jobId` with different payload |
+| `GET` | `/v1/index-jobs/{jobId}` | How far the job is, and whose it is (*extended in step 2.13a*) | `200` `{jobId, videoId, status, currentStep, durationMs, hasThumbnail, error}`; `404 JOB_NOT_FOUND` (backend resubmits) |
+| `GET` | `/v1/index-jobs/{jobId}/thumbnail` | The chosen picture (Section 11.9; *step 2.13a*) | `200` `image/jpeg`, at most 1,000,000 bytes; `404 THUMBNAIL_NOT_AVAILABLE` if the job has none; `404 JOB_NOT_FOUND` |
 | `DELETE` | `/v1/videos/{videoId}/segments` | Remove a video's index (idempotent) | `204` |
 | `POST` | `/v1/search` | Run baseline or agentic search | `200` `{moments[videoId, startMs, endMs, score, matchedModalities], answer?}` |
 | `GET` | `/health` | Liveness only — never touches the database | `200` |
 | `GET` | `/health/ready` | Readiness: the database is reachable and, if this service runs a worker, the worker is alive (later: models loaded). *Alive* does not mean that it gets further: a job that hangs is not noticed. The job API still accepts jobs while the worker is `DOWN`. No error details in the body | `200` / `503` |
+
+**What the backend makes of an answer about a job** (`AiServiceJobClient`, step 2.13a). It only asks: it does not try again, and nothing calls it yet (steps 2.13b and 2.16).
+
+| Answer | Result |
+|---|---|
+| `404` with the code `JOB_NOT_FOUND` | `AiServiceJobUnknownException` |
+| `404` with the code `THUMBNAIL_NOT_AVAILABLE`, for a thumbnail | no thumbnail, which is not a failure. This is also the answer if it was removed after `hasThumbnail` was `true` |
+| any other `404`, such as an address that does not exist | invalid answer. The status alone does not say what is missing |
+| `5xx`, no connection, a timeout, a body that ends too early | unavailable: trying again later may help |
+| another job or another video, an unknown status, another content type, a body above the limit, bytes that do not begin and end like a JPEG | invalid answer |
+
+- A thumbnail has no identity in its answer. It belongs to the job through the address and the primary key in the database, so ask for the state first: that shows the video.
+- If the picture is replaced between the two questions, the new one is sent, always as a whole: it is one row.
+- The signature shows another kind of file or one that was cut off. It does not show that the picture is valid.
+
+> **Acceptance requirement of step 2.16, before anything asks automatically:** a question that gets an *established* database connection hangs if the database stops answering without closing it. `statement_timeout` does not help, because the server applies it. Measured with a frozen database and 15 questions at once: 9 got `503` in time, because opening a connection is limited; 6 got nothing within the 5 s after which the backend gives up. One connection was still in use then, and `/health` still answered. When the database came back, so did the service. *Not measured, expected:* if the network cuts a connection without notice, its question can hang until the operating system gives up, which can take very long, and keeps one of the ten connections of the pool, which the worker uses too. A poller that asks again and again could use up all of them. The way out has to be decided with that step, for example time limits for TCP in the connection settings.
+>
+> **Must be decided in the same step:** Java's own `HttpClient` does not close a connection if it cannot read the *head* of an answer, for example because something else than an HTTP server listens at the address, or because of a bad status line, a space in a header's name or a head that is too large. Investigated on 2026-12-29 with ten broken answers, 30 times each, without Spring:
+> - Every such answer left one socket open, in Java 11, 17, 21, 25, 26, 27 and an early build of 27. After 90 s and many garbage collections all were still open; they are released when the client itself is closed or given up. Answers that are cut off, errors, and broken *bodies* leave none.
+> - The cause is in `Http1Response.HeadersReader.handle`: it reports the failure and does not close the connection, in Java 21 and in the present development version. [JDK-8369595](https://bugs.openjdk.org/browse/JDK-8369595) corrects one case only, a `Content-Length` that is no number, and only in Java 27. No report of the general case was found.
+> - The health check of the backend is affected in the same way, and always was: 30 checks of such a server left 30 sockets. The real ai-service never sends such an answer, and nothing asks regularly today. A poller with a wrong address would lose one socket with every question, until the process has none left.
+>
+> No workaround was built. For step 2.16: pause longer after each such failure, and decide by measurement whether the client has to be renewed as well.
 
 ### 11.3 Conventions
 
@@ -1634,14 +1659,16 @@ upload(title, contentType, stream)
 - **Versioning:** URL prefix (`/api/v1`, `/v1`). Breaking changes require a new version.
 - **Field naming:** `camelCase` in JSON on both services; times as integer milliseconds (`startMs`, `endMs`); IDs as UUID strings.
 - **Errors:** both services return **RFC 9457 Problem Details** (`application/problem+json`) with a stable `code` field. *Status after Phase 1:* the backend does; the ai-service has only its health endpoints and no error handler yet, so its other errors, such as an unknown route, get FastAPI's default JSON body.
-  *Phase 2, step 2.4:* the ai-service does too (`app/api/problems.py`): `title`, `status`, `detail` and `code`, without `instance`. The health answers keep their own form, and a body above 16 KiB gets the framework's own short `413` text, because it is refused before the application's code runs. The codes of the job API are `INVALID_REQUEST` (400), `JOB_NOT_FOUND` (404), `JOB_CONFLICT` (409), `DATABASE_UNAVAILABLE` (503) and `INTERNAL_ERROR` (500).
+  *Phase 2, step 2.4:* the ai-service does too (`app/api/problems.py`): `title`, `status`, `detail` and `code`, without `instance`. The health answers keep their own form, and a body above 16 KiB gets the framework's own short `413` text, because it is refused before the application's code runs. The codes of the job API are `INVALID_REQUEST` (400), `JOB_NOT_FOUND` and `THUMBNAIL_NOT_AVAILABLE` (404), `NOT_FOUND` (404) for an address that does not exist, `JOB_CONFLICT` (409), `DATABASE_UNAVAILABLE` (503) and `INTERNAL_ERROR` (500).
 - **Idempotency:** job submission uses the `jobId` in the body as the key (no separate header needed, since the ID is part of the resource).
 - **Correlation:** the backend gives every request it handles a new random UUID, returned in the `X-Request-ID` response header and attached to what the application logs while it handles the request (Section 14.2, with its limits). An `X-Request-ID` sent by a client is ignored: the design said "generated if absent", and on 2026-12-22 it was decided never to trust a client's value. *Planned, not implemented:* forwarding the identifier to the ai-service, the dispatcher using the `jobId` as correlation ID for background calls, and the ai-service logging it.
-- **HTTP client:** Spring **RestClient** (synchronous) over the JDK `HttpClient`, selected explicitly. One dedicated, pre-configured client per base URL (`AI_SERVICE_BASE_URL`, default `http://127.0.0.1:8000`); redirects are not followed. The base URL must be absolute `http(s)` with a host and without credentials, query or fragment; startup fails otherwise, without echoing the value.
+- **HTTP client:** Spring **RestClient** (synchronous) over the JDK `HttpClient`, selected explicitly. One dedicated, pre-configured client per base URL (`AI_SERVICE_BASE_URL`, default `http://127.0.0.1:8000`); redirects are not followed, and the client asks for HTTP/1.1 only (*step 2.13a*), because Uvicorn does not speak HTTP/2 and logged a warning for each new connection. The base URL must be absolute `http(s)` with a host and without credentials, query or fragment; startup fails otherwise, without echoing the value.
 - **Timeouts:** backend → ai-service calls have explicit connect/read timeouts (`AI_SERVICE_CONNECT_TIMEOUT`, default `2s`, allowed 100ms–30s; `AI_SERVICE_READ_TIMEOUT`, default `5s`, allowed 100ms–60s). The read timeout is a **deadline for the whole response** (headers and body), so a body that stalls or keeps trickling is cut off as well. The read timeout is verified over real loopback sockets; the connect timeout wiring is asserted deterministically, plus an opt-in network test (`./mvnw test -Dtests.network=true`). Both ranges are enforced at start-up: a context given a value outside its range does not start. The ai-service readiness budget must stay below the backend read timeout (Section 11.4). Later, search gets a tighter budget than job submission. Automatic retries only for idempotent requests, with backoff (none yet).
-- **Response handling:** status first, then JSON content type, then the body, then body/status consistency (e.g. readiness `200` ⇔ `UP` ⇔ all checks `UP`; `503` ⇔ `DOWN`). The body is handled in two phases: it is first read into memory, **at most 64 KiB** (a larger declared or actual body is rejected), and only then parsed. Failures are classified by phase, not by exception type:
+- **Response handling** (`AiServiceResponse`)**:** status first, then the content type, then the body, then body/status consistency (e.g. readiness `200` ⇔ `UP` ⇔ all checks `UP`; `503` ⇔ `DOWN`). The body is handled in two phases: it is first read into memory, **at most 64 KiB**, or 1,000,000 bytes for a thumbnail (a larger declared or actual body is rejected), and only then parsed. The client does not ask for compressed answers and never unpacks one: Spring would do it before the answer is checked, and at the read timeout it failed with an exception of its own. Failures are classified by phase, not by exception type:
   - *unavailable:* connection failures, timeouts, I/O errors while reading the body (reset, early close), unexpected `5xx`, and a `503` without a JSON body (e.g. a proxy error page);
-  - *invalid response:* unexpected non-`5xx` status, non-JSON content, a body above the limit, any parse error (syntax, encoding, shape, unknown enum value) and any inconsistency between body and status.
+  - *invalid response:* unexpected non-`5xx` status, another content type, a body above the limit, any parse error (syntax, encoding, shape, unknown enum value, a text in the place of a number or of true and false, a fraction in the place of a whole number, a member that is named twice), a header that cannot be read, and any inconsistency between body and status.
+
+  **A refused body is never read to its end** (*corrected in step 2.13a*). `AiServiceHttp` closes the body itself. Spring's `JdkClientHttpResponse` reads what is left of an open body when it closes the response. So an answer that was refused for its status, its type or its declared length was still received, until its end or the read timeout: a health check of a server that never stops sending took 5 s and received more than 6 GB on the developer's Mac. Now it takes a few milliseconds. The connection is closed too, unless the whole answer had arrived already.
 
   Each failure is logged exactly once with a fixed description. Response bodies are untrusted: never logged and never copied into exception messages.
 - **Changes from another website are refused (backend, 2026-12-27).** A browser sends a form with a file to any address without asking first, so a page the user visits could upload videos into the library (CSRF). `CrossSiteRequestFilter` refuses `POST`, `PUT`, `PATCH` and `DELETE` with `403 FORBIDDEN` when a browser sent them, which `Sec-Fetch-Site` or `Origin` shows, unless `Sec-Fetch-Site` is `same-origin`. Programs that are not browsers send neither header and are accepted. Consequences: the site and the API must share one origin, as they do through Vite's proxy, and a browser too old to send `Sec-Fetch-Site`, or a site served over plain HTTP from another computer, cannot make changes. Reading is not filtered: without CORS headers, a browser does not show the answers to another site. This is not authentication (Section 17.7).
@@ -1998,7 +2025,7 @@ Database failures, the problem format and the logging rules are those of Section
 
 ### 11.9 Thumbnail and duration from the server
 
-> **Status: approved on 2026-12-26 as part of Phase 2.** Choosing and keeping the picture in the ai-service is built (step 2.8). The internal endpoint and the transfer to the backend come in step 2.13, showing it in step 2.19. Until then the browser reads both from the video file (`VideoThumbnail` in the frontend).
+> **Status: approved on 2026-12-26 as part of Phase 2.** Choosing and keeping the picture in the ai-service is built (step 2.8). The internal endpoint and the backend's client for it are built (step 2.13a, Section 11.2); storing the picture in the backend comes in step 2.13b, showing it in step 2.19. Until then the browser reads both from the video file (`VideoThumbnail` in the frontend).
 
 **Why.** Today every visit makes the browser open the video itself and seek in it, which is slow for a large file and is repeated for every card. A frame saved once is a small image that the browser can keep.
 
@@ -2006,7 +2033,7 @@ Database failures, the problem format and the logging rules are those of Section
 
 1. The **Probe** step also takes one frame. It comes first, so the image and the duration are ready before the slow steps begin.
 2. The job's status answer says that they are ready. The backend, which already polls it, fetches the image from a new internal endpoint, `GET /v1/index-jobs/{jobId}/thumbnail`.
-3. The backend checks its size (at most 1 MB) and its JPEG signature, stores it, and saves `duration_ms` and the thumbnail's key in one transaction.
+3. The backend checks its size (at most 1 MB) and its JPEG signature, stores it, and saves the thumbnail's key. The duration is saved with the status of the job and not with the picture (*changed on 2026-12-29*), because it can still change while the job runs.
 
 **Which frame** *(changed on 2026-12-27, approved; before, it was the first of three frames that was not almost black).* `ThumbnailMaker` (`app/indexing/thumbnail_maker.py`):
 
@@ -2027,7 +2054,7 @@ The two thresholds are starting values from a few examples, no guarantee of a go
 - *Ownership:* the ai-service owns this copy, the backend the final one in its storage.
 - *Retention:* the row is needed only until the backend has stored the picture. Nothing removes it yet. Step 2.13 decides how the ai-service learns of the transfer; step 2.18 removes it with the video's other data. Until then every job keeps at most 1 MB. Removing the job removes it.
 
-**Data.** `videos.thumbnail_key`, `NULL` until the image exists; the file is `thumbnails/<video id>.jpg` in the same storage.
+**Data.** `videos.thumbnail_key`, `NULL` until the image exists; the file is `thumbnails/<job id>.jpg` in the same storage (*changed on 2026-12-29; before, it was named after the video*), so a file never changes and an older job cannot replace the picture of a newer one.
 
 **API.**
 - `thumbnailUrl` in the list and in the details: `null`, or `/api/v1/videos/{id}/thumbnail`.
@@ -2530,7 +2557,7 @@ So a cancelled question keeps its place in the limit until its work has really e
 **What today's code would do under load** (checked on 2026-12-28):
 
 - `/health` shares FastAPI's threads with all synchronous endpoints. With 60 made-up searches of 2 s at once it answered after 1.5 s in place of 0.01 s; with 30 there was no delay. The limit for searches must be well below the number of these threads, or a busy service looks dead.
-- The backend's client reports every `5xx` as "unavailable" and does not keep `Retry-After` (`HttpAiServiceClient`), and the shared problem format knows no `429` (`ApiProblem`). Both have to be extended with the search, to tell "busy" from "down".
+- The backend's client reports every `5xx` as "unavailable" and does not keep `Retry-After` (`AiServiceHttp`), and the shared problem format knows no `429` (`ApiProblem`). Both have to be extended with the search, to tell "busy" from "down".
 
 None of this is a problem of today, because there is no search yet. No limit is chosen here: the numbers come from measurements with the real models.
 

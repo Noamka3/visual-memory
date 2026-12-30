@@ -8,7 +8,7 @@ package dev.visualmemory.aiservice;
  * because client exceptions can embed response bodies in their own messages.
  */
 public abstract sealed class AiServiceException extends RuntimeException
-        permits AiServiceUnavailableException, AiServiceInvalidResponseException {
+        permits AiServiceUnavailableException, AiServiceInvalidResponseException, AiServiceJobUnknownException {
 
     protected AiServiceException(String message) {
         super(message);

@@ -23,7 +23,6 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.web.client.RestClient;
-import tools.jackson.databind.json.JsonMapper;
 
 /**
  * Real HTTP over loopback through the production request factory (JDK HttpClient), proving
@@ -56,9 +55,8 @@ class HttpAiServiceClientTimeoutTest {
         AiServiceProperties properties = new AiServiceProperties(baseUrl, connectTimeout, readTimeout);
         HttpClient httpClient = AiServiceClientConfiguration.httpClient(properties);
         HTTP_CLIENTS.add(httpClient);
-        return new HttpAiServiceClient(
-                AiServiceClientConfiguration.aiServiceRestClient(RestClient.builder(), httpClient, properties),
-                JsonMapper.shared());
+        return new HttpAiServiceClient(new AiServiceHttp(
+                AiServiceClientConfiguration.aiServiceRestClient(RestClient.builder(), httpClient, properties)));
     }
 
     private static Duration timeToFailure(AiServiceClient client, Class<? extends Exception> expected, String rootCause) {
@@ -168,7 +166,7 @@ class HttpAiServiceClientTimeoutTest {
         assertThat(Duration.ofNanos(System.nanoTime() - started)).isLessThan(UPPER_BOUND);
 
         LogEvents logs = LogEvents.of(output);
-        assertThat(logs.from(HttpAiServiceClient.class)).singleElement().satisfies(event -> {
+        assertThat(logs.from(AiServiceHttp.class)).singleElement().satisfies(event -> {
             assertThat(event.level()).isEqualTo("WARN");
             assertThat(event.message())
                     .isEqualTo("AI service call /health/ready failed: AI service unreachable (ConnectException).");

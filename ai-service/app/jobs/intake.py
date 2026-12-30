@@ -29,7 +29,3 @@ class IndexJobIntake:
         if not is_same_request:
             raise JobConflictError
         return stored_job
-
-    def find(self, job_id: UUID) -> IndexJob | None:
-        with self._sessions.begin() as session:
-            return IndexJobRepository(session).find(job_id)

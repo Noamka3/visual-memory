@@ -443,9 +443,9 @@ The lessons of the interface and of folders are in the steps above. From the bro
 
 ## Phase 2 — Background processing and indexing
 
-**Status:** in progress. The plan was approved on 2026-12-27. Steps 2.1 to 2.12c are built.
+**Status:** in progress. The plan was approved on 2026-12-27. Steps 2.1 to 2.13a are built.
 
-**What works after step 2.12c:** the ai-service accepts a job, and its worker reads the video, chooses a thumbnail and collects pictures as evidence. From results of an analysis it would make vectors of the text, build a search index and make it the active one of the video. It survives crashes, restarts and a database that goes away. **Not yet:** the backend sends no jobs (from step 2.13 on), so nothing of this happens for an uploaded video and the user sees no change. No model exists, so speech, text and pictures are not analysed; the way to do it is built and tested with simulated models.
+**What works after step 2.13a:** the ai-service accepts a job, and its worker reads the video, chooses a thumbnail and collects pictures as evidence. From results of an analysis it would make vectors of the text, build a search index and make it the active one of the video. It survives crashes, restarts and a database that goes away. **Not yet:** the backend sends no jobs (from step 2.14 on), so nothing of this happens for an uploaded video and the user sees no change. No model exists, so speech, text and pictures are not analysed; the way to do it is built and tested with simulated models.
 
 | Steps | Commit | CI |
 |-------|--------|----|
@@ -461,6 +461,7 @@ The lessons of the interface and of folders are in the steps above. From the bro
 | 2.12b | `3b07f9a` | [52479065479](https://github.com/Noamka3/visual-memory/actions/runs/52479065479) |
 | Correction: borders and end of a video | `3a4179c` | [52497977018](https://github.com/Noamka3/visual-memory/actions/runs/52497977018) |
 | 2.12c | `e99a089` | [52513383598](https://github.com/Noamka3/visual-memory/actions/runs/52513383598) |
+| Correction: private text in the log, stopped worker | `89d480f` (with `84ca807` and `ca306bf`, which only change `.gitignore`) | [52577917027](https://github.com/Noamka3/visual-memory/actions/runs/52577917027) |
 | Correction: cancelled uploads | `8a1a764` | [52300269196](https://github.com/Noamka3/visual-memory/actions/runs/52300269196) |
 
 **Goal:** an uploaded video is processed in the background, and no job is lost or done twice when a service stops. The duration, the thumbnail, the segments and the pictures are real. Speech, on-screen text and embeddings come from stand-ins, *since step 2.11 only in the tests*; the real models are Phase 3.
@@ -487,10 +488,11 @@ The decisions approved with the plan are in ARCHITECTURE.md, Section 5.7. The pl
 | [2.12a](#212a-keeping-the-results) | Processing a video | Saving the results and the progress of every analysis in PostgreSQL, and going on after a crash | implemented |
 | [2.12b](#212b-the-search-index) | Processing a video | Building the segments, **with their settings and a version of the method**, and an explicit reference to the active index of a video | implemented |
 | [2.12c](#212c-vectors-of-the-text) | Processing a video | Vectors of text for the segments, with a simulated model in the tests | implemented |
-| 2.13 | Connecting the backend | New calls from the backend to the ai-service, including fetching and storing the thumbnail | not started |
+| [2.13a](#213a-asking-about-a-job) | Connecting the backend | New calls from the backend to the ai-service: the state of a job and its thumbnail | implemented |
+| 2.13b | Connecting the backend | Storing the thumbnail in the backend, one file for each job, with migration `V4` | not started |
 | 2.14 | Connecting the backend | Dispatcher that sends waiting jobs | not started |
 | 2.15 | Connecting the backend | Retries with exponential backoff and jitter; built together with 2.14 | not started |
-| 2.16 | Connecting the backend | Poller that follows the progress | not started |
+| 2.16 | Connecting the backend | Poller that follows the progress. **Acceptance requirement, before it asks automatically:** a question may not hang on a database connection that no longer answers; and what happens to connections if the answers are no HTTP is decided (ARCHITECTURE §11.2) | not started |
 | 2.17 | Connecting the backend | Keeping video and job status in step; processing a failed video again | not started |
 | 2.18 | What the user sees | Deleting a video together with everything derived from it | not started |
 | 2.19 | What the user sees | Status, duration and thumbnail in the interface; "Try again" and "Processed". **Must include** a check that Safari and Firefox count the time of a video as Chrome does, also for files that start late (ARCHITECTURE §6.3) | not started |
@@ -694,6 +696,22 @@ Two problems that were known since 2.12c, each reproduced first. Both turned out
 - **Lesson:** an error can come from the code *around* a call. What judges the errors has to stand outside of everything that can fail.
 - **Lesson:** "very unlikely" was said about one cause. The question should have been what happens for *any* error at this place.
 - **Lesson:** two deliberate defects were not noticed at first. One test looked at a value that is overwritten anyway, and so could not see that nothing had been undone.
+
+#### 2.13a Asking about a job
+
+The contract is in ARCHITECTURE §11.2, the handling of answers in §11.3. No migration, no new dependency, and nothing calls the new client yet.
+
+- **ai-service:** `IndexJobReader` (`app/jobs/job_reader.py`) reads the state and the picture; `IndexJobIntake` now only accepts jobs. The answer to `POST` is unchanged.
+- **backend:** `AiServiceJobClient` beside the client for the health checks. What both need is in one place: `AiServiceHttp` and `AiServiceResponse`.
+- **Decided with the developer:** a port of its own for jobs; the new members only in the answer to `GET`; an exception for an unknown job and an empty result for a missing picture; `JobId` and `VideoId` instead of plain UUIDs, so they cannot be exchanged; HTTP/1.1.
+- **Found while planning, in code that was in use since Phase 0:** a refused answer was still received to its end (ARCHITECTURE §11.3).
+- **Found by the new tests, also in the old client:** a header like `Content-Length: many` left the client as Java's own exception, which quotes the header. And `"status": 1` was taken for the second value of the list.
+- **Found by the independent review, and fixed:** Spring unpacks compressed answers by default. A made-up one without an end left the client as a `NullPointerException` at the read timeout. The id of the job was part of the address that Spring's metrics count, so after 100 jobs no further address would have been measured, not even that of the health check. And the test for open connections looked only at the server's side, where nothing can be seen if the server closes first.
+- **Java and Python together:** the backend does not use the client yet, so a small program in the end-to-end tests runs it with the classes of the built jar against the real ai-service.
+- **Deviations from the plan:** the bounded reading is part of `AiServiceResponse` and not a class of its own, because only there the checks before it cannot be left out. The log lines of the client now come from `AiServiceHttp`.
+- **Checked before the commit, at the developer's request:** an answer that names a member twice is refused now, because it is not defined which of the two counts. And the open connections were traced to Java's own `HttpClient`, in every version from 11 to 27 (ARCHITECTURE §11.2). No workaround was built.
+- **Lesson:** a library's defaults are part of the behaviour. Four of them mattered here: reading a body to its end, unpacking, accepting a value of another type, and taking the last of two members with the same name.
+- **Lesson:** "closed" is not "stopped". What a library does when it closes something has to be looked at, or measured.
 
 #### Upload security review
 
