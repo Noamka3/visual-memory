@@ -391,6 +391,26 @@ The workflow runs the same suites as the commands above, with these differences:
 
 The first run on a GitHub runner exposed the two macOS/Linux differences described above. Both are fixed and were verified in the Ubuntu 24.04 container.
 
+## Updates of dependencies
+
+`.github/dependabot.yml` lets GitHub propose updates as pull requests, once a month. Each one runs the whole CI. Nothing is merged automatically.
+
+| Area | Alerts about known vulnerabilities | Regular updates |
+|---|---|---|
+| `backend/pom.xml` | yes; for libraries of libraries only with "Automatic dependency submission" | yes |
+| `ai-service/uv.lock` | expected; to be checked after switching the alerts on | yes |
+| `frontend/package-lock.json` | yes | yes |
+| Actions of the workflow | **no:** GitHub gives none for actions pinned to a commit | yes, hash and comment together |
+| PostgreSQL image | **no** | a reminder only, see below |
+| Java, Node.js, uv and Maven themselves, ffmpeg and the packages of Ubuntu | no | no: by hand |
+
+- **Regular updates wait** until a version has been public for 7 days, or 30 days for a major version. For the actions and the image it is always 7, because Dependabot cannot tell major versions apart there. **Security updates do not wait:** GitHub applies neither the cooldown nor the monthly schedule to them ([reference](https://docs.github.com/en/code-security/reference/supply-chain-security/dependabot-options-reference#cooldown-)).
+- **Switched on in the settings of the repository, not in the file:** Dependabot alerts, Dependabot security updates, automatic dependency submission.
+- **Before merging:** the CI is green, the release notes are read, and only the expected files have changed. Afterwards `git pull`.
+- **The PostgreSQL image** is named in three places, and Dependabot changes only `infra/docker-compose.yml`. `ai-service/tests/test_postgres_image.py` then fails on purpose. Close the pull request, change all three places in one commit, and run all suites. The development database gets the new image only with a backup and an approval of its own.
+- **PostgreSQL stays at version 17.** The version in a tag such as `0.8.2-pg17` is the one of pgvector. Dependabot compares only tags with the same ending: started with `0.7.0-pg16` on a copy, it proposed `0.8.7-pg16`, although images for 17, 18 and 19 existed. The same test refuses every ending but `-pg17`, so this does not depend on Dependabot.
+- **Checking a change of the file:** `check-jsonschema` with the schema of [SchemaStore](https://github.com/SchemaStore/schemastore/blob/master/src/schemas/json/dependabot-2.0.json). What GitHub makes of it is shown under Insights, Dependency graph, Dependabot.
+
 ## Future: evaluation of AI capabilities (not implemented)
 
 **Nothing in this section exists yet.** No test, dataset, script or measured result covers search quality, speech recognition, OCR, answers, summaries or assessment. Every suite described above tests the backend and the ai-service skeleton only.

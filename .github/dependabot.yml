@@ -1,0 +1,77 @@
+# Dependabot proposes updates as pull requests. Nothing is merged automatically: every pull request runs
+# the whole CI, and the developer merges it.
+#
+# This file is about regular updates: once a month, and only to versions that have been public for a while,
+# so that a harmful release can be noticed first. Security updates are switched on in the settings of the
+# repository. They come at once: neither the schedule nor the cooldown applies to them.
+#
+# How to handle a pull request, and what is not covered: docs/TESTING.md, "Updates of dependencies".
+version: 2
+
+updates:
+  - package-ecosystem: maven
+    directory: /backend
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+      semver-major-days: 30
+    groups:
+      backend-minor-and-patch:
+        update-types: [minor, patch]
+    commit-message:
+      prefix: chore
+
+  - package-ecosystem: uv
+    directory: /ai-service
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+      semver-major-days: 30
+    groups:
+      ai-service-minor-and-patch:
+        update-types: [minor, patch]
+    commit-message:
+      prefix: chore
+
+  - package-ecosystem: npm
+    directory: /frontend
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+      semver-major-days: 30
+    groups:
+      frontend-minor-and-patch:
+        update-types: [minor, patch]
+    commit-message:
+      prefix: chore
+
+  # The actions stay pinned to a commit. Dependabot replaces the hash and the version in the comment behind it.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7 # it cannot tell major versions apart here
+    groups:
+      actions-minor-and-patch:
+        update-types: [minor, patch]
+    commit-message:
+      prefix: chore
+
+  # A reminder only, not to be merged as it is: the tests name the same image in two other places, and
+  # test_postgres_image.py fails until all three are changed. The version is the one of pgvector. Dependabot
+  # compares only tags with the same ending (-pg17), so it does not propose another PostgreSQL.
+  - package-ecosystem: docker-compose
+    directory: /infra
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7 # it cannot tell major versions apart here
+    ignore:
+      - dependency-name: pgvector/pgvector
+        update-types: ["version-update:semver-major"]
+    commit-message:
+      prefix: chore

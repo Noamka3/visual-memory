@@ -117,7 +117,7 @@ Each is deferred by decision and documented where it belongs.
 | Orphan PostgreSQL backends after a network partition | ARCHITECTURE §11.4 | Server keepalive / `client_connection_check_interval` settings, with approval |
 | The uv version is pinned only in the workflow (`UV_VERSION`) | README | Update it when upgrading uv locally |
 | No branch protection yet | README (**2026-12-23, correction:** the README never mentioned it; this log is the only record) | Configure required status checks on GitHub (manual) |
-| Action SHAs are updated manually (no Dependabot) | README (**2026-12-23, correction:** the README says only that actions are pinned by SHA; the manual updates are recorded only here) | Periodically, or by adding Dependabot with approval |
+| Action SHAs are updated manually (no Dependabot) | README (**2026-12-23, correction:** the README says only that actions are pinned by SHA; the manual updates are recorded only here) | Periodically, or by adding Dependabot with approval. **2026-12-30: handled**, see "Updates of dependencies" in Phase 2 |
 | Default database host differs: backend `localhost`, ai-service `127.0.0.1` | ARCHITECTURE §13.1 | When the backend gets the same multi-address concern, or when the services are containerized |
 | The services are not containerized yet (no Dockerfiles). In containers, `DB_HOST`, `DB_PORT` and `AI_SERVICE_BASE_URL` must be set. | ARCHITECTURE §13.1 | When the services move into Compose |
 | No linter, formatter or type checker chosen yet (Python and Java) | ARCHITECTURE §16, item 10 | Before the codebase grows; then add them to CI |
@@ -466,6 +466,7 @@ The lessons of the interface and of folders are in the steps above. From the bro
 | Correction: videos lost in a power cut | `8aeceb1` | [52709567502](https://github.com/Noamka3/visual-memory/actions/runs/52709567502) |
 | 2.13b | `e232bb2` | [52714732526](https://github.com/Noamka3/visual-memory/actions/runs/52714732526) |
 | Stage A1 | `5af7428` | [52764954635](https://github.com/Noamka3/visual-memory/actions/runs/52764954635) |
+| Plan: files without a video (documentation) | `db07a96` | [52768932867](https://github.com/Noamka3/visual-memory/actions/runs/52768932867) |
 | Correction: cancelled uploads | `8a1a764` | [52300269196](https://github.com/Noamka3/visual-memory/actions/runs/52300269196) |
 
 **Goal:** an uploaded video is processed in the background, and no job is lost or done twice when a service stops. The duration, the thumbnail, the segments and the pictures are real. Speech, on-screen text and embeddings come from stand-ins, *since step 2.11 only in the tests*; the real models are Phase 3.
@@ -759,6 +760,16 @@ The design is in ARCHITECTURE §6.2, "What ffprobe and ffmpeg may do with a vide
 - **Lesson:** "it only reads the description" was an assumption about somebody else's program. It was wrong, and could have been checked.
 - **Lesson:** a limit that is applied without a word is a new defect. Sixteen of forty streams look like a complete answer.
 - **Lesson:** a stand-in answers as the program did when the stand-in was written. When the way the program is called changes, its answers have to be looked at again with the real one.
+
+#### Updates of dependencies
+
+Approved by the developer on 2026-12-30 as a change of its own, between the stages A1 and A2. `.github/dependabot.yml`, and one test. How it works and what it does not cover is in [TESTING.md](TESTING.md#updates-of-dependencies).
+
+- **Decided with the developer:** once a month; 7 days of waiting for regular updates, 30 for major versions, none for security updates; no automatic merging; the PostgreSQL image only as a reminder and never another major version; the actions stay pinned to a commit.
+- **Found:** GitHub gives no alerts for actions that are pinned to a commit, nor for container images. The regular updates have to make up for that.
+- **Found:** Dependabot uses uv 0.11, and the project 0.13. Tried on a copy: the older one can read and change `uv.lock`, and the project's version accepts the result.
+- **Checked** with Dependabot's own program on a copy of the repository, not only by reading: it proposes no other PostgreSQL, and it keeps the actions pinned.
+- **Not covered:** the packages of the operating system, ffmpeg among them. They are evaluated with stage B.
 
 #### Files that no video refers to: research and plan
 

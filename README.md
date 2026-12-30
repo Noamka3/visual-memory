@@ -59,6 +59,7 @@ frontend
   - No secrets.
   - Checkout without persisted credentials.
   - Every action pinned to a full commit SHA, with its version in a comment.
+  - Dependabot proposes updates once a month (`.github/dependabot.yml`); nothing is merged automatically. See [TESTING.md](docs/TESTING.md#updates-of-dependencies).
 - **Limits:** a timeout per job (20/15/10/20 min). Superseded pull request runs are cancelled; runs on `main` always complete.
 - **Artifacts:**
   - `backend-jar` is always uploaded.
