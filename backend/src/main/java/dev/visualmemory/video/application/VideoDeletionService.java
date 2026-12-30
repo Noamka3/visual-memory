@@ -13,7 +13,7 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 import org.springframework.transaction.support.TransactionTemplate;
 
 /**
- * Deletes a video for good: its ingestion jobs, its row and its file (ARCHITECTURE §11.10).
+ * Deletes a video for good: its picture, its ingestion jobs, its row and its file (ARCHITECTURE §11.10).
  *
  * <p>The rows go first, in one transaction. The file is deleted only after that transaction
  * committed: a file without a row wastes space, but a row without a file is a broken video.
@@ -24,16 +24,19 @@ public class VideoDeletionService {
 
     private final VideoRepository videos;
     private final IngestionJobRepository jobs;
+    private final VideoThumbnailRepository thumbnails;
     private final VideoFileStorage storage;
     private final TransactionTemplate transaction;
 
     public VideoDeletionService(
             VideoRepository videos,
             IngestionJobRepository jobs,
+            VideoThumbnailRepository thumbnails,
             VideoFileStorage storage,
             PlatformTransactionManager transactionManager) {
         this.videos = Objects.requireNonNull(videos, "video repository is required");
         this.jobs = Objects.requireNonNull(jobs, "job repository is required");
+        this.thumbnails = Objects.requireNonNull(thumbnails, "thumbnail repository is required");
         this.storage = Objects.requireNonNull(storage, "storage is required");
         this.transaction = new TransactionTemplate(
                 Objects.requireNonNull(transactionManager, "transaction manager is required"));
@@ -65,6 +68,7 @@ public class VideoDeletionService {
         if (isInProcessing) {
             throw new VideoInProcessingException();
         }
+        thumbnails.deleteForVideo(id);
         jobs.deleteAllForVideo(id);
         videos.delete(id);
         return video.storageKey();

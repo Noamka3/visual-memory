@@ -8,8 +8,8 @@ import java.time.Instant;
 import java.util.UUID;
 
 /**
- * Row of core.ingestion_jobs, column for column (V2__create_ingestion_jobs.sql). Infrastructure
- * only; {@link IngestionJobMapper} converts to and from the domain.
+ * Row of core.ingestion_jobs, column for column (V2__create_ingestion_jobs.sql and
+ * V4__number_ingestion_jobs.sql). Infrastructure only; {@link IngestionJobMapper} converts to and from the domain.
  *
  * <p>{@code videoId} is a plain column, not a JPA relationship: a job refers to its video by id,
  * as the domain does, and the database's foreign key guarantees the video exists. The status is
@@ -47,6 +47,10 @@ class IngestionJobJpaEntity {
 
     @Column(name = "updated_at", nullable = false)
     private Instant updatedAt;
+
+    /** Only the database writes this number. It is here for the order of queries; the domain does not know it. */
+    @Column(name = "accepted_order", nullable = false, insertable = false, updatable = false)
+    private Long acceptedOrder;
 
     /** For JPA only. */
     protected IngestionJobJpaEntity() {

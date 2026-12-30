@@ -10,7 +10,7 @@
 > - **Phase 1, steps 1.1 to 1.9: complete**, committed and green in GitHub Actions (latest commit `52f078e`): the `core` schema migrations, the domain model, persistence, local file storage, upload validation, the upload service, the upload endpoint (Section 11.5), the catalog endpoints `GET /api/v1/videos` and `GET /api/v1/videos/{id}` (Section 11.6) and the content endpoint `GET` and `HEAD /api/v1/videos/{id}/content` with HTTP Range (Sections 8.1 and 11.7).
 > - **Phase 1, step 1.10: complete**, committed and green in GitHub Actions (latest commit `280cdc2`): the final verification, plus the backend's JSON logs and `X-Request-ID` (Section 14.2).
 > - **Phase 1, step 1.11 (web frontend): approved on 2026-12-26, implemented.** Its design is in [FRONTEND.md](FRONTEND.md). Steps 1.12 and 1.13 (Sections 11.8, 11.10 and 11.11) followed. Committed and green in GitHub Actions (`23220d2`). **Phase 1 is complete.**
-> - **Phase 2: in progress** (plan approved on 2026-12-27). Built: steps 2.1 to 2.12c, the ai-service's side up to the analysis without real models, its results in PostgreSQL, the search index with its segments, and the way to vectors of text (Sections 5.4, 5.5, 6.2 to 6.6 and 11.9); and step 2.13a, the backend's client that asks about jobs (Section 11.2). Not built: everything that uses this client, and the frontend. Its 22 steps are in [PROCESS.md](PROCESS.md#phase-2--background-processing-and-indexing); the decisions made with it are in Section 5.7.
+> - **Phase 2: in progress** (plan approved on 2026-12-27). Built: steps 2.1 to 2.12c, the ai-service's side up to the analysis without real models, its results in PostgreSQL, the search index with its segments, and the way to vectors of text (Sections 5.4, 5.5, 6.2 to 6.6 and 11.9); and step 2.13, the backend's client that asks about jobs (Section 11.2) and the service that takes over a thumbnail (Section 11.9). Not built: what calls them by itself, and the frontend. Its 22 steps are in [PROCESS.md](PROCESS.md#phase-2--background-processing-and-indexing); the decisions made with it are in Section 5.7.
 > - **Phases 3 to 7: not started.** The ai-service skeleton and its health checks were delivered early, in Phase 0. Everything else this document says about them is design.
 
 ## Table of Contents
@@ -150,6 +150,7 @@ backend/
         ├── video/
         │   ├── api/            VideoController, VideoContentController, VideoResponse
         │   ├── application/    VideoService, UploadVideoService, VideoContentService,
+        │   │                   VideoThumbnailService, VideoThumbnailRepository (port),
         │   │                   VideoFileStorage (port), VideoStorageException and subclasses,
         │   │                   VideoUploadValidator, VideoFormatDetector, VideoUploadRejectedException
         │   ├── domain/         Video, VideoId, VideoTitle, StorageKey, VideoFormat, VideoStatus,
@@ -1234,7 +1235,7 @@ flowchart LR
 
 | Schema | Owner (only writer) | Tables (initial) | Migrations |
 |--------|---------------------|------------------|-----------|
-| `core` | backend | `videos`, `ingestion_jobs` | Flyway (in backend) |
+| `core` | backend | `videos`, `ingestion_jobs`, `folders`, `video_thumbnails` | Flyway (in backend) |
 | `retrieval` | ai-service | `index_jobs`, `thumbnails`, `visual_evidence`, `analysis_runs`, `spoken_parts`, `picture_texts`, `picture_vectors`, `job_analyses`, `search_indexes`, `index_analyses`, `active_indexes`, `job_indexes`, `segments`, `text_vectors` | Alembic (in ai-service) |
 
 - Each service connects with its **own DB user** that has write access only to its schema.
@@ -1264,6 +1265,14 @@ erDiagram
         timestamptz submitted_at
         timestamptz created_at
         timestamptz updated_at
+        bigint accepted_order UK "given by the database"
+    }
+    VIDEOS ||--o| VIDEO_THUMBNAILS : has
+    INGESTION_JOBS ||--o| VIDEO_THUMBNAILS : "came from"
+    VIDEO_THUMBNAILS {
+        uuid video_id PK, FK
+        uuid job_id FK "a job of the same video"
+        bytea jpeg "at most 1 MB"
     }
     INDEX_JOBS {
         uuid id PK "same jobId from backend"
@@ -1421,12 +1430,12 @@ erDiagram
 **Indexes that the job logic depends on:**
 
 - `core.ingestion_jobs (status, next_attempt_at)` — dispatcher scan.
-- `core.ingestion_jobs (video_id, created_at DESC)` — a video's latest job, and the foreign key (PostgreSQL does not index referencing columns automatically).
+- `core.ingestion_jobs (video_id, accepted_order DESC)` — a video's latest job, and the foreign key (PostgreSQL does not index referencing columns automatically).
 - `retrieval.index_jobs (status, created_at)` — worker claim.
 - `retrieval.segments (index_id, start_ms, end_ms)`, unique — all segments of one search index; it starts with `index_id`, so a separate index is not needed.
 - GIN indexes on `transcript_tsv` and `ocr_tsv` — full-text search.
 
-**`core` constraints (Flyway `V1__create_videos.sql`, `V2__create_ingestion_jobs.sql`):**
+**`core` constraints (Flyway `V1__create_videos.sql`, `V2__create_ingestion_jobs.sql`, `V4__number_ingestion_jobs.sql`, `V5__create_video_thumbnails.sql`; folders are in Section 11.8):**
 
 The database repeats the application's validation as a last line of defence, so a bug in one code path cannot store an invalid row. Every constraint has an explicit name, so tests and error handling can identify it.
 
@@ -1448,10 +1457,19 @@ The database repeats the application's validation as a last line of defence, so 
 | | `last_error` | yes | at most 2000 characters |
 | | `submitted_at` | yes | — |
 | | `created_at`, `updated_at` | no | `updated_at >= created_at` |
+| | `accepted_order` | no | unique; always given by the database (*step 2.13b*) |
+| `video_thumbnails` | `video_id` | no | primary key: one picture for each video at most |
+| | `job_id` | no | together with `video_id` a foreign key to a job of the same video, no `ON DELETE` action |
+| | `jpeg` | no | 5 to 1,000,000 bytes that begin and end like a JPEG |
+
+- **Which job of a video is the latest** (*changed in step 2.13b; before, it was the one with the latest `created_at`*) is decided by `accepted_order`, a number that the database gives, as in `retrieval.index_jobs`. A clock can go back, and then the old job stayed the latest one. `V4` numbers existing jobs in the order that they had until then, so no video gets another latest job.
+  - The numbers can have gaps, after a rollback for example. Only their order matters.
+  - The number is given when the row is inserted, not when it is committed. If two jobs are added to one video at once, the one with the smaller number can be committed last. **So whoever adds a further job to a video has to lock the video first (rule for step 2.17).** Today only the upload adds jobs, one for each new video.
+  - The ai-service numbers jobs too, in the order in which they arrive there. The two orders agree if a new job is only created after the previous one of the video has ended (rule for step 2.17).
 
 - Status transitions are not enforced by the database. They belong to the domain model (Phase 1 step 1.2); the database only rejects unknown values.
 - Without an `ON DELETE` action, the database refuses to delete a video that still has jobs. The deletion service deletes the jobs first (Section 11.10).
-- `REVOKE ALL ... FROM PUBLIC` on both tables. Only the owner, `backend_app`, can access them; `ai_app` has no `USAGE` on schema `core`. `CoreSchemaMigrationTest` checks this from both roles.
+- `REVOKE ALL ... FROM PUBLIC` on all tables. Only the owner, `backend_app`, can access them; `ai_app` has no `USAGE` on schema `core`. `CoreSchemaMigrationTest` checks this from both roles.
 - **Adjustment to the original requirements (Phase 1):** `duration_ms` stays `NULL` in Phase 1. Reading the duration, and validating codecs, needs a media decoder (e.g. ffprobe); both are deferred to the processing phase. Phase 1 only identifies the container format from the file's header (see 10.3).
 - **Domain rules beyond the database.** The domain model (`video.domain`, `ingestion.domain`) enforces every constraint above, plus four rules the database does not check:
   - a video's storage key is exactly `videos/<its id>.<its format's extension>`, so two videos never share a file;
@@ -1469,7 +1487,7 @@ The database repeats the application's validation as a last line of defence, so 
   - **Transactions:** adapter methods join the caller's transaction (`REQUIRED`), so the upload can add a video and its job in one transaction. An exception from an adapter method marks the caller's transaction rollback-only, so it is a known rollback. `add` needs a read-write transaction: inside a read-only one, PostgreSQL refuses the insert. Without the explicit flush, the insert would be silently skipped.
   - **Exception translation:** `@Repository` translates errors to Spring's `DataAccessException` types (duplicate id → `DataIntegrityViolationException`; a bad paging argument → `InvalidDataAccessApiUsageException`).
   - **Bounded listing:** a page holds at most `VideoRepository.MAX_PAGE_SIZE` (100) videos; the repository rejects a larger limit, and the listing API uses the same constant.
-  - **Ordering:** video listing is `created_at DESC, id ASC`, and a video's latest job is chosen the same way. PostgreSQL orders UUIDs by unsigned bytes (like their text form), unlike Java's signed `UUID.compareTo`.
+  - **Ordering:** video listing is `created_at DESC, id ASC`. A video's latest job is the one with the largest `accepted_order`. PostgreSQL orders UUIDs by unsigned bytes (like their text form), unlike Java's signed `UUID.compareTo`.
 - No index for listing videos yet. One will be added when listing is measurably slow.
 
 **`retrieval` constraints (Alembic `0001_create_index_jobs.py`, `0002_create_segments.py`, Phase 2 step 2.1):**
@@ -1517,6 +1535,7 @@ On a failure it removes only files that this call created. If step 5 fails, the 
 - **Not flushed:** the name of the root itself in the directory above, if the backend had to create it; and the directory after a `delete`. After a power cut a deleted file can be there again, without a video: an orphan like the others.
 - If the file of a failed upload cannot be removed, an error with its storage key is logged.
 - **Leftovers in `.incoming/`:** a file is left there if the process is killed while writing, or if removing the temporary name fails. When that happens after the link was created, the leftover is a second name of the stored file, so `delete` does not free its space until the leftover is removed. There is no automatic cleanup yet: it is risky if two instances ever share the directory. It is a future recovery task, together with orphan files from uploads (10.4).
+- **A full disk stops everything, not only uploads.** Tried on 2026-12-30 with throwaway containers. An upload fails cleanly: no file and no temporary file stay. PostgreSQL is worse off: when the disk with its write-ahead log (WAL) is full, it stops, and it cannot start again until there is room. After room was made and it was started, all 11 pictures whose storing had been confirmed were there and complete. Videos and the database share one disk on a development computer, so uploads can cause this. Nothing checks the free space before an upload yet; this has to be decided before a deployment (Section 17.7). *Only the evidence files of the ai-service keep a reserve (Section 6.3).*
 - `delete` removes whatever entry is under the key; on a symbolic link it removes the link itself, never its target.
 - Upload limits (max size, allowed container types) are enforced by backend before writing. Codec validation is deferred to the processing phase (see the adjustment in 10.1).
 
@@ -1635,7 +1654,7 @@ upload(title, contentType, stream)
 | `GET` | `/health` | Liveness only — never touches the database | `200` |
 | `GET` | `/health/ready` | Readiness: the database is reachable and, if this service runs a worker, the worker is alive (later: models loaded). *Alive* does not mean that it gets further: a job that hangs is not noticed. The job API still accepts jobs while the worker is `DOWN`. No error details in the body | `200` / `503` |
 
-**What the backend makes of an answer about a job** (`AiServiceJobClient`, step 2.13a). It only asks: it does not try again, and nothing calls it yet (steps 2.13b and 2.16).
+**What the backend makes of an answer about a job** (`AiServiceJobClient`, step 2.13a). It only asks and does not try again. Only `VideoThumbnailService` uses it so far (step 2.13b), and nothing starts that by itself yet (step 2.16).
 
 | Answer | Result |
 |---|---|
@@ -1651,7 +1670,9 @@ upload(title, contentType, stream)
 
 > **Acceptance requirement of step 2.16, before anything asks automatically:** a question that gets an *established* database connection hangs if the database stops answering without closing it. `statement_timeout` does not help, because the server applies it. Measured with a frozen database and 15 questions at once: 9 got `503` in time, because opening a connection is limited; 6 got nothing within the 5 s after which the backend gives up. One connection was still in use then, and `/health` still answered. When the database came back, so did the service. *Not measured, expected:* if the network cuts a connection without notice, its question can hang until the operating system gives up, which can take very long, and keeps one of the ten connections of the pool, which the worker uses too. A poller that asks again and again could use up all of them. The way out has to be decided with that step, for example time limits for TCP in the connection settings.
 >
-> **Must be decided in the same step:** Java's own `HttpClient` does not close a connection if it cannot read the *head* of an answer, for example because something else than an HTTP server listens at the address, or because of a bad status line, a space in a header's name or a head that is too large. Investigated on 2026-12-29 with ten broken answers, 30 times each, without Spring:
+> **The same limit is missing in the backend, and is an acceptance requirement of step 2.14** (*found on 2026-12-30*): with its own database frozen, a request for the list of videos got no answer in 40 s. The PostgreSQL driver has no time limit for an answer by default (`socketTimeout`). The dispatcher is the first part that asks the database by itself.
+>
+> **Must be decided in the same step 2.16:** Java's own `HttpClient` does not close a connection if it cannot read the *head* of an answer, for example because something else than an HTTP server listens at the address, or because of a bad status line, a space in a header's name or a head that is too large. Investigated on 2026-12-29 with ten broken answers, 30 times each, without Spring:
 > - Every such answer left one socket open, in Java 11, 17, 21, 25, 26, 27 and an early build of 27. After 90 s and many garbage collections all were still open; they are released when the client itself is closed or given up. Answers that are cut off, errors, and broken *bodies* leave none.
 > - The cause is in `Http1Response.HeadersReader.handle`: it reports the failure and does not close the connection, in Java 21 and in the present development version. [JDK-8369595](https://bugs.openjdk.org/browse/JDK-8369595) corrects one case only, a `Content-Length` that is no number, and only in Java 27. No report of the general case was found.
 > - The health check of the backend is affected in the same way, and always was: 30 checks of such a server left 30 sockets. The real ai-service never sends such an answer, and nothing asks regularly today. A poller with a wrong address would lose one socket with every question, until the process has none left.
@@ -1806,7 +1827,7 @@ The service checks the size again while storing (Section 10.4).
 {"playbackUrl": "/api/v1/videos/<id>/content", "latestJob": {"jobId": "…", "status": "PENDING"}}
 ```
 
-- `latestJob` is the video's newest ingestion job (`created_at DESC`, then `id`), or `null` when it has none. Only its id and status are returned: never `last_error`, the attempt count or the claim fields.
+- `latestJob` is the video's newest ingestion job (the one that was added last, by `accepted_order`), or `null` when it has none. Only its id and status are returned: never `last_error`, the attempt count or the claim fields.
 - `playbackUrl` is a **relative** URL built from the route constant and the id (`VideoRoutes`). It is never built from the `Host` header or a forwarding header, so a client cannot make the server hand out a URL that points elsewhere. It is the address of the content endpoint (Section 11.7).
 - No response contains the storage key, a file path or any other internal value.
 
@@ -1866,6 +1887,7 @@ The upload endpoint uses the same classification (`VideoUploadExceptionHandler` 
 **What the server log contains.** For a `5xx`, the handlers log one `ERROR` line (`ServerErrorLog`): the `code`, the route template, the exception class names of the cause chain and, for a database error, its **SQLSTATE** (only when it has the standard five-character form), for example `code=DATABASE_UNAVAILABLE, route=/api/v1/videos, exceptions=…CannotCreateTransactionException <- org.postgresql.util.PSQLException, sqlState=57P01`. Never a message.
 
 - **Hibernate's own error log is switched off.** Hibernate 7.4 (`SqlExceptionHelper.logExceptions`) logs every `SQLException` it converts at `WARN` on the logger `org.hibernate.orm.jdbc.error`: one line with the error code and SQLSTATE (`HHH000247`) and one with the exception's **message**. PostgreSQL's messages quote data: a check violation prints the whole row (`Failing row contains (…)`, including title and storage key) and a unique violation prints the key. The setting `hibernate.jdbc.log.errors=false` (`spring.jpa.properties.…` in `application.properties`) turns off exactly this logging and nothing else: Hibernate's other loggers, its SQL warning log (`hibernate.jdbc.log.warnings`) and the exceptions themselves are unchanged. The SQLSTATE that the removed line carried is now in the handler's line. Found by reading the 7.4.18 class file and confirmed in the test output (the lines were there before the setting and are gone after it).
+- **The driver's messages leave out the details of the server** (*step 2.13b*, `logServerErrorDetail=false`). When PostgreSQL refuses a row, the details of its error quote it: a title, or the beginning of a picture. The driver put them into the message of its exception, so any code that logs such a message would have printed them. The SQLSTATE and the constraint's name stay.
 - **What is lost:** a database error outside an API request (none exists yet; the future dispatcher will be the first) is no longer logged by Hibernate, so that code must log its own failures the same way.
 - **Still logged by the connection pool:** when a connection breaks, HikariCP logs `marked as broken because of SQLSTATE(…)` at `WARN` with the driver's exception and stack trace, for example `FATAL: terminating connection due to administrator command`. It does this only for the errors it treats as a broken connection (HikariCP 7.0.2 `ProxyConnection`, read from the class file: SQLSTATE class `08`, `0A000`, `57P01` to `57P03`, `01002`, two Sybase states and three vendor error codes), not for constraint violations, whose messages are the ones that quote row data. It is left on as the pool's own diagnosis.
 
@@ -2030,15 +2052,15 @@ Database failures, the problem format and the logging rules are those of Section
 
 ### 11.9 Thumbnail and duration from the server
 
-> **Status: approved on 2026-12-26 as part of Phase 2.** Choosing and keeping the picture in the ai-service is built (step 2.8). The internal endpoint and the backend's client for it are built (step 2.13a, Section 11.2); storing the picture in the backend comes in step 2.13b, showing it in step 2.19. Until then the browser reads both from the video file (`VideoThumbnail` in the frontend).
+> **Status: approved on 2026-12-26 as part of Phase 2.** Choosing and keeping the picture in the ai-service is built (step 2.8). The internal endpoint and the backend's client for it are built (step 2.13a, Section 11.2); taking it over into the backend's database is built (step 2.13b), but nothing starts it yet (step 2.16). Showing it comes in step 2.19. Until then the browser reads both from the video file (`VideoThumbnail` in the frontend).
 
 **Why.** Today every visit makes the browser open the video itself and seek in it, which is slow for a large file and is repeated for every card. A frame saved once is a small image that the browser can keep.
 
-**Who does what.** Reading a video needs a media decoder, and the file is untrusted. That work already belongs to the ai-service, whose first pipeline step runs `ffprobe` (Section 6.2). The backend stays without a decoder and stays the only service that writes to the storage and to `core`.
+**Who does what.** Reading a video needs a media decoder, and the file is untrusted. That work already belongs to the ai-service, whose first pipeline step runs `ffprobe` (Section 6.2). The backend stays without a decoder and stays the only service that writes to the video storage and to `core`.
 
 1. The **Probe** step also takes one frame. It comes first, so the image and the duration are ready before the slow steps begin.
 2. The job's status answer says that they are ready. The backend, which already polls it, fetches the image from a new internal endpoint, `GET /v1/index-jobs/{jobId}/thumbnail`.
-3. The backend checks its size (at most 1 MB) and its JPEG signature, stores it, and saves the thumbnail's key. The duration is saved with the status of the job and not with the picture (*changed on 2026-12-29*), because it can still change while the job runs.
+3. The backend checks its size (at most 1 MB) and its JPEG signature, and stores it in its database (*changed on 2026-12-30; before, it was planned as a file*). The duration is saved with the status of the job and not with the picture (*changed on 2026-12-29*), because it can still change while the job runs.
 
 **Which frame** *(changed on 2026-12-27, approved; before, it was the first of three frames that was not almost black).* `ThumbnailMaker` (`app/indexing/thumbnail_maker.py`):
 
@@ -2056,10 +2078,34 @@ The two thresholds are starting values from a few examples, no guarantee of a go
 
 **Where it waits.** `retrieval.thumbnails` (migration `0004`): `job_id` and `jpeg`, 1 to 1,000,000 bytes, checked by the service and again by the database. A repeated attempt of the job replaces the row, and leaves it as it is if it finds no picture. It is saved in its own short transaction, together with the job's row and only while the job runs.
 
-- *Ownership:* the ai-service owns this copy, the backend the final one in its storage.
-- *Retention:* the row is needed only until the backend has stored the picture. Nothing removes it yet. Step 2.13 decides how the ai-service learns of the transfer; step 2.18 removes it with the video's other data. Until then every job keeps at most 1 MB. Removing the job removes it.
+- *Ownership:* the ai-service owns this copy, the backend the final one in `core.video_thumbnails`.
+- *Retention:* the row is needed only until the backend has stored the picture. Nothing removes it yet. The ai-service is not told of the transfer; step 2.18 removes the row with the video's other data. Until then every job keeps at most 1 MB. Removing the job removes it.
 
-**Data.** `videos.thumbnail_key`, `NULL` until the image exists; the file is `thumbnails/<job id>.jpg` in the same storage (*changed on 2026-12-29; before, it was named after the video*), so a file never changes and an older job cannot replace the picture of a newer one.
+**Taking it over** (`VideoThumbnailService`, *step 2.13b*). It gets the state of a job that the ai-service has just sent, whose video is already checked (Section 11.2).
+
+1. Is the picture wanted? It is, if its job is the latest one of the video and has not given a picture yet. This only saves useless downloads.
+2. Download it. No transaction is open, and no database connection is held.
+3. In one short transaction: lock the video, ask again whether the picture is wanted, and store it.
+
+- **A. The picture of an older job never replaces that of a newer one.** The lock and the second question are enough for this.
+- **B. Once a newer job is committed, no picture of an older one is stored any more.** This also needs whoever creates the job to lock the video first (rule for step 2.17). The lock (`FOR NO KEY UPDATE`) does not stop an insert by itself: the foreign key of the new job only takes `FOR KEY SHARE`, and the two do not exclude each other. Breaking the rule would do little harm, because all jobs of a video see the same file.
+- The first picture of a job stays, even if the ai-service finds another one in a later attempt. The job may have failed afterwards: its picture still shows the video.
+- Nothing in it removes a picture. After a failure or a crash the video has the old picture or the new one, and the next transfer of the job does what is missing. This also holds if the outcome of the commit is unknown.
+
+**Why in the database and not as a file** (*decided on 2026-12-30*). A file and a row share no transaction. Tried with both ways: with files, a crash left files that nobody refers to, and the obvious clean-up after a failure deleted a file that another transfer had just referred to. In the database none of these cases exists, and deleting the video removes the picture in the same transaction. The price, measured on the developer's Mac:
+
+| | |
+|---|---|
+| Reading a picture of 60 KB / 1 MB | 0.64 / 5.3 ms, from a file 0.45 / 0.78 ms |
+| 1,000 pictures of 60 KB | 61 MB in the database, 64 MB of WAL; a backup grew from 3 to 71 MB and took 3.8 s |
+| Replacing a picture | 65 KB of WAL; the space of the old one is used again after a vacuum |
+| Ten readers at once, ten connections | about 2,700 pictures of 60 KB in a second |
+
+The pictures are in a table of their own, so listing videos never reads one (a test counts the blocks). A separate storage for them is worth another look when they become the larger part of a backup that takes too long, when pictures get larger than about 256 KB or a video gets several, or when a public deployment wants to serve them from a CDN. *These limits are proposals, not measurements.*
+
+**A job that a picture came from cannot be deleted** while the picture exists: the foreign key has no `ON DELETE` action. So a later clean-up of old jobs has to leave that job, and cannot take the picture of a video that still exists.
+
+**What the signature shows:** the file begins and ends like a JPEG. Client and database check it. It does not show that the picture is valid.
 
 **API.**
 - `thumbnailUrl` in the list and in the details: `null`, or `/api/v1/videos/{id}/thumbnail`.
@@ -2077,7 +2123,7 @@ The two thresholds are starting values from a few examples, no guarantee of a go
 
 **Deleting a video.** `DELETE /api/v1/videos/{id}` → `204`.
 
-- **Order:** the rows first, then the file. One transaction locks the video, deletes its ingestion jobs and then the video itself. The file is deleted only after the commit succeeded. The other order could leave a video in the library whose file is gone.
+- **Order:** the rows first, then the file. One transaction locks the video, deletes its thumbnail (*since step 2.13b*), its ingestion jobs and then the video itself. The file is deleted only after the commit succeeded. The other order could leave a video in the library whose file is gone.
 - **If deleting the file fails,** the video is already gone for the user, so the answer stays `204`. The file remains as an orphan that takes up space, and an error with its storage key is logged. This is the rule of Section 10.4: an orphan file is better than a row without a file.
 - **If the outcome of the commit is unknown,** the file is kept and the answer is an error.
 - **While the video is processed** (its job is `SUBMITTED` or `PROCESSING`) the answer is `409 VIDEO_IN_PROCESSING`. This cannot happen before Phase 2. From Phase 2 on, deleting must also remove the video's index, thumbnail and other derived data (Sections 5.7, 11.1 and 11.2).
@@ -2399,7 +2445,7 @@ Before any public exposure, a separate security and operations review must cover
 | Deletion and retention | Removing a video removes its file, its rows in both schemas, and all derived data; a stated retention policy |
 | Privacy | What is stored about users and their learning results, and for how long; what is sent to an external model provider, if one is used |
 | Transport and secrets | TLS, credential rotation, and secret management suited to a hosted deployment. Today secrets live only in the git-ignored `.env` (AGENTS.md); changing that needs a change to AGENTS.md (Section 17.10, row 10). |
-| Operations | Monitoring, alerting, backup and restore, recovery of failed background jobs, request correlation between the services (Section 11.3; the backend's own request identifier exists, Section 14.2) |
+| Operations | Monitoring, alerting, a reserve of free disk space for the database and its WAL (Section 10.2), backup and restore, recovery of failed background jobs, request correlation between the services (Section 11.3; the backend's own request identifier exists, Section 14.2) |
 | AI safety | The prompt-injection rules of AGENTS.md, tested against real video-derived text |
 | Legal | Terms of use, and the content rights rules of Sections 17.5 and 17.9 |
 

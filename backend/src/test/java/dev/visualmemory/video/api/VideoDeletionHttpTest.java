@@ -10,6 +10,7 @@ import dev.visualmemory.support.TestcontainersConfiguration;
 import dev.visualmemory.support.UnreachableAiServiceConfiguration;
 import dev.visualmemory.video.application.VideoFileStorage;
 import dev.visualmemory.video.application.VideoStorageException;
+import dev.visualmemory.video.application.VideoThumbnailRepository;
 import dev.visualmemory.video.domain.Video;
 import dev.visualmemory.video.domain.VideoFormat;
 import dev.visualmemory.video.domain.VideoId;
@@ -22,6 +23,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.time.Instant;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -31,12 +33,14 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /** Deleting a video over real HTTP, down to an isolated PostgreSQL and a real file. */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @Import({TestcontainersConfiguration.class, UnreachableAiServiceConfiguration.class})
 class VideoDeletionHttpTest {
 
+    private static final byte[] SMALLEST_JPEG = {(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, (byte) 0xFF, (byte) 0xD9};
     private static final Instant NOW = Instant.parse("2026-03-04T05:06:07Z");
 
     @LocalServerPort
@@ -52,18 +56,26 @@ class VideoDeletionHttpTest {
     private IngestionJobRepository jobs;
 
     @Autowired
+    private VideoThumbnailRepository thumbnails;
+
+    @Autowired
+    private TransactionTemplate transaction;
+
+    @Autowired
     private VideoFileStorage storage;
 
     private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
 
     @BeforeEach
+    @AfterEach
     void emptyTables() {
+        jdbc.update("delete from video_thumbnails");
         jdbc.update("delete from ingestion_jobs");
         jdbc.update("delete from videos");
     }
 
     @Test
-    void deletesTheVideoItsJobsAndItsFileAndNothingElse() throws Exception {
+    void deletesTheVideoItsPictureItsJobsAndItsFileAndNothingElse() throws Exception {
         Video deleted = savedVideo();
         Video other = savedVideo();
 
@@ -72,9 +84,11 @@ class VideoDeletionHttpTest {
         assertThat(response.statusCode()).as(response.body()).isEqualTo(204);
         assertThat(videos.findById(deleted.id())).isEmpty();
         assertThat(jobs.findLatestForVideo(deleted.id())).isEmpty();
+        assertThat(thumbnails.findSourceJob(deleted.id())).isEmpty();
         assertThatThrownBy(() -> storage.open(deleted.storageKey())).isInstanceOf(VideoStorageException.class);
         assertThat(videos.findById(other.id())).isPresent();
         assertThat(jobs.findLatestForVideo(other.id())).isPresent();
+        assertThat(thumbnails.findSourceJob(other.id())).isPresent();
         assertThat(storage.open(other.storageKey()).exists()).isTrue();
     }
 
@@ -87,6 +101,7 @@ class VideoDeletionHttpTest {
         assertProblem(delete(video.id().value().toString()), 409, "VIDEO_IN_PROCESSING");
 
         assertThat(videos.findById(video.id())).isPresent();
+        assertThat(thumbnails.findSourceJob(video.id())).isPresent();
         assertThat(jobs.findLatestForVideo(video.id())).isPresent();
         assertThat(storage.open(video.storageKey()).exists()).isTrue();
     }
@@ -107,7 +122,9 @@ class VideoDeletionHttpTest {
                 VideoId.newId(), new VideoTitle("Lecture"), VideoFormat.MP4, content.length, NOW);
         storage.store(video.storageKey(), new ByteArrayInputStream(content), content.length);
         videos.add(video);
-        jobs.add(IngestionJob.pendingFor(JobId.newId(), video.id(), NOW));
+        JobId jobId = JobId.newId();
+        jobs.add(IngestionJob.pendingFor(jobId, video.id(), NOW));
+        transaction.executeWithoutResult(status -> thumbnails.save(video.id(), jobId, SMALLEST_JPEG));
         return video;
     }
 

@@ -5,6 +5,7 @@ import static dev.visualmemory.video.application.TestVideoContent.webm;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
 
+import dev.visualmemory.support.DatabaseLog;
 import dev.visualmemory.support.LogEvents;
 import dev.visualmemory.support.TestcontainersConfiguration;
 import dev.visualmemory.support.UnreachableAiServiceConfiguration;
@@ -475,20 +476,8 @@ class VideoUploadHttpTest {
             assertThat(post(new MultipartBody().field("title", TITLE)
                     .file("file", "a.mp4", "video/mp4", mp4(1024)).build()).statusCode())
                     .as("uploads work again once the constraint is gone").isEqualTo(201);
-            assertThat(databaseLogWith("refuse_marker_for_test"))
+            assertThat(DatabaseLog.containing(postgres, "refuse_marker_for_test"))
                     .doesNotContain(MARKER).doesNotContain("Failing row");
-        }
-
-        /** The database's server log, once it mentions {@code text}: it arrives with a short delay. */
-        private String databaseLogWith(String text) throws InterruptedException {
-            long deadline = System.nanoTime() + WAIT.toNanos();
-            String log = postgres.getLogs();
-            while (!log.contains(text)) {
-                assertThat(System.nanoTime()).as("the database's log did not arrive in time").isLessThan(deadline);
-                Thread.sleep(50);
-                log = postgres.getLogs();
-            }
-            return log;
         }
 
         private byte[] uploadBody() {

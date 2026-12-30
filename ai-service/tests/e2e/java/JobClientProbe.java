@@ -13,7 +13,7 @@ import org.springframework.boot.restclient.autoconfigure.RestClientAutoConfigura
 
 /**
  * Asks the running ai-service about jobs with the backend's own client, configured as in the jar.
- * The backend itself does not use this client yet, so nothing else would try the two together.
+ * Nothing in the backend starts a question yet (step 2.16), so nothing else would try the two together.
  *
  * <p>Run by test_backend_job_client_e2e.py with the classes of the jar. Every argument is
  * {@code <job id>:<video id>}. For each it prints one line: the state, and then the thumbnail.

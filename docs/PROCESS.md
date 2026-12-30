@@ -443,9 +443,9 @@ The lessons of the interface and of folders are in the steps above. From the bro
 
 ## Phase 2 — Background processing and indexing
 
-**Status:** in progress. The plan was approved on 2026-12-27. Steps 2.1 to 2.13a are built.
+**Status:** in progress. The plan was approved on 2026-12-27. Steps 2.1 to 2.13 are built.
 
-**What works after step 2.13a:** the ai-service accepts a job, and its worker reads the video, chooses a thumbnail and collects pictures as evidence. From results of an analysis it would make vectors of the text, build a search index and make it the active one of the video. It survives crashes, restarts and a database that goes away. **Not yet:** the backend sends no jobs (from step 2.14 on), so nothing of this happens for an uploaded video and the user sees no change. No model exists, so speech, text and pictures are not analysed; the way to do it is built and tested with simulated models.
+**What works after step 2.13:** the ai-service accepts a job, and its worker reads the video, chooses a thumbnail and collects pictures as evidence. From results of an analysis it would make vectors of the text, build a search index and make it the active one of the video. It survives crashes, restarts and a database that goes away. The backend can take over the thumbnail of a job into its own database. **Not yet:** the backend sends no jobs (from step 2.14 on) and does not ask for them (step 2.16), so nothing of this happens for an uploaded video and the user sees no change. No model exists, so speech, text and pictures are not analysed; the way to do it is built and tested with simulated models.
 
 | Steps | Commit | CI |
 |-------|--------|----|
@@ -463,6 +463,7 @@ The lessons of the interface and of folders are in the steps above. From the bro
 | 2.12c | `e99a089` | [52513383598](https://github.com/Noamka3/visual-memory/actions/runs/52513383598) |
 | Correction: private text in the log, stopped worker | `89d480f` (with `84ca807` and `ca306bf`, which only change `.gitignore`) | [52577917027](https://github.com/Noamka3/visual-memory/actions/runs/52577917027) |
 | 2.13a | `cd11b13` | [52707184728](https://github.com/Noamka3/visual-memory/actions/runs/52707184728) |
+| Correction: videos lost in a power cut | `8aeceb1` | [52709567502](https://github.com/Noamka3/visual-memory/actions/runs/52709567502) |
 | Correction: cancelled uploads | `8a1a764` | [52300269196](https://github.com/Noamka3/visual-memory/actions/runs/52300269196) |
 
 **Goal:** an uploaded video is processed in the background, and no job is lost or done twice when a service stops. The duration, the thumbnail, the segments and the pictures are real. Speech, on-screen text and embeddings come from stand-ins, *since step 2.11 only in the tests*; the real models are Phase 3.
@@ -490,11 +491,12 @@ The decisions approved with the plan are in ARCHITECTURE.md, Section 5.7. The pl
 | [2.12b](#212b-the-search-index) | Processing a video | Building the segments, **with their settings and a version of the method**, and an explicit reference to the active index of a video | implemented |
 | [2.12c](#212c-vectors-of-the-text) | Processing a video | Vectors of text for the segments, with a simulated model in the tests | implemented |
 | [2.13a](#213a-asking-about-a-job) | Connecting the backend | New calls from the backend to the ai-service: the state of a job and its thumbnail | implemented |
-| 2.13b | Connecting the backend | Storing the thumbnail in the backend, one file for each job, with migration `V4` | not started |
-| 2.14 | Connecting the backend | Dispatcher that sends waiting jobs | not started |
+| [2.13b](#213b-taking-over-the-thumbnail) | Connecting the backend | Storing the thumbnail in the backend, in its database, with migrations `V4` and `V5` | implemented |
+| Security review | Before 2.14 | Processing of untrusted videos: sandboxing, permissions and isolation of resources. *Added on 2026-12-30 by the developer* | not started |
+| 2.14 | Connecting the backend | Dispatcher that sends waiting jobs. **Acceptance requirement:** the backend may not hang on its own database either, if that no longer answers (ARCHITECTURE §11.2) | not started |
 | 2.15 | Connecting the backend | Retries with exponential backoff and jitter; built together with 2.14 | not started |
 | 2.16 | Connecting the backend | Poller that follows the progress. **Acceptance requirement, before it asks automatically:** a question may not hang on a database connection that no longer answers; and what happens to connections if the answers are no HTTP is decided (ARCHITECTURE §11.2) | not started |
-| 2.17 | Connecting the backend | Keeping video and job status in step; processing a failed video again | not started |
+| 2.17 | Connecting the backend | Keeping video and job status in step; processing a failed video again. **Must:** lock the video before a further job is added, and add one only after the previous job has ended (ARCHITECTURE §10.1) | not started |
 | 2.18 | What the user sees | Deleting a video together with everything derived from it | not started |
 | 2.19 | What the user sees | Status, duration and thumbnail in the interface; "Try again" and "Processed". **Must include** a check that Safari and Firefox count the time of a video as Chrome does, also for files that start late (ARCHITECTURE §6.3) | not started |
 | 2.20 | Closing | Logs: following one job through both services | not started |
@@ -723,6 +725,19 @@ Found on 2026-12-30 while step 2.13b was planned. The storage of Phase 1 flushed
 - **Decided with the developer:** removing the file after such a failure must never touch a file of another operation. So it is removed only if it is the same file as the temporary one, not just one with the same name.
 - **Tests:** ARCHITECTURE §10.2, TESTING.md ("Video storage in tests"). That the flush itself happens cannot be seen by a normal test; it was checked in the experiment, where opening the directory without flushing it lost the video too.
 - **Lesson:** a limit that is written down still has to be tried once. "Can be missing" turned out to be "is missing" for an upload just before a power cut.
+
+#### 2.13b Taking over the thumbnail
+
+The design is in ARCHITECTURE §11.9, the order of the jobs in §10.1. `VideoThumbnailService` decides and holds the transaction, `VideoThumbnailRepository` stores. No new dependency, and nothing in production calls the service yet. An older backend still works with the new tables, but cannot delete a video that has a picture. The migrations are not applied to the development database: they run by themselves when the new backend is started on it, which needs a separate approval.
+
+- **Changed during planning: in the database and not as a file.** The plan was `thumbnails/<job id>.jpg`. Experiments with crashes, lost answers and two transfers at once showed that nearly every difficult case came from the file and the row having no common transaction.
+- **Changed during planning: the order of the jobs.** The latest job was the one with the latest time. If the clock goes back, the old job stays the latest. `V4` lets the database number the jobs, as step 2.12b does in the ai-service.
+- **Corrected in the second round of planning:** the first proposal removed the picture together with its job. A later clean-up of old jobs would have taken the picture of a video that still exists.
+- **Corrected while building:** `V4` has to number two jobs with the same time so that the one with the *smaller* id is the later one, because that was the rule until then. The prototype had it the other way round.
+- **Changed tests:** five tests held the old order or the list of migrations. They now ask for more than before: the latest job is also right if the clock goes back, if the times are equal and after a rollback. One of the five, in the catalog, had passed by chance in the prototype, because its result depended on random ids.
+- **Found by a deliberate defect:** a replaced picture could have kept the name of its old job, and no Java test noticed. One does now.
+- **Lesson:** ask what a decision costs before solving the cases that it brings along. Four safeguards for files were designed before the question was asked whether it has to be a file.
+- **Lesson:** a lock only excludes those who ask for it. `FOR NO KEY UPDATE` lets a new job in, which the documentation says and an experiment showed.
 
 #### Upload security review
 

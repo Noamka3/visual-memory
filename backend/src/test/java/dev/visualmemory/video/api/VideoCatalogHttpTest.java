@@ -273,17 +273,21 @@ class VideoCatalogHttpTest {
     class Details {
 
         @Test
-        void theLatestJobIsTheNewestAndOnATieTheOneWithTheSmallestId() throws Exception {
+        void theLatestJobIsTheOneAddedLastWhateverTheTimesSay() throws Exception {
             UUID video = insertVideo("with jobs", BASE);
             insertJob(video, "FAILED", BASE, MARKER);
-            UUID tieA = insertJob(video, "PENDING", BASE.plusSeconds(30), null);
-            UUID tieB = insertJob(video, "PENDING", BASE.plusSeconds(30), null);
-            String expected = byUuidOrder(tieA.toString(), tieB.toString()) < 0 ? tieA.toString() : tieB.toString();
+            UUID sameTime = insertJob(video, "PENDING", BASE, null);
+            assertLatestJob(video, sameTime, "PENDING");
 
+            UUID earlierTime = insertJob(video, "FAILED", BASE.minusSeconds(30), null);
+            assertLatestJob(video, earlierTime, "FAILED");
+        }
+
+        private void assertLatestJob(UUID video, UUID expectedJob, String expectedStatus) throws Exception {
             JsonNode details = json.readTree(expectOk(get(LIST + "/" + video)).body());
 
-            assertThat(details.get("latestJob").get("jobId").asString()).isEqualTo(expected);
-            assertThat(details.get("latestJob").get("status").asString()).isEqualTo("PENDING");
+            assertThat(details.get("latestJob").get("jobId").asString()).isEqualTo(expectedJob.toString());
+            assertThat(details.get("latestJob").get("status").asString()).isEqualTo(expectedStatus);
         }
 
         @Test

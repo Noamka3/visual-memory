@@ -23,9 +23,9 @@ import org.springframework.transaction.annotation.Transactional;
 @Transactional(readOnly = true)
 class JpaIngestionJobRepository implements IngestionJobRepository {
 
-    /** Newest first; ties on creation time are broken by id so the result is deterministic. */
+    /** Newest first, by the number that the database gave each job: the clock of the backend can go back. */
     private static final String LATEST_FOR_VIDEO =
-            "select j from IngestionJobJpaEntity j where j.videoId = :videoId order by j.createdAt desc, j.id asc";
+            "select j from IngestionJobJpaEntity j where j.videoId = :videoId order by j.acceptedOrder desc";
 
     private static final String DELETE_FOR_VIDEO =
             "delete from IngestionJobJpaEntity j where j.videoId = :videoId";

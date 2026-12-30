@@ -1,31 +1,28 @@
 """The backend's client for jobs, taken from its jar, against the real ai-service and a real database."""
 
 import subprocess
-from collections.abc import Iterator
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
 from uuid import UUID, uuid4
 
 import pytest
-from alembic import command
-from sqlalchemy import delete
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.db.engine import create_application_engine, create_db_engine
-from app.db.migrations import MIGRATION_SEARCH_PATH
-from app.db.models import IndexJobRow
-from app.jobs.index_job import IndexJob
-from app.repositories.index_job_repository import IndexJobRepository
-from app.repositories.thumbnail_repository import ThumbnailRepository
 from tests.conftest import leaked_secrets, unused_local_port
-from tests.e2e.conftest import ai_service, base_environment, digest, find_backend_jar, find_java, secrets_of
-from tests.integration.conftest import IsolatedDatabase, alembic_config
-from tests.integration.worker_helpers import NOON
+from tests.e2e.conftest import (
+    PROBE_SECONDS,
+    add_running_job,
+    ai_service,
+    base_environment,
+    digest,
+    find_java,
+    secrets_of,
+)
+from tests.integration.conftest import IsolatedDatabase
 
 pytestmark = pytest.mark.e2e
 
 PROBE = Path(__file__).parent / "java" / "JobClientProbe.java"
-PROBE_SECONDS = 60
 LARGEST_JPEG = b"\xff\xd8\xff" + b"a" * (1_000_000 - 5) + b"\xff\xd9"
 
 
@@ -50,57 +47,35 @@ class BackendClient:
         return [line.removeprefix("PROBE ") for line in lines if line.startswith("PROBE ")]
 
 
-@pytest.fixture(scope="module")
-def backend_client(tmp_path_factory: pytest.TempPathFactory, ai_service_port: int) -> BackendClient:
-    """The jar holds other jars, which Java can only use after they are taken out."""
-    directory = tmp_path_factory.mktemp("backend-classes")
-    jar = find_backend_jar()
-    extract = [find_java(), "-Djarmode=tools", "-jar", str(jar), "extract", "--destination", str(directory)]
-    subprocess.run([*extract, "--force"], check=True, capture_output=True, timeout=PROBE_SECONDS)
-    return BackendClient(f"{directory / jar.name}:{directory / 'lib'}/*", ai_service_port)
-
-
 @pytest.fixture
-def sessions(isolated_database: IsolatedDatabase) -> Iterator[sessionmaker[Session]]:
-    migrations = create_db_engine(isolated_database.ai_settings(), search_path=MIGRATION_SEARCH_PATH)
-    with migrations.begin() as connection:
-        command.upgrade(alembic_config(connection), "head")
-    migrations.dispose()
-    engine = create_application_engine(isolated_database.ai_settings())
-    session_factory = sessionmaker(engine)
-    yield session_factory
-    with session_factory.begin() as session:
-        session.execute(delete(IndexJobRow))
-    engine.dispose()
+def backend_client(backend_class_path: str, ai_service_port: int) -> BackendClient:
+    return BackendClient(backend_class_path, ai_service_port)
 
 
-def add_running_job(sessions: sessionmaker[Session], jpeg: bytes | None) -> IndexJob:
-    video_id = uuid4()
-    waiting = IndexJob.queued(uuid4(), video_id, f"videos/{video_id}.mp4", NOON)
-    with sessions.begin() as session:
-        repository = IndexJobRepository(session)
-        repository.add_if_absent(waiting)
-        running = repository.claim_next(NOON)
-        repository.save_if_running(replace(running, duration_ms=734_167, current_step="speech"))
-        if jpeg is not None:
-            ThumbnailRepository(session).save(waiting.id, jpeg)
-    return waiting
+def add_job(sessions: sessionmaker[Session], jpeg: bytes | None) -> tuple[UUID, UUID]:
+    job_id, video_id = uuid4(), uuid4()
+    add_running_job(sessions, job_id, video_id, jpeg)
+    return job_id, video_id
 
 
 def test_the_backend_understands_every_answer_of_the_ai_service(
-    backend_client: BackendClient, sessions: sessionmaker[Session], isolated_database: IsolatedDatabase, tmp_path: Path
+    backend_client: BackendClient,
+    ai_service_sessions: sessionmaker[Session],
+    isolated_database: IsolatedDatabase,
+    tmp_path: Path,
 ) -> None:
-    with_picture = add_running_job(sessions, LARGEST_JPEG)
-    without_picture = add_running_job(sessions, None)
+    with_picture = add_job(ai_service_sessions, LARGEST_JPEG)
+    without_picture = add_job(ai_service_sessions, None)
+    job_with_a_wrong_video = (with_picture[0], without_picture[1])
     log = tmp_path / "ai-service.log"
 
     with ai_service(
         backend_client.ai_service_port, isolated_database.host, isolated_database.port, isolated_database, log
     ) as service:
         answers = backend_client.ask(
-            (with_picture.id, with_picture.video_id),
-            (without_picture.id, without_picture.video_id),
-            (with_picture.id, without_picture.video_id),
+            with_picture,
+            without_picture,
+            job_with_a_wrong_video,
             (uuid4(), uuid4()),
         )
         assert leaked_secrets(service.log(), secrets_of(isolated_database)) == []

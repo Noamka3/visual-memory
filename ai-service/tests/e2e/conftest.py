@@ -23,14 +23,29 @@ import urllib.request
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
+from uuid import UUID
 
 import pytest
-from sqlalchemy import create_engine, text
+from alembic import command as alembic_command
+from sqlalchemy import create_engine, delete, text
+from sqlalchemy.orm import Session, sessionmaker
 
+from app.db.engine import create_application_engine, create_db_engine
+from app.db.migrations import MIGRATION_SEARCH_PATH
+from app.db.models import IndexJobRow
+from app.jobs.index_job import IndexJob
+from app.repositories.index_job_repository import IndexJobRepository
+from app.repositories.thumbnail_repository import ThumbnailRepository
 from tests.conftest import leaked_secrets, unused_local_port
-from tests.integration.conftest import IsolatedDatabase, isolated_database  # noqa: F401  (shared session fixture)
+from tests.integration.conftest import (  # noqa: F401  (shared session fixtures)
+    IsolatedDatabase,
+    admin_engine,
+    alembic_config,
+    isolated_database,
+)
+from tests.integration.worker_helpers import NOON
 
 AI_SERVICE_DIR = Path(__file__).resolve().parents[2]
 REPOSITORY_DIR = AI_SERVICE_DIR.parent
@@ -264,6 +279,48 @@ def find_java() -> str:
     if not candidate or not Path(candidate).exists():
         pytest.fail("Java 21 is required: set JAVA_HOME or put 'java' on PATH")
     return candidate
+
+
+PROBE_SECONDS = 60
+
+
+@pytest.fixture(scope="module")
+def backend_class_path(tmp_path_factory: pytest.TempPathFactory) -> str:
+    """The classes of the backend's jar, for the programs in tests/e2e/java.
+
+    The jar holds other jars, which Java can only use after they are taken out.
+    """
+    directory = tmp_path_factory.mktemp("backend-classes")
+    jar = find_backend_jar()
+    extract = [find_java(), "-Djarmode=tools", "-jar", str(jar), "extract", "--destination", str(directory)]
+    subprocess.run([*extract, "--force"], check=True, capture_output=True, timeout=PROBE_SECONDS)
+    return f"{directory / jar.name}:{directory / 'lib'}/*"
+
+
+@pytest.fixture
+def ai_service_sessions(isolated_database: IsolatedDatabase) -> Iterator[sessionmaker[Session]]:  # noqa: F811
+    """The migrated database of the ai-service. Its jobs are removed after the test."""
+    migrations = create_db_engine(isolated_database.ai_settings(), search_path=MIGRATION_SEARCH_PATH)
+    with migrations.begin() as connection:
+        alembic_command.upgrade(alembic_config(connection), "head")
+    migrations.dispose()
+    engine = create_application_engine(isolated_database.ai_settings())
+    session_factory = sessionmaker(engine)
+    yield session_factory
+    with session_factory.begin() as session:
+        session.execute(delete(IndexJobRow))
+    engine.dispose()
+
+
+def add_running_job(sessions: sessionmaker[Session], job_id: UUID, video_id: UUID, jpeg: bytes | None) -> None:
+    """A job of the ai-service that is running, with its picture if there is one."""
+    with sessions.begin() as session:
+        repository = IndexJobRepository(session)
+        repository.add_if_absent(IndexJob.queued(job_id, video_id, f"videos/{video_id}.mp4", NOON))
+        running_job = repository.claim_next(NOON)
+        repository.save_if_running(replace(running_job, duration_ms=734_167, current_step="speech"))
+        if jpeg is not None:
+            ThumbnailRepository(session).save(job_id, jpeg)
 
 
 @pytest.fixture(scope="module")

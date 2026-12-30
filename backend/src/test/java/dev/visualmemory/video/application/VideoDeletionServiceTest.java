@@ -39,9 +39,10 @@ class VideoDeletionServiceTest {
 
     private final VideoRepository videos = mock(VideoRepository.class);
     private final IngestionJobRepository jobs = mock(IngestionJobRepository.class);
+    private final VideoThumbnailRepository thumbnails = mock(VideoThumbnailRepository.class);
     private final VideoFileStorage storage = mock(VideoFileStorage.class);
     private final PlatformTransactionManager transactions = mock(PlatformTransactionManager.class);
-    private final VideoDeletionService service = new VideoDeletionService(videos, jobs, storage, transactions);
+    private final VideoDeletionService service = new VideoDeletionService(videos, jobs, thumbnails, storage, transactions);
 
     @BeforeEach
     void theVideoExists() {
@@ -54,7 +55,8 @@ class VideoDeletionServiceTest {
     void deletesTheFileOnlyAfterTheRowsAreCommitted() {
         service.delete(VIDEO.id());
 
-        InOrder order = inOrder(jobs, videos, transactions, storage);
+        InOrder order = inOrder(thumbnails, jobs, videos, transactions, storage);
+        order.verify(thumbnails).deleteForVideo(VIDEO.id());
         order.verify(jobs).deleteAllForVideo(VIDEO.id());
         order.verify(videos).delete(VIDEO.id());
         order.verify(transactions).commit(any());

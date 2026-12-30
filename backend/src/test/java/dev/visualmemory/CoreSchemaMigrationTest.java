@@ -14,6 +14,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.stream.Stream;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -29,7 +31,7 @@ import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 /**
- * Verifies the Flyway migrations for core.videos, core.ingestion_jobs and core.folders against an isolated
+ * Verifies the Flyway migrations for the tables of the schema core against an isolated
  * container: placement and ownership, every constraint, the indexes and cross-schema privileges.
  *
  * <p>Each test inserts rows with fresh random ids, so tests do not depend on one another.
@@ -43,9 +45,11 @@ class CoreSchemaMigrationTest {
     private static final String UNIQUE_VIOLATION = "23505";
     private static final String CHECK_VIOLATION = "23514";
     private static final String INSUFFICIENT_PRIVILEGE = "42501";
+    private static final String VALUE_IS_ALWAYS_GENERATED = "428C9";
+    private static final int LARGEST_JPEG_BYTES = 1_000_000;
 
     private static final OffsetDateTime NOW = OffsetDateTime.of(2026, 1, 1, 12, 0, 0, 0, ZoneOffset.UTC);
-    private static final List<String> CORE_TABLES = List.of("videos", "ingestion_jobs", "folders");
+    private static final List<String> CORE_TABLES = List.of("videos", "ingestion_jobs", "folders", "video_thumbnails");
 
     @Autowired
     private JdbcTemplate jdbc;
@@ -57,7 +61,7 @@ class CoreSchemaMigrationTest {
     void migrationsAreAppliedInOrder() {
         List<String> versions = jdbc.queryForList(
                 "select version from flyway_schema_history where success order by installed_rank", String.class);
-        assertThat(versions).containsExactly("1", "2", "3");
+        assertThat(versions).containsExactly("1", "2", "3", "4", "5");
     }
 
     @Test
@@ -193,8 +197,121 @@ class CoreSchemaMigrationTest {
         }
 
         @Test
+        void theDatabaseNumbersTheJobsAndNobodyElse() {
+            UUID videoId = insertVideo(Map.of());
+
+            assertViolation(() -> insertJob(videoId, Map.of("accepted_order", 7L)), VALUE_IS_ALWAYS_GENERATED, null);
+            UUID jobId = insertJob(videoId, Map.of());
+            assertViolation(() -> jdbc.update("update ingestion_jobs set accepted_order = 7 where id = ?", jobId),
+                    VALUE_IS_ALWAYS_GENERATED, null);
+        }
+
+        /** An identity column alone does not promise different numbers: a sequence can be set back. */
+        @Test
+        void twoJobsNeverHaveTheSameNumber() {
+            UUID jobId = insertJob(insertVideo(Map.of()), Map.of());
+            UUID otherVideoId = insertVideo(Map.of());
+
+            assertViolation(() -> jdbc.update("""
+                    insert into ingestion_jobs (id, video_id, status, created_at, updated_at, accepted_order)
+                    overriding system value
+                    select gen_random_uuid(), ?, 'FAILED', created_at, updated_at, accepted_order
+                    from ingestion_jobs where id = ?
+                    """, otherVideoId, jobId), UNIQUE_VIOLATION, "ingestion_jobs_accepted_order_key");
+        }
+
+        @Test
         void acceptsALastErrorOfTheMaximumLength() {
             insertJob(insertVideo(Map.of()), Map.of("last_error", "e".repeat(2000)));
+        }
+    }
+
+    @Nested
+    class VideoThumbnails {
+
+        private UUID videoId;
+        private UUID jobId;
+
+        @BeforeEach
+        void aVideoWithAJob() {
+            videoId = insertVideo(Map.of());
+            jobId = insertJob(videoId, Map.of());
+        }
+
+        /** Other tests delete all jobs, which is refused while a picture refers to one. */
+        @AfterEach
+        void removeThePictures() {
+            jdbc.update("delete from video_thumbnails");
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"video_id", "job_id", "jpeg"})
+        void rejectsMissingRequiredColumn(String column) {
+            Map<String, Object> row = new LinkedHashMap<>(thumbnailDefaults());
+            row.put(column, null);
+
+            assertViolation(() -> insert("video_thumbnails", row), NOT_NULL_VIOLATION, null);
+        }
+
+        @ParameterizedTest
+        @ValueSource(ints = {5, LARGEST_JPEG_BYTES})
+        void acceptsTheSmallestAndTheLargestPicture(int size) {
+            insertThumbnail(Map.of("jpeg", jpegOfSize(size)));
+        }
+
+        @ParameterizedTest(name = "{0}")
+        @MethodSource("dev.visualmemory.CoreSchemaMigrationTest#noJpegs")
+        void rejectsWhatDoesNotBeginAndEndLikeAJpegOrIsTooLarge(String name, byte[] content) {
+            assertViolation(() -> insertThumbnail(Map.of("jpeg", content)),
+                    CHECK_VIOLATION, "video_thumbnails_jpeg_check");
+        }
+
+        @Test
+        void rejectsASecondPictureOfAVideo() {
+            insertThumbnail(Map.of());
+
+            assertViolation(() -> insertThumbnail(Map.of()), UNIQUE_VIOLATION, "video_thumbnails_pkey");
+        }
+
+        @Test
+        void rejectsAPictureFromAJobOfAnotherVideo() {
+            UUID jobOfAnotherVideo = insertJob(insertVideo(Map.of()), Map.of());
+
+            assertViolation(() -> insertThumbnail(Map.of("job_id", jobOfAnotherVideo)),
+                    FOREIGN_KEY_VIOLATION, "video_thumbnails_job_fkey");
+        }
+
+        @Test
+        void rejectsAPictureFromAJobThatDoesNotExist() {
+            assertViolation(() -> insertThumbnail(Map.of("job_id", UUID.randomUUID())),
+                    FOREIGN_KEY_VIOLATION, "video_thumbnails_job_fkey");
+        }
+
+        /** So cleaning up old jobs cannot take away the picture of a video that still exists. */
+        @Test
+        void preventsDeletingTheJobThatThePictureCameFrom() {
+            insertThumbnail(Map.of());
+            UUID newerJobId = insertJob(videoId, Map.of());
+
+            assertViolation(() -> jdbc.update("delete from ingestion_jobs where id = ?", jobId),
+                    FOREIGN_KEY_VIOLATION, "video_thumbnails_job_fkey");
+            assertThat(jdbc.update("delete from ingestion_jobs where id = ?", newerJobId)).isEqualTo(1);
+            assertThat(jdbc.queryForObject("select count(*) from video_thumbnails where video_id = ?",
+                    Integer.class, videoId)).isEqualTo(1);
+        }
+
+        private void insertThumbnail(Map<String, Object> overrides) {
+            Map<String, Object> row = new LinkedHashMap<>(thumbnailDefaults());
+            row.putAll(overrides);
+            insert("video_thumbnails", row);
+        }
+
+        private Map<String, Object> thumbnailDefaults() {
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("video_id", videoId);
+            row.put("job_id", jobId);
+            row.put("jpeg", jpegOfSize(100));
+            return row;
         }
     }
 
@@ -272,8 +389,8 @@ class CoreSchemaMigrationTest {
 
         @Test
         void videoJobsIndexCoversVideoThenNewestFirst() {
-            assertThat(indexDefinition("ingestion_jobs_video_id_created_at_idx"))
-                    .endsWith("USING btree (video_id, created_at DESC)");
+            assertThat(indexDefinition("ingestion_jobs_video_id_accepted_order_idx"))
+                    .endsWith("USING btree (video_id, accepted_order DESC)");
         }
 
         @Test
@@ -299,7 +416,8 @@ class CoreSchemaMigrationTest {
                     from pg_class c
                     join pg_namespace n on n.oid = c.relnamespace
                     cross join lateral aclexplode(coalesce(c.relacl, acldefault('r', c.relowner))) acl
-                    where n.nspname = 'core' and c.relname in ('videos', 'ingestion_jobs', 'folders') and acl.grantee = 0
+                    where n.nspname = 'core' and acl.grantee = 0
+                      and c.relname in ('videos', 'ingestion_jobs', 'folders', 'video_thumbnails')
                     """, Integer.class);
             assertThat(publicGrants).isZero();
         }
@@ -370,6 +488,31 @@ class CoreSchemaMigrationTest {
                 Arguments.of("submit_attempts", -1, "ingestion_jobs_submit_attempts_check"),
                 Arguments.of("last_error", "e".repeat(2001), "ingestion_jobs_last_error_check"),
                 Arguments.of("updated_at", NOW.minusSeconds(1), "ingestion_jobs_updated_at_check"));
+    }
+
+    static Stream<Arguments> noJpegs() {
+        byte[] withoutEnd = jpegOfSize(100);
+        withoutEnd[99] = 0;
+        byte[] withoutStart = jpegOfSize(100);
+        withoutStart[2] = 0;
+        return Stream.of(
+                Arguments.of("empty", new byte[0]),
+                Arguments.of("start and end share a byte",
+                        new byte[] {(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, (byte) 0xD9}),
+                Arguments.of("cut off", withoutEnd),
+                Arguments.of("another kind of file", withoutStart),
+                Arguments.of("one byte too large", jpegOfSize(LARGEST_JPEG_BYTES + 1)));
+    }
+
+    /** Begins and ends like a JPEG; everything between is zero. */
+    private static byte[] jpegOfSize(int size) {
+        byte[] content = new byte[size];
+        content[0] = (byte) 0xFF;
+        content[1] = (byte) 0xD8;
+        content[2] = (byte) 0xFF;
+        content[size - 2] = (byte) 0xFF;
+        content[size - 1] = (byte) 0xD9;
+        return content;
     }
 
     static Stream<Arguments> invalidFolderValues() {

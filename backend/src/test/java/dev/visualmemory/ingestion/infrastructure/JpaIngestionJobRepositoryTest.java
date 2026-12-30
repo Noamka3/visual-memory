@@ -15,7 +15,6 @@ import dev.visualmemory.video.domain.VideoId;
 import dev.visualmemory.video.domain.VideoRepository;
 import dev.visualmemory.video.domain.VideoTitle;
 import java.time.Instant;
-import java.util.Comparator;
 import java.util.List;
 import java.util.UUID;
 import java.util.stream.IntStream;
@@ -110,29 +109,54 @@ class JpaIngestionJobRepositoryTest {
     }
 
     @Test
-    void findsTheMostRecentlyCreatedJob() {
+    void findsTheMostRecentlyAddedJob() {
         Video video = addVideo();
         jobs.add(IngestionJob.pendingFor(JobId.newId(), video.id(), T0));
+        jobs.add(IngestionJob.pendingFor(JobId.newId(), video.id(), T0.plusSeconds(30)));
         IngestionJob newest = IngestionJob.pendingFor(JobId.newId(), video.id(), T0.plusSeconds(60));
         jobs.add(newest);
-        jobs.add(IngestionJob.pendingFor(JobId.newId(), video.id(), T0.plusSeconds(30)));
 
         assertThat(jobs.findLatestForVideo(video.id())).contains(newest);
     }
 
     @Test
-    void breaksTiesOnCreationTimeBySmallestId() {
+    void aClockThatWentBackDoesNotMakeAnOldJobTheLatest() {
+        Video video = addVideo();
+        jobs.add(IngestionJob.pendingFor(JobId.newId(), video.id(), T0));
+        IngestionJob newest = IngestionJob.pendingFor(JobId.newId(), video.id(), T0.minusSeconds(3600));
+        jobs.add(newest);
+
+        assertThat(jobs.findLatestForVideo(video.id())).contains(newest);
+    }
+
+    @Test
+    void aJobThatWasRolledBackLeavesTheOrderAsItIs() {
+        Video video = addVideo();
+        IngestionJob first = IngestionJob.pendingFor(JobId.newId(), video.id(), T0);
+        jobs.add(first);
+
+        transaction.executeWithoutResult(status -> {
+            jobs.add(IngestionJob.pendingFor(JobId.newId(), video.id(), T0));
+            status.setRollbackOnly();
+        });
+        assertThat(jobs.findLatestForVideo(video.id())).contains(first);
+
+        IngestionJob next = IngestionJob.pendingFor(JobId.newId(), video.id(), T0);
+        jobs.add(next);
+        assertThat(jobs.findLatestForVideo(video.id())).contains(next);
+    }
+
+    @Test
+    void ofJobsWithTheSameTimeTheLastOneAddedIsTheLatestWhateverItsId() {
         Video video = addVideo();
         List<IngestionJob> sameTime = IntStream.range(0, 4)
                 .mapToObj(i -> IngestionJob.pendingFor(new JobId(UUID.randomUUID()), video.id(), T0))
                 .toList();
-        sameTime.forEach(jobs::add);
-        // PostgreSQL orders UUIDs by unsigned bytes, as their lowercase text sorts; not like UUID.compareTo.
-        IngestionJob smallestId = sameTime.stream()
-                .min(Comparator.comparing(job -> job.id().value().toString()))
-                .orElseThrow();
 
-        assertThat(jobs.findLatestForVideo(video.id())).contains(smallestId);
+        for (IngestionJob job : sameTime) {
+            jobs.add(job);
+            assertThat(jobs.findLatestForVideo(video.id())).contains(job);
+        }
     }
 
     @Test

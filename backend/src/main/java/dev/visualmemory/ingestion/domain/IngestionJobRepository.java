@@ -10,8 +10,9 @@ public interface IngestionJobRepository {
     void add(IngestionJob job);
 
     /**
-     * The video's most recently created job, shown in the video details. If several jobs share
-     * the latest creation time, the one with the smallest id is returned, so the answer is stable.
+     * The job that was added to the video last, whatever its creation time says. This is certain as long as
+     * whoever adds a further job to a video locks the video first; without that, two jobs that are added
+     * at the same time are ordered by when they were inserted and not by when they were committed.
      */
     Optional<IngestionJob> findLatestForVideo(VideoId videoId);
 
