@@ -1,9 +1,9 @@
 package dev.visualmemory.video.infrastructure;
 
 import static java.nio.file.StandardOpenOption.CREATE_NEW;
-import static java.nio.file.StandardOpenOption.READ;
 import static java.nio.file.StandardOpenOption.WRITE;
 
+import dev.visualmemory.video.application.VideoFileExistsException;
 import dev.visualmemory.video.application.VideoFileStorage;
 import dev.visualmemory.video.application.VideoFileTooLargeException;
 import dev.visualmemory.video.application.VideoStorageException;
@@ -13,6 +13,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
+import java.nio.file.DirectoryStream;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
@@ -20,6 +21,7 @@ import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.regex.Pattern;
 import org.slf4j.Logger;
@@ -61,12 +63,10 @@ import org.springframework.core.io.Resource;
  *   <li>{@link #open} checks the file and then returns a resource that opens it later. A process
  *       that can write to the directory could swap the file in between.</li>
  *   <li>If the root itself had to be created, its own name in the directory above is not flushed.</li>
- *   <li>{@link #delete} does not flush the directory. After a power cut, a deleted file can be there
- *       again, without a video.</li>
  *   <li>A file can be left in {@code .incoming/}: if the process is killed while writing, or if
  *       removing the temporary name fails. If that happens after the link was created, the leftover
- *       is a second name of the stored file, so {@link #delete} does not free its disk space until
- *       the leftover is removed, at the next start ({@link #removeLeftovers}).</li>
+ *       is a second name of the stored file, which {@link #delete} removes too, or
+ *       else the next start ({@link #removeLeftovers}).</li>
  * </ul>
  */
 public final class LocalVideoFileStorage implements VideoFileStorage {
@@ -84,16 +84,25 @@ public final class LocalVideoFileStorage implements VideoFileStorage {
     private static final String SETTING = VideoStorageProperties.SETTING;
 
     private final Path videos;
+    private final Object videosAtTheStart;
+    private final StorageIdFile idFile;
+    private final StorageId id;
     private final Path incoming;
 
-    /** Prepares and checks the directory; fails fast with an {@link IllegalStateException}. */
-    public LocalVideoFileStorage(Path configuredRoot) {
+    /**
+     * Prepares and checks the directory; fails fast with an {@link IllegalStateException}.
+     *
+     * @param id the identifier that the directory has, and has to keep
+     */
+    LocalVideoFileStorage(Path configuredRoot, StorageId id) {
         Objects.requireNonNull(configuredRoot, "storage root is required");
         Path root = StorageDirectories.prepareRoot(configuredRoot);
+        this.id = Objects.requireNonNull(id, "storage id is required");
+        this.idFile = new StorageIdFile(root);
         this.videos = StorageDirectories.realSubdirectory(root, VIDEOS_DIRECTORY);
         this.incoming = StorageDirectories.realSubdirectory(root, INCOMING_DIRECTORY);
         verifyHardLinks();
-        verifyDirectoriesCanBeForced(root);
+        this.videosAtTheStart = verifyDirectoriesCanBeForced(root);
         log.info("Video storage directory: {}", root);
     }
 
@@ -148,10 +157,60 @@ public final class LocalVideoFileStorage implements VideoFileStorage {
     public void delete(StorageKey key) {
         Path path = resolve(Objects.requireNonNull(key, "storage key is required"));
         try {
+            requireTheStorageOfTheStart();
+            // First every other name of the file, while its own name still tells which they are.
+            deleteTemporaryNamesOf(path);
             Files.deleteIfExists(path);
+            StorageDirectories.force(videos);
+            requireTheStorageOfTheStart();
         } catch (IOException ex) {
             throw new VideoStorageException("could not delete the stored file for storage key " + key, ex);
         }
+    }
+
+    /**
+     * A temporary name that could not be removed after storing is a second name of the same file: the
+     * content would stay on the disk. The temporary file of a running upload is another file and stays.
+     */
+    private void deleteTemporaryNamesOf(Path storedFile) throws IOException {
+        if (!Files.isRegularFile(storedFile, LinkOption.NOFOLLOW_LINKS)) {
+            return;
+        }
+        try (DirectoryStream<Path> temporaryFiles = Files.newDirectoryStream(incoming, "*" + TEMPORARY_SUFFIX)) {
+            for (Path temporary : temporaryFiles) {
+                if (isSameFile(temporary, storedFile)) {
+                    Files.delete(temporary);
+                }
+            }
+        }
+    }
+
+    /** False for a file that a running upload has just removed, and for a link, which is not the file itself. */
+    private static boolean isSameFile(Path temporary, Path storedFile) throws IOException {
+        try {
+            return Files.isRegularFile(temporary, LinkOption.NOFOLLOW_LINKS) && Files.isSameFile(temporary, storedFile);
+        } catch (NoSuchFileException ex) {
+            return false;
+        }
+    }
+
+    /**
+     * A file that is not there counts as deleted, otherwise a deletion could not be repeated. That is wrong
+     * if the disk was disconnected, or another one is in its place: then the file still exists.
+     *
+     * <p>Two things are compared, because each misses a case: a copy of the storage has the same identifier,
+     * and two disks that were prepared in the same way can have the same directory number.
+     */
+    private void requireTheStorageOfTheStart() throws IOException {
+        boolean isTheSame = videosAtTheStart.equals(identityOf(videos)) && idFile.read().equals(Optional.of(id));
+        if (!isTheSame) {
+            throw new IOException("the storage directory is not the one of the start");
+        }
+    }
+
+    /** Which directory this is, whatever its path: on macOS and Linux its number on its device. */
+    private static Object identityOf(Path directory) throws IOException {
+        return Files.readAttributes(directory, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS).fileKey();
     }
 
     /**
@@ -235,7 +294,7 @@ public final class LocalVideoFileStorage implements VideoFileStorage {
         try {
             Files.createLink(target, temporary);
         } catch (FileAlreadyExistsException ex) {
-            throw new VideoStorageException("a file already exists for storage key " + key, ex);
+            throw new VideoFileExistsException("a file already exists for storage key " + key, ex);
         } catch (IOException ex) {
             throw new VideoStorageException("could not publish the video file for storage key " + key, ex);
         }
@@ -244,19 +303,13 @@ public final class LocalVideoFileStorage implements VideoFileStorage {
     /** If this fails, the caller is told that nothing was stored, so the published file is removed again. */
     private void makeNameDurable(Path target, Path temporary, StorageKey key) {
         try {
-            forceDirectory(videos);
+            StorageDirectories.force(videos);
+            requireTheStorageOfTheStart();
         } catch (IOException ex) {
             VideoStorageException failure =
                     new VideoStorageException("could not make the video file durable for storage key " + key, ex);
             discardPublished(target, temporary, key, failure);
             throw failure;
-        }
-    }
-
-    /** Asks the operating system to flush the names in this directory to the device. */
-    private static void forceDirectory(Path directory) throws IOException {
-        try (FileChannel channel = FileChannel.open(directory, READ)) {
-            channel.force(true);
         }
     }
 
@@ -319,10 +372,11 @@ public final class LocalVideoFileStorage implements VideoFileStorage {
     }
 
     /** Also makes the two directories themselves durable, which may have just been created. */
-    private void verifyDirectoriesCanBeForced(Path root) {
+    private Object verifyDirectoriesCanBeForced(Path root) {
         try {
-            forceDirectory(root);
-            forceDirectory(videos);
+            StorageDirectories.force(root);
+            StorageDirectories.force(videos);
+            return identityOf(videos);
         } catch (IOException ex) {
             throw new IllegalStateException(
                     SETTING + " must support synchronizing its directories with the disk.", ex);

@@ -15,8 +15,9 @@ import org.springframework.transaction.support.TransactionTemplate;
 /**
  * Deletes a video for good: its picture, its ingestion jobs, its row and its file (ARCHITECTURE §11.10).
  *
- * <p>The rows go first, in one transaction. The file is deleted only after that transaction
- * committed: a file without a row wastes space, but a row without a file is a broken video.
+ * <p>The rows go first, in one transaction, which also notes that the file is to be deleted. The file is
+ * deleted only after that transaction committed: a row without a file would be a broken video. If the
+ * backend stops in between, the next start deletes the file ({@link VideoFiles#finishInterruptedWork}).
  */
 public class VideoDeletionService {
 
@@ -25,26 +26,26 @@ public class VideoDeletionService {
     private final VideoRepository videos;
     private final IngestionJobRepository jobs;
     private final VideoThumbnailRepository thumbnails;
-    private final VideoFileStorage storage;
+    private final VideoFiles files;
     private final TransactionTemplate transaction;
 
     public VideoDeletionService(
             VideoRepository videos,
             IngestionJobRepository jobs,
             VideoThumbnailRepository thumbnails,
-            VideoFileStorage storage,
+            VideoFiles files,
             PlatformTransactionManager transactionManager) {
         this.videos = Objects.requireNonNull(videos, "video repository is required");
         this.jobs = Objects.requireNonNull(jobs, "job repository is required");
         this.thumbnails = Objects.requireNonNull(thumbnails, "thumbnail repository is required");
-        this.storage = Objects.requireNonNull(storage, "storage is required");
+        this.files = Objects.requireNonNull(files, "video files are required");
         this.transaction = new TransactionTemplate(
                 Objects.requireNonNull(transactionManager, "transaction manager is required"));
     }
 
     /**
      * Deletes the video. If only its file could not be deleted, the video is gone all the same, so
-     * this is logged and not reported as a failure.
+     * this is logged and not reported as a failure; the next start tries again.
      *
      * @throws IllegalStateException      if called inside an active transaction, whose owner could
      *                                    still roll back after the file was deleted
@@ -55,8 +56,21 @@ public class VideoDeletionService {
         if (TransactionSynchronizationManager.isActualTransactionActive()) {
             throw new IllegalStateException("delete must not run inside an existing transaction");
         }
-        StorageKey fileKey = transaction.execute(status -> deleteRows(id));
-        deleteFile(fileKey);
+        StorageKey fileKey = deleteRowsAndCommit(id);
+        files.delete(fileKey);
+    }
+
+    /** A failure can also come after the commit, so afterwards the video may exist or not. */
+    private StorageKey deleteRowsAndCommit(VideoId id) {
+        try {
+            return transaction.execute(status -> deleteRows(id));
+        } catch (VideoNotFoundException | VideoInProcessingException refusal) {
+            throw refusal;
+        } catch (RuntimeException failure) {
+            log.error("Deleting video {} failed with {}; it may be deleted all the same",
+                    id.value(), failure.getClass().getName());
+            throw failure;
+        }
     }
 
     /** @return the key of the file that no row points to once this transaction is committed */
@@ -71,15 +85,7 @@ public class VideoDeletionService {
         thumbnails.deleteForVideo(id);
         jobs.deleteAllForVideo(id);
         videos.delete(id);
+        files.release(video.storageKey());
         return video.storageKey();
-    }
-
-    private void deleteFile(StorageKey key) {
-        try {
-            storage.delete(key);
-        } catch (RuntimeException failure) {
-            log.error("Video deleted, but its stored file {} could not be deleted: {}",
-                    key, failure.getClass().getName());
-        }
     }
 }

@@ -29,7 +29,8 @@ class VideoUploadConfigurationTest {
 
     private final WebApplicationContextRunner contextRunner = new WebApplicationContextRunner()
             .withConfiguration(AutoConfigurations.of(MultipartAutoConfiguration.class))
-            .withUserConfiguration(VideoStorageConfiguration.class, VideoUploadConfiguration.class)
+            .withUserConfiguration(VideoStorageConfiguration.class,
+                    TestVideoStorage.IdentifierWithoutDatabase.class, VideoUploadConfiguration.class)
             .withPropertyValues("app.video-storage.dir=" + root);
 
     @Test

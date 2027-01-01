@@ -502,7 +502,7 @@ The decisions approved with the plan are in ARCHITECTURE.md, Section 5.7. The pl
 | [A1](#stage-a1-less-of-ffmpeg-for-a-video) | Security, before 2.14 | What ffprobe and ffmpeg may do with a video that nobody has checked. *The stages A1, A2 and B were added on 2026-12-30, after a security research that the developer asked for* | implemented |
 | [A2](#stage-a2-what-is-done-and-what-is-left) | Security, before 2.14 | Uploads: how many at once and how much disk space stays free (4 and 5 GB as settings to start with), slow uploads, and listening only on the own computer. *Two smaller requirements were built with step 2.13c* | listening only on the own computer, and refusing foreign host names: implemented; the other three: not started |
 | [2.13c](#213c-one-backend-and-no-temporary-files-left) | Connecting the backend, before A2 | One backend for each storage directory (a lock), and removing the temporary files that a crash or a power cut left behind (ARCHITECTURE §10.5) | implemented |
-| [2.13d](#files-that-no-video-refers-to-research-and-plan) | Connecting the backend, before A2 | No file without a video: a note in the database before every upload and with every deletion, recovery at the start, and an identifier that ties the database to its storage directory (migration `V6`, ARCHITECTURE §10.5). *Added on 2026-12-30 by the developer* | planned |
+| [2.13d](#213d-no-file-without-a-video) | Connecting the backend, before A2 | No file without a video: a note in the database before every upload and with every deletion, recovery at the start, and an identifier that ties the database to its storage directory (migration `V6`, ARCHITECTURE §10.5). *Added on 2026-12-30 by the developer* | implemented |
 | B | Security, before 2.14 | Decoding in a container without rights, secrets and network. **Must:** no access to other videos or to the Docker socket, limits by the system, everything it returns is untrusted, recovery when it or the service is killed. To be compared first: one container that stays, or a new one for each video | not started |
 | 2.14 | Connecting the backend | Dispatcher that sends waiting jobs. **Acceptance requirement:** the backend may not hang on its own database either, if that no longer answers (ARCHITECTURE §11.2) | not started |
 | 2.15 | Connecting the backend | Retries with exponential backoff and jitter; built together with 2.14 | not started |
@@ -777,8 +777,25 @@ The first part of the plan "Files that no video refers to" (ARCHITECTURE §10.5)
 - **Found by the independent review:** three older end-to-end tests started a second backend program on the storage directory of the first, and the lock refused it. The program has a directory of its own now. Only the new tests had been run until then.
 - **Found by the independent review:** the order was checked for one of the two directories only.
 - **Before the first start of this version, stop an older backend.** It does not know the lock, so the new one could remove the files of its uploads.
-- **Not solved by this step:** a complete file without a row after a crash between storing and saving, and a deleted video whose file stays. That is step 2.13d.
+- **Not solved by this step:** a complete file without a row after a crash between storing and saving, and a deleted video whose file stays. That was step 2.13d.
 - **Upgrades, moved behind step 2.13d:** Spring Boot 4.2 gives a refused permission another exception (`PermissionDeniedDataAccessException`), which two tests do not expect; PostgreSQL still refuses. TypeScript 7 is not supported by `typescript-eslint` yet.
+
+#### 2.13d No file without a video
+
+The second part of the plan "Files that no video refers to" (ARCHITECTURE §10.5): `VideoFiles` and the port `UnattachedFiles` in `video.application`, `JdbcUnattachedFiles` and `StorageBinding` in `video.infrastructure`, and the migration `V6`. No new dependency, no new setting, no change of the API.
+
+- **What it does:** the database keeps a note about every file that may exist without a video. The next start works through the notes. A file goes only if its note says so for good and no video has its key.
+- **Simpler than planned:** the recovery runs before the first request, and not beside the normal work. There are only a few notes, and there is no second thread to think about.
+- **Added while building:** a database that already had videos trusted whichever directory was configured at the first start. Now one of the newest videos must have its file there.
+- **Added while building:** the storage compares itself with the one of the start before a missing file counts as deleted.
+- **Found by the independent review** (it tried the packaged backend with two disk images): the first version compared only the number of the directory. Two disks that were prepared in the same way had the same number, so the file of a deleted video could have stayed for good. Now the identifier is compared too.
+- **Found by the independent review:** the start could wait for ever for a transaction that a lost connection had left behind. The wait has a limit now. The same wait is needed: without it, the start would miss the note of a deletion that is still being committed. A comment and a test say so now.
+- **Found by the independent review:** the refusals did not say what to do, for example when the storage was moved without its hidden files; and two tests looked at the database a moment too early (seen once in 300 runs).
+- **Checked against the version before:** its jar runs on the new schema and ignores the notes; the new version finishes them afterwards (ARCHITECTURE §10.5, "Update and going back").
+- **The tests share one database between several storage directories.** The new rule refuses that. A new directory therefore empties the shared database first, and two backends at the same time have a database each.
+- **Lesson:** Java reads `1-1-1-1-1` as a valid UUID. A test with damaged identifiers found it.
+- **Lesson:** a stress run reported success although not one deletion had happened: the script had swallowed its own error. A run must count what it did, and somebody has to read the count.
+- **Before the first start of this version on existing data:** back up the database and the storage directory together. The start runs the migrations by itself.
 
 #### Updates of dependencies
 
@@ -792,12 +809,12 @@ Approved by the developer on 2026-12-30 as a change of its own, between the stag
 
 #### Files that no video refers to: research and plan
 
-Asked for by the developer on 2026-12-30. Research and planning only: nothing is built. The design is in ARCHITECTURE §10.5.
+Asked for by the developer on 2026-12-30. Research and planning only; the steps 2.13c and 2.13d built it later. The design is in ARCHITECTURE §10.5.
 
 - **Found:** the more serious gap is in the deletion, not in the upload. If the backend is killed during the commit of a deletion, the video that the user deleted stays on the disk, and nothing says so.
 - **Found:** a file without a row is not always an orphan. PostgreSQL can finish the commit of an upload after the backend was killed.
 - **Found:** after a simulated power cut, the temporary name of a video that was stored successfully was there again. It would keep the content after a deletion.
-- **Built since:** the lock and the temporary files, as step 2.13c. The rest is now step 2.13d; the lines below use the numbers of that day.
+- **Built since:** the lock and the temporary files, as step 2.13c. The rest was built as step 2.13d; the lines below use the numbers of that day.
 - **Decided with the developer:** notes in the database instead of comparing the directory with the database; recovery only at the start; flushing the directory with every deletion; a procedure for backup and restore; the order Dependabot, A2, 2.13c, B, 2.14.
 - **Asked for by the developer:** a wrong or missing storage directory must not remove a note, and a single backend must not depend on the port. The answer is an identifier and a lock, two small files.
 - **Changed while planning:** first this was to be a part of step 2.18, together with the table for the ai-service. The two turned out to be separate, so there was no reason to wait. The first idea also kept a row locked while a file was deleted; with two states, no connection is held.

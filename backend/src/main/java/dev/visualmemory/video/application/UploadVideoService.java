@@ -24,7 +24,7 @@ import org.springframework.transaction.UnexpectedRollbackException;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 /**
- * Uploads a video: validates it, stores the file, then saves the video (UPLOADED) and its
+ * Uploads a video: validates it, stores its file, then saves the video (UPLOADED) and its
  * ingestion job (PENDING) in one new database transaction. It only orchestrates; the rules live in
  * its collaborators. Flow and failure table: ARCHITECTURE §10.4.
  *
@@ -32,13 +32,14 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
  *   <li>Refuses to run inside an existing transaction, before reading any input.</li>
  *   <li>Validates and stores the file with no transaction and no database connection held.</li>
  *   <li>Saves the number of bytes actually stored, never a size the client declared.</li>
- *   <li>Writes both rows in a new transaction and returns only after its commit returned.</li>
+ *   <li>Writes both rows in a new transaction, together with the end of the file's note
+ *       ({@link VideoFiles#attach}), and returns only after its commit returned.</li>
  * </ol>
  *
  * <p>Not atomic: the file and the database share no transaction. The guarantee is that the file
- * is deleted only when this upload stored it and nothing of it can be committed; whenever that is
- * not proven, the file is kept (an orphan file is better than a row pointing to a deleted file).
- * Nothing is retried or cleaned up automatically.
+ * is deleted only when this upload stored it and nothing of it can be committed. Whenever that is
+ * not proven, the file and its note are kept, and the next start of the backend finds out
+ * ({@link VideoFiles#finishInterruptedWork}).
  *
  * <p>Failures are rethrown unchanged, except an unknown commit outcome
  * ({@link VideoUploadOutcomeUnknownException}). Logs name only the video id or storage key and
@@ -53,7 +54,7 @@ public class UploadVideoService {
     private static final TransactionDefinition NEW_READ_WRITE_TRANSACTION = TransactionDefinition.withDefaults();
 
     private final VideoUploadValidator validator;
-    private final VideoFileStorage storage;
+    private final VideoFiles files;
     private final VideoRepository videos;
     private final IngestionJobRepository jobs;
     private final FolderRepository folders;
@@ -63,7 +64,7 @@ public class UploadVideoService {
 
     public UploadVideoService(
             VideoUploadValidator validator,
-            VideoFileStorage storage,
+            VideoFiles files,
             VideoRepository videos,
             IngestionJobRepository jobs,
             FolderRepository folders,
@@ -71,7 +72,7 @@ public class UploadVideoService {
             Clock clock,
             long maxUploadBytes) {
         this.validator = Objects.requireNonNull(validator, "validator is required");
-        this.storage = Objects.requireNonNull(storage, "storage is required");
+        this.files = Objects.requireNonNull(files, "video files are required");
         this.videos = Objects.requireNonNull(videos, "video repository is required");
         this.jobs = Objects.requireNonNull(jobs, "job repository is required");
         this.folders = Objects.requireNonNull(folders, "folder repository is required");
@@ -105,7 +106,7 @@ public class UploadVideoService {
         JobId jobId = JobId.newId();
         StorageKey key = StorageKey.forVideo(videoId, upload.format());
 
-        long storedBytes = storage.store(key, upload.content(), maxUploadBytes);
+        long storedBytes = files.store(key, upload.content(), maxUploadBytes);
         WrittenVideo written = beginAndWriteRows(key, upload, videoId, jobId, storedBytes, folderId);
         commit(written.transaction(), videoId);
         return new UploadedVideo(videoId, jobId, VideoStatus.UPLOADED, written.video().folderId());
@@ -129,11 +130,12 @@ public class UploadVideoService {
             job = IngestionJob.pendingFor(jobId, videoId, now);
             transaction = transactionManager.getTransaction(NEW_READ_WRITE_TRANSACTION);
         } catch (RuntimeException | Error failure) {
-            deleteStoredFile(key, failure);
+            files.discard(key, failure);
             throw failure;
         }
         try {
             requireNewTransaction(transaction);
+            files.attach(key);
             Video placedVideo = video.inFolder(existingOrNone(folderId));
             videos.add(placedVideo);
             jobs.add(job);
@@ -195,7 +197,7 @@ public class UploadVideoService {
                     rollbackFailure.getClass().getName(), key);
             return;
         }
-        deleteStoredFile(key, failure);
+        files.discard(key, failure);
     }
 
     /**
@@ -219,16 +221,5 @@ public class UploadVideoService {
     private static void logUnknownOutcome(VideoId videoId, Throwable failure) {
         log.warn("Upload of video {}: commit failed with {}; outcome unknown, stored file kept",
                 videoId.value(), failure.getClass().getName());
-    }
-
-    /** Only called when this upload stored the file and nothing of it can be committed. */
-    private void deleteStoredFile(StorageKey key, Throwable failure) {
-        try {
-            storage.delete(key);
-        } catch (RuntimeException | Error deleteFailure) {
-            failure.addSuppressed(deleteFailure);
-            log.error("Upload failed and its stored file {} could not be deleted: {}",
-                    key, deleteFailure.getClass().getName());
-        }
     }
 }

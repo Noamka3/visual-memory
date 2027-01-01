@@ -26,6 +26,7 @@ import dev.visualmemory.video.domain.VideoRepository;
 import dev.visualmemory.video.domain.VideoStatus;
 import dev.visualmemory.video.domain.VideoTitle;
 import dev.visualmemory.video.infrastructure.LocalVideoFileStorage;
+import dev.visualmemory.video.infrastructure.TestVideoStorage;
 import jakarta.persistence.EntityManagerFactory;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -39,7 +40,9 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
@@ -115,6 +118,9 @@ class UploadVideoServiceIntegrationTest {
     private PlatformTransactionManager transactionManager;
 
     @Autowired
+    private UnattachedFiles notes;
+
+    @Autowired
     private JdbcTemplate jdbc;
 
     @Autowired
@@ -130,7 +136,7 @@ class UploadVideoServiceIntegrationTest {
 
     @BeforeEach
     void setUp() {
-        storage = new LocalVideoFileStorage(root);
+        storage = TestVideoStorage.in(root);
         emptyTables();
     }
 
@@ -149,6 +155,7 @@ class UploadVideoServiceIntegrationTest {
     private void emptyTables() {
         jdbc.update("delete from ingestion_jobs");
         jdbc.update("delete from videos");
+        jdbc.update("delete from unattached_files");
     }
 
     @Nested
@@ -169,6 +176,7 @@ class UploadVideoServiceIntegrationTest {
                             VideoFormat.MP4, content.length, NOW));
             assertThat(jobs.findLatestForVideo(result.videoId())).contains(
                     IngestionJob.pendingFor(result.jobId(), result.videoId(), NOW));
+            assertThat(notedFiles()).as("the file belongs to a video now").isEmpty();
             assertThat(callerStream.closed).as("the caller owns its stream").isFalse();
         }
 
@@ -392,7 +400,7 @@ class UploadVideoServiceIntegrationTest {
         }
 
         @Test
-        void aStorageFailureSavesNothingAndDeletesNothing() {
+        void aStorageFailureSavesNothingAndLeavesNothing() {
             RecordingStorage failingStorage = new RecordingStorage(storage) {
                 @Override
                 public long store(StorageKey key, InputStream content, long maxBytes) {
@@ -404,8 +412,10 @@ class UploadVideoServiceIntegrationTest {
                     .upload(TITLE, MP4, stream(mp4(PREFIX_BYTES)), null))
                     .isExactlyInstanceOf(VideoStorageException.class);
 
-            assertThat(failingStorage.deletedKeys).isEmpty();
+            // The storage may have failed after it had stored the file, so the file is deleted in any case.
+            assertThat(failingStorage.deletedKeys).hasSize(1);
             assertNothingSaved();
+            assertNoVideoFiles();
         }
 
         @Test
@@ -426,6 +436,7 @@ class UploadVideoServiceIntegrationTest {
             assertThat(preoccupiedStorage.deletedKeys).isEmpty();
             assertThat(Files.readAllBytes(onlyVideoFile())).isEqualTo(existing);
             assertNothingSaved();
+            assertThat(notedFiles()).isEmpty();
         }
 
         @Test
@@ -526,6 +537,7 @@ class UploadVideoServiceIntegrationTest {
 
             assertNothingSaved();
             assertThat(videoFiles()).as("not proven uncommitted, so kept").hasSize(1);
+            assertThat(notedFiles().values()).as("the next start decides").containsExactly("UPLOADING");
         }
 
         @Test
@@ -549,6 +561,7 @@ class UploadVideoServiceIntegrationTest {
 
             assertNothingSaved();
             assertThat(videoFiles()).as("the orphan file stays").hasSize(1);
+            assertThat(notedFiles().values()).as("the next start deletes it").containsExactly("TO_DELETE");
         }
     }
 
@@ -585,12 +598,13 @@ class UploadVideoServiceIntegrationTest {
                         assertThat(jobs.findLatestForVideo(videoId)).isPresent();
                         Path file = root.resolve(StorageKey.forVideo(videoId, VideoFormat.MP4).value());
                         assertThat(file).as("the committed row's file is kept").isRegularFile();
+                        assertThat(notedFiles()).as("the next start does not touch it").isEmpty();
                     });
         }
 
         @Test
         void anUnexpectedRollbackDuringTheCommitStillKeepsTheFile() {
-            // The exception type alone is not trusted as proof of a rollback (an orphan is accepted).
+            // The exception type alone is not trusted as proof of a rollback (the next start deletes the file).
             PlatformTransactionManager rollingBack = new ForwardingTransactionManager(transactionManager) {
                 @Override
                 public void commit(TransactionStatus status) {
@@ -604,7 +618,8 @@ class UploadVideoServiceIntegrationTest {
                     .isExactlyInstanceOf(VideoUploadOutcomeUnknownException.class);
 
             assertNothingSaved();
-            assertThat(videoFiles()).as("documented orphan").hasSize(1);
+            assertThat(videoFiles()).as("kept for now").hasSize(1);
+            assertThat(notedFiles().values()).as("the next start decides").containsExactly("UPLOADING");
         }
     }
 
@@ -634,7 +649,8 @@ class UploadVideoServiceIntegrationTest {
 
     private UploadVideoService service(VideoFileStorage fileStorage, VideoRepository videoRepository,
             IngestionJobRepository jobRepository, PlatformTransactionManager manager, Clock clock) {
-        return new UploadVideoService(validator, fileStorage, videoRepository, jobRepository, folders, manager, clock, LIMIT);
+        VideoFiles files = new VideoFiles(fileStorage, notes);
+        return new UploadVideoService(validator, files, videoRepository, jobRepository, folders, manager, clock, LIMIT);
     }
 
     /** The real job repository, with {@code add} replaced. */
@@ -664,6 +680,16 @@ class UploadVideoServiceIntegrationTest {
 
     private void assertNoVideoFiles() {
         assertThat(videoFiles()).isEmpty();
+        assertThat(notedFiles()).as("nothing is left to do").isEmpty();
+    }
+
+    /** The state of the note about each file, by the file's name. */
+    private Map<String, String> notedFiles() {
+        Map<String, String> states = new HashMap<>();
+        jdbc.query("select storage_key, state from unattached_files", row -> {
+            states.put(row.getString("storage_key"), row.getString("state"));
+        });
+        return states;
     }
 
     private Path onlyVideoFile() {

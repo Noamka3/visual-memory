@@ -28,7 +28,9 @@ public class ThumbnailTransferProbe {
         VideoId videoId = new VideoId(UUID.fromString(arguments[1]));
         StopAfterSaving.stop = arguments[2];
         var application = new SpringApplicationBuilder(BackendApplication.class, StopAfterSaving.class)
-                .web(WebApplicationType.NONE);
+                .web(WebApplicationType.NONE)
+                // Only the beans that this program asks for: the storage directory belongs to the running backend.
+                .lazyInitialization(true);
         try (var context = application.run()) {
             var job = context.getBean(AiServiceJobClient.class).findJob(jobId, videoId);
             boolean isTransferred = context.getBean(VideoThumbnailService.class).transfer(job);

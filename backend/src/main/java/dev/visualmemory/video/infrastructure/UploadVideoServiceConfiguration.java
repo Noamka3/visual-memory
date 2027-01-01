@@ -3,7 +3,7 @@ package dev.visualmemory.video.infrastructure;
 import dev.visualmemory.folder.domain.FolderRepository;
 import dev.visualmemory.ingestion.domain.IngestionJobRepository;
 import dev.visualmemory.video.application.UploadVideoService;
-import dev.visualmemory.video.application.VideoFileStorage;
+import dev.visualmemory.video.application.VideoFiles;
 import dev.visualmemory.video.application.VideoUploadValidator;
 import dev.visualmemory.video.domain.VideoRepository;
 import java.time.Clock;
@@ -22,14 +22,14 @@ public class UploadVideoServiceConfiguration {
     @Bean
     UploadVideoService uploadVideoService(
             VideoUploadValidator validator,
-            VideoFileStorage storage,
+            VideoFiles files,
             VideoRepository videos,
             IngestionJobRepository jobs,
             FolderRepository folders,
             PlatformTransactionManager transactionManager,
             Clock clock,
             VideoUploadProperties uploadProperties) {
-        return new UploadVideoService(validator, storage, videos, jobs, folders, transactionManager, clock,
+        return new UploadVideoService(validator, files, videos, jobs, folders, transactionManager, clock,
                 uploadProperties.maxSize().toBytes());
     }
 }

@@ -3,9 +3,11 @@ package dev.visualmemory.video.application;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
@@ -41,8 +43,10 @@ class VideoDeletionServiceTest {
     private final IngestionJobRepository jobs = mock(IngestionJobRepository.class);
     private final VideoThumbnailRepository thumbnails = mock(VideoThumbnailRepository.class);
     private final VideoFileStorage storage = mock(VideoFileStorage.class);
+    private final InMemoryUnattachedFiles notes = new InMemoryUnattachedFiles();
     private final PlatformTransactionManager transactions = mock(PlatformTransactionManager.class);
-    private final VideoDeletionService service = new VideoDeletionService(videos, jobs, thumbnails, storage, transactions);
+    private final VideoDeletionService service = new VideoDeletionService(
+            videos, jobs, thumbnails, new VideoFiles(storage, notes), transactions);
 
     @BeforeEach
     void theVideoExists() {
@@ -61,16 +65,43 @@ class VideoDeletionServiceTest {
         order.verify(videos).delete(VIDEO.id());
         order.verify(transactions).commit(any());
         order.verify(storage).delete(VIDEO.storageKey());
+        assertThat(notes.notes).isEmpty();
+    }
+
+    /** If the backend is killed now, this note is what the next start finds. */
+    @Test
+    void theNoteAboutTheFileIsPartOfTheTransaction() {
+        doAnswer(commit -> {
+            assertThat(notes.isToBeDeleted(VIDEO.storageKey())).isTrue();
+            return null;
+        }).when(transactions).commit(any());
+
+        service.delete(VIDEO.id());
+
+        verify(transactions).commit(any());
     }
 
     @Test
-    void keepsTheFileWhenTheCommitFails() {
-        TransactionSystemException failure = new TransactionSystemException("reply lost");
+    void afterAnUnknownCommitTheFileStaysAndTheVideoIsNamedInTheLog(CapturedOutput output) {
+        TransactionSystemException failure = new TransactionSystemException("MARKER");
         doThrow(failure).when(transactions).commit(any());
 
         assertThatThrownBy(() -> service.delete(VIDEO.id())).isSameAs(failure);
 
         verifyNoInteractions(storage);
+        assertThat(output).contains(VIDEO.id().value().toString(), TransactionSystemException.class.getName())
+                .doesNotContain("MARKER");
+    }
+
+    @Test
+    void aRefusalIsNotLoggedAsAFailure(CapturedOutput output) {
+        when(videos.findAndLock(VIDEO.id())).thenReturn(Optional.empty());
+
+        assertThatThrownBy(() -> service.delete(VIDEO.id())).isInstanceOf(VideoNotFoundException.class);
+
+        verifyNoInteractions(storage);
+        assertThat(notes.notes).isEmpty();
+        assertThat(output).doesNotContain(VIDEO.id().value().toString());
     }
 
     @Test
@@ -81,5 +112,6 @@ class VideoDeletionServiceTest {
 
         assertThat(output).contains(VIDEO.storageKey().toString(), VideoStorageException.class.getName())
                 .doesNotContain("MARKER");
+        assertThat(notes.isToBeDeleted(VIDEO.storageKey())).as("the next start tries again").isTrue();
     }
 }

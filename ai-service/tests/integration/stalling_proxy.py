@@ -87,11 +87,15 @@ class StallingProxy:
     def start(self) -> None:
         self._accept_thread.start()
 
+    def disconnect(self) -> None:
+        """Cuts every connection. New ones are accepted as before."""
+        for connection in self._connections:
+            connection.close()
+
     def stop(self) -> None:
         self._stop.set()
         self._accept_thread.join()
-        for connection in self._connections:
-            connection.close()
+        self.disconnect()
         self._server.close()
         # Fail loudly instead of hanging the test run if a forwarding thread cannot be stopped.
         stuck = 0

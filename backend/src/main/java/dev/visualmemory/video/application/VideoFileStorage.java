@@ -28,7 +28,8 @@ public interface VideoFileStorage {
      *
      * <ul>
      *   <li>The file appears under its key only when it is complete; no partial file is ever visible.</li>
-     *   <li>An existing file is never overwritten: storing to a used key fails.</li>
+     *   <li>An existing file is never overwritten: storing to a used key fails with
+     *       {@link VideoFileExistsException}.</li>
      *   <li>At most {@code maxBytes + 1} bytes are read. More than {@code maxBytes} fails with
      *       {@link VideoFileTooLargeException}; empty content fails too.</li>
      *   <li>A failure while reading {@code content} throws {@link VideoUploadReadException}, so it
@@ -47,8 +48,11 @@ public interface VideoFileStorage {
     Resource open(StorageKey key);
 
     /**
-     * Deletes whatever is stored under {@code key}; deleting a missing file does nothing. A symbolic
-     * link under the key is removed itself, never the file it points to.
+     * Deletes whatever is stored under {@code key}, for good: when this returns, the file does not come
+     * back after a power cut. Deleting a missing file does nothing, so a deletion can be repeated. A
+     * symbolic link under the key is removed itself, never the file it points to.
+     *
+     * @throws VideoStorageException if the file, or the whole storage, cannot be reached
      */
     void delete(StorageKey key);
 }

@@ -86,6 +86,7 @@ class VideoDeletionHttpTest {
         assertThat(jobs.findLatestForVideo(deleted.id())).isEmpty();
         assertThat(thumbnails.findSourceJob(deleted.id())).isEmpty();
         assertThatThrownBy(() -> storage.open(deleted.storageKey())).isInstanceOf(VideoStorageException.class);
+        assertThat(jdbc.queryForObject("select count(*) from unattached_files", Long.class)).isZero();
         assertThat(videos.findById(other.id())).isPresent();
         assertThat(jobs.findLatestForVideo(other.id())).isPresent();
         assertThat(thumbnails.findSourceJob(other.id())).isPresent();

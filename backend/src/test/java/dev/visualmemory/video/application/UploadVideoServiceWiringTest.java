@@ -12,7 +12,7 @@ import dev.visualmemory.folder.domain.FolderRepository;
 import dev.visualmemory.ingestion.domain.IngestionJobRepository;
 import dev.visualmemory.video.domain.Video;
 import dev.visualmemory.video.domain.VideoRepository;
-import dev.visualmemory.video.infrastructure.LocalVideoFileStorage;
+import dev.visualmemory.video.infrastructure.TestVideoStorage;
 import dev.visualmemory.video.infrastructure.UploadVideoServiceConfiguration;
 import dev.visualmemory.video.infrastructure.VideoStorageLock;
 import dev.visualmemory.video.infrastructure.VideoUploadConfiguration;
@@ -47,7 +47,8 @@ class UploadVideoServiceWiringTest {
     private final ApplicationContextRunner contextRunner = new ApplicationContextRunner()
             .withUserConfiguration(VideoUploadConfiguration.class, UploadVideoServiceConfiguration.class)
             .withBean(VideoStorageLock.class, () -> VideoStorageLock.take(root))
-            .withBean(VideoFileStorage.class, () -> new LocalVideoFileStorage(root))
+            .withBean(VideoFiles.class,
+                    () -> new VideoFiles(TestVideoStorage.in(root), new InMemoryUnattachedFiles()))
             .withBean(VideoRepository.class, () -> videos)
             .withBean(IngestionJobRepository.class, () -> mock(IngestionJobRepository.class))
             .withBean(FolderRepository.class, () -> mock(FolderRepository.class))

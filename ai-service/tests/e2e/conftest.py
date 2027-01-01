@@ -68,6 +68,8 @@ class RunningService:
     base_url: str
     log_path: Path
     process: subprocess.Popen
+    session_name: str = ""
+    """The name of a backend's sessions in the database."""
 
     def log(self) -> str:
         return self.log_path.read_text(encoding="utf-8", errors="replace")
@@ -381,6 +383,25 @@ def require_isolation(log: str, storage_dir: Path, sessions: int) -> None:
         pytest.fail("The backend has no session in the isolated database; no test may use it.", pytrace=False)
 
 
+def forget_other_storage(database: IsolatedDatabase, storage_dir: Path) -> None:
+    """Makes the shared database new again for a new storage directory.
+
+    A database belongs to one storage directory, and the backend refuses any other one as long as there
+    are videos (ARCHITECTURE §10.5). Most modules share one database, each with a directory of its own.
+    """
+    if (storage_dir / ".storage-id").exists():
+        return
+    engine = create_engine(database.admin_url())
+    try:
+        with engine.begin() as connection:
+            was_used = connection.execute(text("SELECT to_regclass('core.video_storage') IS NOT NULL")).scalar_one()
+            if was_used:
+                tables = "core.videos, core.unattached_files, core.video_storage"
+                connection.execute(text(f"TRUNCATE {tables} CASCADE"))
+    finally:
+        engine.dispose()
+
+
 @contextmanager
 def backend_jar(
     database: IsolatedDatabase,
@@ -397,6 +418,23 @@ def backend_jar(
     It is handed over only after require_isolation has passed, so no request of a test reaches a
     backend that writes anywhere else.
     """
+    forget_other_storage(database, storage_dir)
+    with launched_backend(database, ai_service_port, storage_dir, log_path, jvm_options, environment) as service:
+        wait_until_up(f"{service.base_url}/actuator/health/liveness", BACKEND_STARTUP_SECONDS, service.process)
+        require_isolation(service.log(), storage_dir, sessions_named(database, service.session_name))
+        yield service
+
+
+@contextmanager
+def launched_backend(
+    database: IsolatedDatabase,
+    ai_service_port: int,
+    storage_dir: Path,
+    log_path: Path,
+    jvm_options: tuple[str, ...] = (),
+    environment: dict[str, str] | None = None,
+) -> Iterator[RunningService]:
+    """The process of backend_jar, handed over at once: for tests about the start itself."""
     working_dir = log_path.parent
     require_outside_the_repository(storage_dir, working_dir)
     port = unused_local_port()
@@ -421,11 +459,7 @@ def backend_jar(
     # Started in a temporary directory: the default storage path is relative (../data/storage), and
     # from a folder of this checkout it is the development storage.
     with running(command, cwd=working_dir, env=env, log_path=log_path, secrets=secrets_of(database)) as process:
-        base_url = f"http://127.0.0.1:{port}"
-        wait_until_up(f"{base_url}/actuator/health/liveness", BACKEND_STARTUP_SECONDS, process)
-        service = RunningService(base_url, log_path, process)
-        require_isolation(service.log(), storage_dir, sessions_named(database, session_name))
-        yield service
+        yield RunningService(f"http://127.0.0.1:{port}", log_path, process, session_name)
 
 
 @pytest.fixture(scope="module")

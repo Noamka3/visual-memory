@@ -49,7 +49,8 @@ class CoreSchemaMigrationTest {
     private static final int LARGEST_JPEG_BYTES = 1_000_000;
 
     private static final OffsetDateTime NOW = OffsetDateTime.of(2026, 1, 1, 12, 0, 0, 0, ZoneOffset.UTC);
-    private static final List<String> CORE_TABLES = List.of("videos", "ingestion_jobs", "folders", "video_thumbnails");
+    private static final List<String> CORE_TABLES = List.of(
+            "videos", "ingestion_jobs", "folders", "video_thumbnails", "video_storage", "unattached_files");
 
     @Autowired
     private JdbcTemplate jdbc;
@@ -61,7 +62,7 @@ class CoreSchemaMigrationTest {
     void migrationsAreAppliedInOrder() {
         List<String> versions = jdbc.queryForList(
                 "select version from flyway_schema_history where success order by installed_rank", String.class);
-        assertThat(versions).containsExactly("1", "2", "3", "4", "5");
+        assertThat(versions).containsExactly("1", "2", "3", "4", "5", "6");
     }
 
     @Test
@@ -374,6 +375,71 @@ class CoreSchemaMigrationTest {
     }
 
     @Nested
+    class UnattachedFiles {
+
+        @ParameterizedTest
+        @ValueSource(strings = {"storage_key", "storage_id", "state", "created_at"})
+        void rejectsMissingRequiredColumn(String column) {
+            Map<String, Object> row = new LinkedHashMap<>(noteDefaults());
+            row.put(column, null);
+
+            assertViolation(() -> insert("unattached_files", row), NOT_NULL_VIOLATION, null);
+        }
+
+        @ParameterizedTest(name = "{0}")
+        @ValueSource(strings = {"../etc/passwd", "videos/not-a-uuid.mp4", ".incoming/0f8fad5b-d9cb-469f-a165-70867728950e.mp4",
+                "videos/0f8fad5b-d9cb-469f-a165-70867728950e.mp4/x", "videos/0F8FAD5B-D9CB-469F-A165-70867728950E.mp4"})
+        void rejectsAKeyThatIsNotAVideoFile(String key) {
+            assertViolation(() -> insertNote(Map.of("storage_key", key)),
+                    CHECK_VIOLATION, "unattached_files_storage_key_check");
+        }
+
+        @Test
+        void rejectsAnUnknownState() {
+            assertViolation(() -> insertNote(Map.of("state", "DELETED")), CHECK_VIOLATION, "unattached_files_state_check");
+        }
+
+        @Test
+        void rejectsASecondNoteAboutTheSameFile() {
+            String key = "videos/" + UUID.randomUUID() + ".mp4";
+            insertNote(Map.of("storage_key", key));
+
+            assertViolation(() -> insertNote(Map.of("storage_key", key, "state", "TO_DELETE")),
+                    UNIQUE_VIOLATION, "unattached_files_pkey");
+        }
+
+        @Test
+        void rejectsANoteAboutAnotherStorage() {
+            assertViolation(() -> insertNote(Map.of("storage_id", UUID.randomUUID())),
+                    FOREIGN_KEY_VIOLATION, "unattached_files_storage_id_fkey");
+        }
+
+        @Test
+        void aDatabaseHasOnlyOneStorage() {
+            assertViolation(() -> insert("video_storage", Map.of("id", UUID.randomUUID())),
+                    UNIQUE_VIOLATION, "video_storage_is_only_row_key");
+            assertViolation(() -> insert("video_storage", Map.of("id", UUID.randomUUID(), "is_only_row", false)),
+                    CHECK_VIOLATION, "video_storage_is_only_row_check");
+        }
+
+        private void insertNote(Map<String, Object> overrides) {
+            Map<String, Object> row = new LinkedHashMap<>(noteDefaults());
+            row.putAll(overrides);
+            insert("unattached_files", row);
+        }
+
+        /** The row in video_storage is from the start of the application. */
+        private Map<String, Object> noteDefaults() {
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("storage_key", "videos/" + UUID.randomUUID() + ".mp4");
+            row.put("storage_id", jdbc.queryForObject("select id from video_storage", UUID.class));
+            row.put("state", "UPLOADING");
+            row.put("created_at", NOW);
+            return row;
+        }
+    }
+
+    @Nested
     class Indexes {
 
         @Test
@@ -417,8 +483,8 @@ class CoreSchemaMigrationTest {
                     join pg_namespace n on n.oid = c.relnamespace
                     cross join lateral aclexplode(coalesce(c.relacl, acldefault('r', c.relowner))) acl
                     where n.nspname = 'core' and acl.grantee = 0
-                      and c.relname in ('videos', 'ingestion_jobs', 'folders', 'video_thumbnails')
-                    """, Integer.class);
+                      and c.relname = any (?)
+                    """, Integer.class, (Object) CORE_TABLES.toArray(String[]::new));
             assertThat(publicGrants).isZero();
         }
 

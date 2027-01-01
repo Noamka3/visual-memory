@@ -7,6 +7,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -52,12 +53,14 @@ class UploadVideoServiceTest {
     private static final long LIMIT = 1024L * 1024;
 
     private final VideoFileStorage storage = mock(VideoFileStorage.class);
+    private final InMemoryUnattachedFiles notes = new InMemoryUnattachedFiles();
+    private final VideoFiles files = new VideoFiles(storage, notes);
     private final VideoRepository videos = mock(VideoRepository.class);
     private final IngestionJobRepository jobs = mock(IngestionJobRepository.class);
     private final FolderRepository folders = mock(FolderRepository.class);
     private final PlatformTransactionManager transactionManager = mock(PlatformTransactionManager.class);
     private final UploadVideoService service = new UploadVideoService(
-            new VideoUploadValidator(), storage, videos, jobs, folders, transactionManager, CLOCK, LIMIT);
+            new VideoUploadValidator(), files, videos, jobs, folders, transactionManager, CLOCK, LIMIT);
 
     private final TransactionStatus newTransaction = new SimpleTransactionStatus(true);
     private final byte[] content = mp4(PREFIX_BYTES + 10);
@@ -65,7 +68,11 @@ class UploadVideoServiceTest {
     @BeforeEach
     void storeAndBeginSucceed() {
         when(storage.store(any(StorageKey.class), any(InputStream.class), anyLong())).thenReturn((long) content.length);
-        when(transactionManager.getTransaction(any(TransactionDefinition.class))).thenReturn(newTransaction);
+        beginAnswers(newTransaction);
+        doAnswer(call -> {
+            notes.rollBack();
+            return null;
+        }).when(transactionManager).rollback(any());
     }
 
     @Test
@@ -76,13 +83,14 @@ class UploadVideoServiceTest {
 
         verify(storage).store(any(StorageKey.class), any(InputStream.class), eq(LIMIT));
         verify(transactionManager).commit(newTransaction);
+        assertThat(notes.notes).isEmpty();
         assertThat(callerStream.closed).isFalse();
     }
 
     @Test
     void aJoinedTransactionIsCompletedWithoutWritingOrCommittingAndTheFileIsDeleted() {
         TransactionStatus joined = new SimpleTransactionStatus(false);
-        when(transactionManager.getTransaction(any(TransactionDefinition.class))).thenReturn(joined);
+        beginAnswers(joined);
 
         assertThatThrownBy(this::upload)
                 .isExactlyInstanceOf(IllegalStateException.class)
@@ -163,8 +171,30 @@ class UploadVideoServiceTest {
                 .isSameAs(insertFailure)
                 .satisfies(failure -> assertThat(failure.getSuppressed()).containsExactly(deleteError));
 
-        assertLoggedOnce(output, "ERROR", "Upload failed and its stored file " + addedVideo().storageKey()
-                + " could not be deleted: java.lang.StackOverflowError");
+        StorageKey key = addedVideo().storageKey();
+        assertThat(notes.isToBeDeleted(key)).as("the next start tries again").isTrue();
+        assertLoggedOnce(output, VideoFiles.class, "ERROR",
+                "The file " + key + " could not be deleted yet, the next start tries again: java.lang.StackOverflowError");
+    }
+
+    /** For example because a second backend started, and gave up every upload that it found. */
+    @Test
+    void aVideoWhoseUploadWasGivenUpIsNotSaved() {
+        when(transactionManager.getTransaction(any(TransactionDefinition.class))).thenAnswer(call -> {
+            notes.findAll().forEach(notes::giveUpUpload);
+            notes.beginTransaction();
+            return newTransaction;
+        });
+
+        assertThatThrownBy(this::upload)
+                .isExactlyInstanceOf(IllegalStateException.class)
+                .hasMessage("the upload was given up, so its video cannot be saved");
+
+        verifyNoInteractions(videos, jobs);
+        verify(transactionManager).rollback(newTransaction);
+        verify(transactionManager, never()).commit(any());
+        verify(storage).delete(any(StorageKey.class));
+        assertThat(notes.notes).isEmpty();
     }
 
     @Test
@@ -184,9 +214,16 @@ class UploadVideoServiceTest {
     @ValueSource(longs = {0, -1})
     void rejectsAnUploadLimitBelowOneByte(long limit) {
         assertThatThrownBy(() -> new UploadVideoService(
-                new VideoUploadValidator(), storage, videos, jobs, folders, transactionManager, CLOCK, limit))
+                new VideoUploadValidator(), files, videos, jobs, folders, transactionManager, CLOCK, limit))
                 .isExactlyInstanceOf(IllegalArgumentException.class)
                 .hasMessage("max upload size must be at least 1 byte");
+    }
+
+    private void beginAnswers(TransactionStatus transaction) {
+        when(transactionManager.getTransaction(any(TransactionDefinition.class))).thenAnswer(call -> {
+            notes.beginTransaction();
+            return transaction;
+        });
     }
 
     private UploadedVideo upload() {
@@ -201,8 +238,12 @@ class UploadVideoServiceTest {
 
     /** Exactly one event of the service, with no exception message in any of the output. */
     private static void assertLoggedOnce(CapturedOutput output, String level, String message) {
+        assertLoggedOnce(output, UploadVideoService.class, level, message);
+    }
+
+    private static void assertLoggedOnce(CapturedOutput output, Class<?> logger, String level, String message) {
         LogEvents logs = LogEvents.of(output);
-        assertThat(logs.from(UploadVideoService.class)).singleElement().satisfies(event -> {
+        assertThat(logs.from(logger)).singleElement().satisfies(event -> {
             assertThat(event.level()).isEqualTo(level);
             assertThat(event.message()).isEqualTo(message);
         });

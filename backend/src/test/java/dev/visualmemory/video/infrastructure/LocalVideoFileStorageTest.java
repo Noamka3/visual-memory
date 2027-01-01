@@ -8,8 +8,10 @@ import static org.assertj.core.api.Assertions.assertThatNoException;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.catchThrowable;
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
+import static org.mockito.Mockito.mockStatic;
 
 import dev.visualmemory.support.LogEvents;
+import dev.visualmemory.video.application.VideoFileExistsException;
 import dev.visualmemory.video.application.VideoFileTooLargeException;
 import dev.visualmemory.video.application.VideoStorageException;
 import dev.visualmemory.video.application.VideoUploadReadException;
@@ -26,6 +28,7 @@ import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.List;
 import java.util.Comparator;
+import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
@@ -43,6 +46,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.MockedStatic;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.core.io.Resource;
@@ -58,6 +62,7 @@ class LocalVideoFileStorageTest {
 
     private static final long NO_LIMIT = Long.MAX_VALUE;
     private static final long TIMEOUT_SECONDS = 10;
+    private static final StorageId ANY_ID = new StorageId(UUID.randomUUID());
 
     @TempDir
     private Path root;
@@ -67,7 +72,7 @@ class LocalVideoFileStorageTest {
 
     @BeforeEach
     void setUp() {
-        storage = new LocalVideoFileStorage(root);
+        storage = TestVideoStorage.in(root);
         executor = Executors.newFixedThreadPool(2);
     }
 
@@ -381,7 +386,7 @@ class LocalVideoFileStorageTest {
             storage.store(key, new ByteArrayInputStream("original".getBytes(UTF_8)), NO_LIMIT);
 
             assertThatThrownBy(() -> storage.store(key, new ByteArrayInputStream("other".getBytes(UTF_8)), NO_LIMIT))
-                    .isExactlyInstanceOf(VideoStorageException.class)
+                    .isExactlyInstanceOf(VideoFileExistsException.class)
                     .hasMessage("a file already exists for storage key " + key);
 
             assertThat(Files.readString(pathOf(key))).isEqualTo("original");
@@ -421,7 +426,7 @@ class LocalVideoFileStorageTest {
             Files.createSymbolicLink(pathOf(key), secret);
 
             assertThatThrownBy(() -> storage.store(key, new PatternStream(10), NO_LIMIT))
-                    .isExactlyInstanceOf(VideoStorageException.class)
+                    .isExactlyInstanceOf(VideoFileExistsException.class)
                     .hasMessage("a file already exists for storage key " + key);
 
             assertThat(Files.readString(secret)).isEqualTo("untouched");
@@ -455,7 +460,7 @@ class LocalVideoFileStorageTest {
             Path newRoot = Files.createDirectory(outside.resolve("root"));
             Files.createSymbolicLink(newRoot.resolve(VIDEOS_DIRECTORY), Files.createDirectory(outside.resolve("elsewhere")));
 
-            assertThatThrownBy(() -> new LocalVideoFileStorage(newRoot))
+            assertThatThrownBy(() -> new LocalVideoFileStorage(newRoot, ANY_ID))
                     .isInstanceOf(IllegalStateException.class)
                     .hasMessage("VIDEO_STORAGE_DIR (app.video-storage.dir) must contain 'videos' as a directory,"
                             + " not a file or a symbolic link.");
@@ -466,7 +471,7 @@ class LocalVideoFileStorageTest {
             Path newRoot = Files.createDirectory(outside.resolve("root"));
             Files.createSymbolicLink(newRoot.resolve(INCOMING_DIRECTORY), Files.createDirectory(outside.resolve("elsewhere")));
 
-            assertThatThrownBy(() -> new LocalVideoFileStorage(newRoot))
+            assertThatThrownBy(() -> new LocalVideoFileStorage(newRoot, ANY_ID))
                     .isInstanceOf(IllegalStateException.class)
                     .hasMessageContaining("must contain '.incoming' as a directory");
         }
@@ -475,7 +480,7 @@ class LocalVideoFileStorageTest {
         void theRootItselfMayBeALinkChosenByTheOperator() throws IOException {
             Path realRoot = Files.createDirectory(outside.resolve("real"));
             Path linkedRoot = Files.createSymbolicLink(outside.resolve("linked"), realRoot);
-            LocalVideoFileStorage linked = new LocalVideoFileStorage(linkedRoot);
+            LocalVideoFileStorage linked = TestVideoStorage.in(linkedRoot);
             StorageKey key = newKey(VideoFormat.MP4);
 
             linked.store(key, new PatternStream(5), NO_LIMIT);
@@ -544,6 +549,119 @@ class LocalVideoFileStorageTest {
                 Files.setPosixFilePermissions(videos, PosixFilePermissions.fromString("rwxr-xr-x"));
             }
             assertThat(pathOf(key)).exists();
+        }
+
+        /** The temporary name of a stored file could not be removed, or came back after a power cut. */
+        @Test
+        void deleteAlsoRemovesASecondNameOfTheFileAndNoOtherUpload() throws IOException {
+            StorageKey key = newKey(VideoFormat.MP4);
+            storage.store(key, new PatternStream(3), NO_LIMIT);
+            Path secondName = root.resolve(INCOMING_DIRECTORY).resolve(UUID.randomUUID() + ".part");
+            Path runningUpload = root.resolve(INCOMING_DIRECTORY).resolve(UUID.randomUUID() + ".part");
+            Path link = root.resolve(INCOMING_DIRECTORY).resolve(UUID.randomUUID() + ".part");
+            Files.createLink(secondName, pathOf(key));
+            Files.writeString(runningUpload, "an upload that is running");
+            Files.createSymbolicLink(link, pathOf(key));
+
+            storage.delete(key);
+
+            assertThat(pathOf(key)).doesNotExist();
+            assertThat(secondName).doesNotExist();
+            assertThat(runningUpload).exists();
+            assertThat(link).isSymbolicLink();
+        }
+
+        /** Otherwise nobody could tell any more that the second name belongs to this file. */
+        @Test
+        void aFileWhoseSecondNameCannotBeRemovedKeepsItsOwnName() throws IOException {
+            assumeFalse("root".equals(System.getProperty("user.name")), "root ignores file permissions");
+            StorageKey key = newKey(VideoFormat.MP4);
+            storage.store(key, new PatternStream(3), NO_LIMIT);
+            Path incoming = root.resolve(INCOMING_DIRECTORY);
+            Files.createLink(incoming.resolve(UUID.randomUUID() + ".part"), pathOf(key));
+            Files.setPosixFilePermissions(incoming, PosixFilePermissions.fromString("r-xr-xr-x"));
+            try {
+                assertThatThrownBy(() -> storage.delete(key)).isExactlyInstanceOf(VideoStorageException.class);
+            } finally {
+                Files.setPosixFilePermissions(incoming, PosixFilePermissions.fromString("rwxr-xr-x"));
+            }
+            assertThat(pathOf(key)).exists();
+        }
+
+        /** The disk is gone, or an empty directory is in its place: the file may still exist elsewhere. */
+        @ParameterizedTest
+        @ValueSource(booleans = {true, false})
+        void aMissingFileIsNotDeletedIfTheDirectoryIsNotTheSame(boolean anotherIsInItsPlace) throws IOException {
+            StorageKey key = newKey(VideoFormat.MP4);
+            storage.store(key, new PatternStream(3), NO_LIMIT);
+            Path videos = root.resolve(VIDEOS_DIRECTORY);
+            Path disconnected = root.resolve("disconnected");
+            Files.move(videos, disconnected);
+            if (anotherIsInItsPlace) {
+                Files.createDirectory(videos);
+            }
+
+            assertThatThrownBy(() -> storage.delete(key))
+                    .isExactlyInstanceOf(VideoStorageException.class)
+                    .hasMessage("could not delete the stored file for storage key " + key);
+
+            Files.deleteIfExists(videos);
+            Files.move(disconnected, videos);
+            storage.delete(key);
+            assertThat(pathOf(key)).doesNotExist();
+        }
+
+        /** Two disks that were prepared in the same way can even have the same directory numbers. */
+        @ParameterizedTest
+        @ValueSource(strings = {"another", "damaged", "none"})
+        void withAnotherIdentifierNothingIsStoredOrDeleted(String identifier) throws IOException {
+            StorageKey stored = newKey(VideoFormat.MP4);
+            StorageKey refused = newKey(VideoFormat.MP4);
+            storage.store(stored, new PatternStream(3), NO_LIMIT);
+            Path idFile = root.resolve(".storage-id");
+            switch (identifier) {
+                case "another" -> Files.writeString(idFile, UUID.randomUUID().toString());
+                case "damaged" -> Files.writeString(idFile, "damaged");
+                default -> Files.delete(idFile);
+            }
+
+            assertThatThrownBy(() -> storage.delete(stored)).isExactlyInstanceOf(VideoStorageException.class);
+            assertThatThrownBy(() -> storage.store(refused, new PatternStream(3), NO_LIMIT))
+                    .isExactlyInstanceOf(VideoStorageException.class);
+
+            assertThat(pathOf(stored)).exists();
+            assertThat(pathOf(refused)).doesNotExist();
+            assertThat(incomingFiles()).isEmpty();
+        }
+
+        /** The first check has passed. Flushing the directory is the last step before the second one. */
+        @Test
+        void aStorageThatIsReplacedDuringTheDeletionIsNoticed() {
+            StorageKey key = newKey(VideoFormat.MP4);
+            storage.store(key, new PatternStream(3), NO_LIMIT);
+
+            try (MockedStatic<StorageDirectories> directories = mockStatic(StorageDirectories.class)) {
+                directories.when(() -> StorageDirectories.force(root.toRealPath().resolve(VIDEOS_DIRECTORY)))
+                        .then(flush -> Files.writeString(root.resolve(".storage-id"), UUID.randomUUID().toString()));
+
+                assertThatThrownBy(() -> storage.delete(key)).isExactlyInstanceOf(VideoStorageException.class);
+            }
+            assertThat(pathOf(key)).doesNotExist();
+        }
+
+        /** The check comes before the deletion too: afterwards the file outside would be gone. */
+        @Test
+        void aLinkThatReplacedTheDirectoryIsNotFollowed(@TempDir Path outside) throws IOException {
+            StorageKey key = newKey(VideoFormat.MP4);
+            storage.store(key, new PatternStream(3), NO_LIMIT);
+            Path fileOutside = Files.writeString(outside.resolve(pathOf(key).getFileName()), "not ours");
+            Path videos = root.resolve(VIDEOS_DIRECTORY);
+            Files.move(videos, root.resolve("moved"));
+            Files.createSymbolicLink(videos, outside);
+
+            assertThatThrownBy(() -> storage.delete(key)).isExactlyInstanceOf(VideoStorageException.class);
+
+            assertThat(fileOutside).hasContent("not ours");
         }
 
         @Test
@@ -684,7 +802,7 @@ class LocalVideoFileStorageTest {
         void createsTheLayoutAndLeavesNoProbeFiles() throws IOException {
             Path newRoot = root.resolve("fresh").resolve("nested");
 
-            new LocalVideoFileStorage(newRoot);
+            TestVideoStorage.in(newRoot);
 
             assertThat(newRoot.resolve(VIDEOS_DIRECTORY)).isEmptyDirectory();
             assertThat(newRoot.resolve(INCOMING_DIRECTORY)).isEmptyDirectory();
@@ -695,7 +813,7 @@ class LocalVideoFileStorageTest {
             StorageKey key = newKey(VideoFormat.MP4);
             storage.store(key, new ByteArrayInputStream("kept".getBytes(UTF_8)), NO_LIMIT);
 
-            LocalVideoFileStorage restarted = new LocalVideoFileStorage(root);
+            LocalVideoFileStorage restarted = TestVideoStorage.in(root);
 
             try (InputStream in = restarted.open(key).getInputStream()) {
                 assertThat(in.readAllBytes()).isEqualTo("kept".getBytes(UTF_8));
@@ -706,7 +824,7 @@ class LocalVideoFileStorageTest {
         void resolvesARelativeRootAgainstTheWorkingDirectory() throws IOException {
             Path relative = Path.of("target", "storage-test-" + VideoId.newId());
             try {
-                new LocalVideoFileStorage(relative);
+                TestVideoStorage.in(relative);
 
                 assertThat(Path.of("").toAbsolutePath().resolve(relative).resolve(VIDEOS_DIRECTORY)).isDirectory();
             } finally {
@@ -718,7 +836,7 @@ class LocalVideoFileStorageTest {
         void rejectsARootThatIsAFile() throws IOException {
             Path file = Files.writeString(root.resolve("not-a-directory"), "x");
 
-            assertThatThrownBy(() -> new LocalVideoFileStorage(file))
+            assertThatThrownBy(() -> new LocalVideoFileStorage(file, ANY_ID))
                     .isInstanceOf(IllegalStateException.class)
                     .hasMessage("VIDEO_STORAGE_DIR (app.video-storage.dir) must be a directory that can be created"
                             + " and read.");
@@ -730,7 +848,7 @@ class LocalVideoFileStorageTest {
             Path readOnly = Files.createDirectory(root.resolve("read-only"));
             Files.setPosixFilePermissions(readOnly, PosixFilePermissions.fromString("r-xr-xr-x"));
             try {
-                assertThatThrownBy(() -> new LocalVideoFileStorage(readOnly))
+                assertThatThrownBy(() -> new LocalVideoFileStorage(readOnly, ANY_ID))
                         .isInstanceOf(IllegalStateException.class)
                         .hasMessage("VIDEO_STORAGE_DIR (app.video-storage.dir) must be a writable directory.");
             } finally {
@@ -746,7 +864,7 @@ class LocalVideoFileStorageTest {
             Files.createDirectory(readOnly.resolve(INCOMING_DIRECTORY));
             Files.setPosixFilePermissions(readOnly.resolve(INCOMING_DIRECTORY), PosixFilePermissions.fromString("r-xr-xr-x"));
             try {
-                assertThatThrownBy(() -> new LocalVideoFileStorage(readOnly))
+                assertThatThrownBy(() -> new LocalVideoFileStorage(readOnly, ANY_ID))
                         .isInstanceOf(IllegalStateException.class)
                         .hasMessage("VIDEO_STORAGE_DIR (app.video-storage.dir) must be writable and support hard"
                                 + " links between its subdirectories.");
@@ -764,7 +882,7 @@ class LocalVideoFileStorageTest {
             Path incoming = Files.createDirectory(newRoot.resolve(INCOMING_DIRECTORY));
             Files.setPosixFilePermissions(videos, PosixFilePermissions.fromString("r-xr-xr-x"));
             try {
-                assertThatThrownBy(() -> new LocalVideoFileStorage(newRoot))
+                assertThatThrownBy(() -> new LocalVideoFileStorage(newRoot, ANY_ID))
                         .isInstanceOf(IllegalStateException.class)
                         .hasMessage("VIDEO_STORAGE_DIR (app.video-storage.dir) must be writable and support hard"
                                 + " links between its subdirectories.");
@@ -782,7 +900,7 @@ class LocalVideoFileStorageTest {
             Path directory = root.resolve(unreadable);
             Files.setPosixFilePermissions(directory, PosixFilePermissions.fromString("-wx------"));
             try {
-                assertThatThrownBy(() -> new LocalVideoFileStorage(root))
+                assertThatThrownBy(() -> new LocalVideoFileStorage(root, ANY_ID))
                         .isInstanceOf(IllegalStateException.class)
                         .hasMessage("VIDEO_STORAGE_DIR (app.video-storage.dir) must support synchronizing its"
                                 + " directories with the disk.");
@@ -798,7 +916,7 @@ class LocalVideoFileStorageTest {
 
             List<String> paths = List.of(root.toString(), root.toRealPath().toString());
 
-            Throwable startup = catchThrowable(() -> new LocalVideoFileStorage(file));
+            Throwable startup = catchThrowable(() -> new LocalVideoFileStorage(file, ANY_ID));
             Throwable open = catchThrowable(() -> storage.open(key));
 
             assertThat(List.of(startup.getMessage(), open.getMessage()))
@@ -825,7 +943,7 @@ class LocalVideoFileStorageTest {
             future.get(TIMEOUT_SECONDS, TimeUnit.SECONDS);
             return true;
         } catch (ExecutionException ex) {
-            assertThat(ex.getCause()).isExactlyInstanceOf(VideoStorageException.class)
+            assertThat(ex.getCause()).isExactlyInstanceOf(VideoFileExistsException.class)
                     .hasMessageStartingWith("a file already exists for storage key");
             return false;
         } catch (Exception ex) {

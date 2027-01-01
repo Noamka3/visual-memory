@@ -15,7 +15,7 @@ import pytest
 
 from tests.e2e.conftest import RunningService, backend_jar, digest
 from tests.e2e.video_api import BOUNDARY, MP4_HEADER, fetch, get, multipart, upload
-from tests.integration.conftest import IsolatedDatabase
+from tests.integration.conftest import started_database
 
 pytestmark = pytest.mark.e2e
 
@@ -102,13 +102,16 @@ def test_ranges_that_cannot_be_served_are_small_problems_or_the_whole_file(backe
 
 @pytest.fixture(scope="module")
 def small_heap_backend(
-    isolated_database: IsolatedDatabase,
     ai_service_port: int,
     tmp_path_factory: pytest.TempPathFactory,
 ) -> Iterator[RunningService]:
+    """With a database of its own, because the module's other backend is running at the same time."""
     log_path = tmp_path_factory.mktemp("e2e-small-heap") / "backend.log"
     storage_dir = tmp_path_factory.mktemp("video-storage-small-heap")
-    with backend_jar(isolated_database, ai_service_port, storage_dir, log_path, jvm_options=SMALL_HEAP) as service:
+    with (
+        started_database() as database,
+        backend_jar(database, ai_service_port, storage_dir, log_path, jvm_options=SMALL_HEAP) as service,
+    ):
         yield service
 
 

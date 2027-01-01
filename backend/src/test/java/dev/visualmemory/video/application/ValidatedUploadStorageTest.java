@@ -11,6 +11,7 @@ import dev.visualmemory.video.application.TestVideoContent.TricklingStream;
 import dev.visualmemory.video.domain.StorageKey;
 import dev.visualmemory.video.domain.VideoId;
 import dev.visualmemory.video.infrastructure.LocalVideoFileStorage;
+import dev.visualmemory.video.infrastructure.TestVideoStorage;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
@@ -36,7 +37,7 @@ class ValidatedUploadStorageTest {
 
     @BeforeEach
     void setUp() {
-        storage = new LocalVideoFileStorage(root);
+        storage = TestVideoStorage.in(root);
     }
 
     @Test

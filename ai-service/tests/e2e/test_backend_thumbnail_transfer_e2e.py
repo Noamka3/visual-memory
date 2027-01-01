@@ -101,8 +101,8 @@ class BackendProgram:
 def program(
     backend_class_path: str, ai_service_port: int, tmp_path: Path, isolated_database: IsolatedDatabase
 ) -> BackendProgram:
-    # A storage directory of its own: only one backend can use one, and the running backend has its own.
-    return BackendProgram(backend_class_path, ai_service_port, tmp_path / "program-storage", isolated_database)
+    # The program needs no storage. If it used this directory, the backend's rules would stop it.
+    return BackendProgram(backend_class_path, ai_service_port, tmp_path / "unused-storage", isolated_database)
 
 
 @pytest.fixture
@@ -165,6 +165,7 @@ def test_the_picture_arrives_unchanged_and_only_once(
     assert program.transfer(job_id, video_id) == "transferred true"
     assert program.transfer(job_id, video_id) == "transferred false"
 
+    assert not program.storage_dir.exists()
     assert stored_picture(admin_engine, video_id) == (job_id, digest(LARGEST_JPEG))
 
 

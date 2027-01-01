@@ -5,7 +5,7 @@ import dev.visualmemory.folder.domain.FolderRepository;
 import dev.visualmemory.ingestion.domain.IngestionJobRepository;
 import dev.visualmemory.video.application.VideoCatalogService;
 import dev.visualmemory.video.application.VideoDeletionService;
-import dev.visualmemory.video.application.VideoFileStorage;
+import dev.visualmemory.video.application.VideoFiles;
 import dev.visualmemory.video.application.VideoFolderService;
 import dev.visualmemory.video.application.VideoRenameService;
 import dev.visualmemory.video.application.VideoThumbnailRepository;
@@ -45,9 +45,9 @@ public class VideoCatalogConfiguration {
             VideoRepository videos,
             IngestionJobRepository jobs,
             VideoThumbnailRepository thumbnails,
-            VideoFileStorage storage,
+            VideoFiles files,
             PlatformTransactionManager transactionManager) {
-        return new VideoDeletionService(videos, jobs, thumbnails, storage, transactionManager);
+        return new VideoDeletionService(videos, jobs, thumbnails, files, transactionManager);
     }
 
     @Bean

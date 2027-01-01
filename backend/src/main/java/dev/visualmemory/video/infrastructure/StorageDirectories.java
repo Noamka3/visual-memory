@@ -1,12 +1,14 @@
 package dev.visualmemory.video.infrastructure;
 
 import java.io.IOException;
+import java.nio.channels.FileChannel;
 import java.nio.file.DirectoryIteratorException;
 import java.nio.file.DirectoryStream;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.regex.Pattern;
 import org.slf4j.Logger;
@@ -50,6 +52,13 @@ final class StorageDirectories {
             throw new IllegalStateException(SETTING + " must be a readable directory.", ex);
         }
         return directory;
+    }
+
+    /** Asks the operating system to flush the names in this directory to the device. */
+    static void force(Path directory) throws IOException {
+        try (FileChannel channel = FileChannel.open(directory, StandardOpenOption.READ)) {
+            channel.force(true);
+        }
     }
 
     /**

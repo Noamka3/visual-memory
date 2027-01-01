@@ -18,10 +18,13 @@ public class VideoStorageConfiguration {
         return VideoStorageLock.take(properties.root());
     }
 
-    /** Takes the lock as a parameter, so that no file is changed without it. */
+    /**
+     * Takes the lock and the identifier as parameters, so that no video file is changed unless this backend is
+     * the only one here, and the directory belongs to its database.
+     */
     @Bean
-    VideoFileStorage videoFileStorage(VideoStorageLock lock) {
-        LocalVideoFileStorage storage = new LocalVideoFileStorage(lock.root());
+    VideoFileStorage videoFileStorage(VideoStorageLock lock, StorageId id) {
+        LocalVideoFileStorage storage = new LocalVideoFileStorage(lock.root(), id);
         storage.removeLeftovers();
         return storage;
     }

@@ -15,7 +15,8 @@ import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 class VideoStorageConfigurationTest {
 
     private final ApplicationContextRunner contextRunner =
-            new ApplicationContextRunner().withUserConfiguration(VideoStorageConfiguration.class);
+            new ApplicationContextRunner().withUserConfiguration(
+                    VideoStorageConfiguration.class, TestVideoStorage.IdentifierWithoutDatabase.class);
 
     @TempDir
     private Path root;
