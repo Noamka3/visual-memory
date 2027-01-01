@@ -12,7 +12,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.decoding import container_sandbox
-from app.decoding.decoder import DecoderUnavailableError
+from app.decoding.decoder import DECODER_CRASHED, DecoderCrashedError, DecoderUnavailableError
 from app.indexing.video_probe import DAMAGED
 from app.jobs.single_worker_lock import create_single_worker_lock
 from app.main import create_app
@@ -131,3 +131,109 @@ def test_a_docker_that_comes_back_does_not_cost_the_video(
         wait_until(lambda: has_ended(client, address))
 
         assert client.get(address).json()["status"] == "SUCCEEDED"
+
+
+def docker_that_misses_the_end(folder: Path, result: str, times: int) -> Path:
+    """Its "start" does not return although the container has ended, and hands over only a part of the output.
+
+    Only for commands whose result is "stdout" or "files" (infra/decoder/run-decoder), and only so many times.
+    """
+    docker = shutil.which("docker")
+    folder.mkdir()
+    (folder / "chosen").touch()
+    (folder / "hung").touch()
+    program = folder / "docker"
+    program.write_text(
+        f"""#!/bin/sh
+cd '{folder}'
+if [ "$1" = create ]; then
+    container=$({docker} "$@") || exit
+    case "$*" in *"/run-decoder {result} "*) echo "$container" >> chosen ;; esac
+    echo "$container"
+elif [ "$1" = start ] && grep -q "$3" chosen && [ "$(wc -l < hung)" -lt {times} ]; then
+    echo "$3" >> hung
+    {docker} "$@" > output
+    head -c 2000 output
+    exec sleep 600
+else
+    exec {docker} "$@"
+fi
+"""
+    )
+    program.chmod(0o755)
+    return folder
+
+
+def pictures_in(evidence: Path) -> dict[str, bytes]:
+    return {file.name: file.read_bytes() for file in evidence.rglob("*.jpg")}
+
+
+def test_a_lost_container_costs_one_attempt_and_leaves_no_half_result(
+    migrated_database: IsolatedDatabase,
+    storage: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Docker misses the end of the container that makes the pictures, when a part of them has arrived."""
+    video = make_silent_video(tmp_path / "good.mp4")
+    caplog.set_level("INFO")
+    pictures = []
+    for times in (0, 1):
+        evidence = tmp_path / f"evidence-{times}"
+        settings = migrated_database.ai_settings(
+            worker_enabled=True,
+            worker_idle_seconds=0.05,
+            worker_retry_delay_seconds=0.2,
+            worker_max_attempts=2,
+            evidence_part_timeout_seconds=10,
+            video_storage_dir=storage,
+            evidence_dir=evidence,
+        )
+        folder = docker_that_misses_the_end(tmp_path / f"docker-{times}", "files", times)
+        with monkeypatch.context() as patch:
+            patch.setenv("PATH", f"{folder}:{os.environ['PATH']}")
+            with TestClient(create_app(settings), base_url=THIS_COMPUTER) as client:
+                address = send(client, storage, video)
+                wait_until(lambda client=client, address=address: has_ended(client, address))
+                assert client.get(address).json()["status"] == "SUCCEEDED"
+        pictures.append(pictures_in(evidence))
+
+    assert caplog.text.count(f"ended early: {DecoderCrashedError.__name__}") == 1
+    undisturbed, after_the_loss = pictures
+    assert len(undisturbed) > 0
+    assert after_the_loss == undisturbed
+    assert containers_of(create_single_worker_lock(settings).owner) == ""
+
+
+def test_a_container_that_is_lost_in_every_attempt_ends_the_job_without_blaming_the_video(
+    migrated_database: IsolatedDatabase,
+    storage: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    attempts = 2
+    settings = migrated_database.ai_settings(
+        worker_enabled=True,
+        worker_idle_seconds=0.05,
+        worker_retry_delay_seconds=0.2,
+        worker_max_attempts=attempts,
+        ffprobe_timeout_seconds=5,
+        video_storage_dir=storage,
+        evidence_dir=tmp_path / "evidence",
+    )
+    folder = docker_that_misses_the_end(tmp_path / "docker", "stdout", times=100)
+    monkeypatch.setenv("PATH", f"{folder}:{os.environ['PATH']}")
+    caplog.set_level("INFO")
+
+    with TestClient(create_app(settings), base_url=THIS_COMPUTER) as client:
+        address = send(client, storage, make_silent_video(tmp_path / "good.mp4"))
+        wait_until(lambda: has_ended(client, address))
+        answer = client.get(address).json()
+
+    assert (answer["status"], answer["error"]) == ("FAILED", DECODER_CRASHED)
+    assert caplog.text.count(f"ended early: {DecoderCrashedError.__name__}") == attempts
+    # One container for each attempt, and nothing tried in between.
+    assert len((folder / "hung").read_text().split()) == attempts
+    assert containers_of(create_single_worker_lock(settings).owner) == ""

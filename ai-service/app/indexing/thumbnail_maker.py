@@ -21,6 +21,8 @@ CANDIDATE_POSITIONS = (0.05, 0.10, 0.25, 0.50, 0.75)
 MIN_MS_BETWEEN_CANDIDATES = 500
 # Such a video may have a single picture, at its very beginning, and nothing at any later position.
 VERY_SHORT_MS = 1000
+# With less time left, a run is not worth starting, and the decoder might not even have begun when it is over.
+MIN_RUN_SECONDS = 2
 
 MAX_JPEG_BYTES = 1_000_000
 # ffmpeg's scale: 2 is the best, 31 the worst. The next one is used only if the JPEG is too large.
@@ -92,7 +94,7 @@ class ThumbnailMaker:
         The judged picture and the JPEG are taken by the same command, so they are the same picture.
         """
         remaining_seconds = deadline - time.monotonic()
-        if remaining_seconds <= 0:
+        if remaining_seconds < MIN_RUN_SECONDS:
             return None
         position = ["-ss", f"{position_ms / 1000:.3f}"]
         one_picture = ["-map", f"0:{facts.stream_index}", "-frames:v", "1", *options, "-f", "image2pipe", "pipe:1"]

@@ -15,7 +15,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from app.decoding.container_sandbox import ContainerLimits, ContainerSandbox, open_container_sandbox
-from app.decoding.decoder import Decoder, DecoderRun, Sandbox
+from app.decoding.decoder import Decoder, DecoderRun, RunState, Sandbox
 from app.indexing.external_program import find_required_program
 
 REPOSITORY = Path(__file__).resolve().parents[2]
@@ -56,7 +56,7 @@ class LocalSandbox:
                 (programs / name).chmod(0o755)
             # macOS would otherwise add files with its own attributes to the archive.
             environment = {"PATH": f"{programs}:{self._path}", "COPYFILE_DISABLE": "1"}
-            yield DecoderRun(["/bin/sh", str(RUN_DECODER), *arguments], environment, lambda: True, output)
+            yield DecoderRun(["/bin/sh", str(RUN_DECODER), *arguments], environment, lambda: RunState.RUNNING, output)
 
 
 @cache

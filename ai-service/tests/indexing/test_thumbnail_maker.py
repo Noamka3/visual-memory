@@ -17,6 +17,7 @@ from app.indexing.thumbnail_maker import (
     GREY_FILTER,
     JPEG_FILTER,
     MAX_JPEG_BYTES,
+    MIN_RUN_SECONDS,
     ThumbnailMaker,
     candidate_positions_ms,
     is_acceptable_jpeg,
@@ -265,6 +266,15 @@ def test_a_decoder_that_cannot_start_does_not_cost_the_thumbnail(tmp_path: Path,
         ThumbnailMaker(Decoder(NoDocker()), 5, 20).make(video, facts_of(video), Event())
 
 
+def test_a_decoder_that_would_have_no_time_to_begin_is_not_started(tmp_path: Path, video: Path) -> None:
+    """It would look like a Docker that does not answer, which never counts as an attempt."""
+    maker = maker_that_runs("exit 1", tmp_path, run_timeout=5, max_seconds=5 + MIN_RUN_SECONDS / 2)
+
+    assert maker.make(video, facts_of(video), Event()) is None
+
+    assert not (tmp_path / "runs").exists()
+
+
 def test_one_candidate_that_hangs_does_not_cost_the_thumbnail(tmp_path: Path, video: Path) -> None:
     script = f'case "$*" in *"-ss 0.500"*) exec /bin/sleep 60 ;; esac\nexec {find_required_program("ffmpeg")} "$@"'
 
@@ -273,12 +283,12 @@ def test_one_candidate_that_hangs_does_not_cost_the_thumbnail(tmp_path: Path, vi
 
 def test_all_runs_together_have_a_time_limit(tmp_path: Path, video: Path) -> None:
     facts = facts_of(video)
-    maker = maker_that_runs("exec /bin/sleep 60", tmp_path, run_timeout=1.5, max_seconds=4)
+    maker = maker_that_runs("exec /bin/sleep 60", tmp_path, run_timeout=3, max_seconds=8.5)
     began = time.monotonic()
 
     assert maker.make(video, facts, Event()) is None
 
-    assert time.monotonic() - began < 5
+    assert time.monotonic() - began < 8
     assert len((tmp_path / "runs").read_text().splitlines()) == 2, "the other three candidates got no time"
 
 

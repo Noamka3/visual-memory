@@ -1068,12 +1068,22 @@ ai-service ── Decoder ── ContainerSandbox ── docker create / start -
 | What happened | Exception | The job |
 |---|---|---|
 | ffmpeg reports an error | none, `run` returns `False` | as before: the steps decide |
-| ffmpeg takes too long | `ProgramTimeoutError` | as before |
+| ffmpeg takes too long, and is still running | `ProgramTimeoutError` | as before |
 | the files do not fit | `OutputTooLargeError` | the pictures need too much storage |
 | ffmpeg was ended by a signal, for example without enough memory, or sent rubbish, or ended with a code that it does not have | `DecoderCrashedError` | tried again, at most three times; no thumbnail |
+| the time is over, but the container has ended or is gone, or Docker cannot say what it does | `DecoderCrashedError` | tried again, at most three times. Nothing that had arrived is used |
 | the container never began: Docker is away or hangs | `DecoderUnavailableError` | tried again after 30 s, **and the attempt does not count** (`NotAvailableNowError`), however long it takes |
+| the service shuts down | `ProcessingStoppedError`, or `DecoderUnavailableError` if Docker cannot remove the container | given back, **and the attempt does not count** |
 
-The script `run-decoder` translates the exit codes of ffmpeg into its own. For every other code, and when the time is over, Docker is asked whether the container had begun. A code alone proves nothing: a decoder that was taken over can choose any, and would otherwise be tried for ever.
+The script `run-decoder` translates the exit codes of ffmpeg into its own. For every other code, and when the time is over, Docker is asked for the state of the container (`docker ps`). A code alone proves nothing: a decoder that was taken over can choose any, and would otherwise be tried for ever.
+
+**A time limit that passes is not always the fault of the video** (fixed on 2027-01-01). Once, the container had ended after 0.06 s, but Docker's own program did not return, and a healthy video failed for good after 30 s. It did not happen again in 7,142 further runs made for this purpose. A program of Docker that did not return was seen once more in the tests, also on macOS and never on Ubuntu. The reason is not known. Now only a container that is *still running* is a video that takes too long. If nobody can say, the attempt counts, because a video could also be what stops Docker, and would otherwise be tried for ever. *What stays:*
+- The service notices a lost container only at the end of the time limit, which is up to eleven minutes for a part of a long video.
+- If Docker's program hangs while ffmpeg still wants to send something, the container waits and is running, and looks exactly like a slow video. This was never seen.
+- A lost container while a candidate for the thumbnail is made only leaves out this candidate, as every other problem there.
+- If Docker's program hangs during the check of the isolation, the service does not start, and says after 30 s that the decoder does not run with all its restrictions. No video is touched. The log names the real reason (`Docker does not answer (start)`), and starting the service again is enough.
+
+The thumbnail has a time limit for all its runs together. With less than 2 s left, no further run begins: the container might not start in time, which looks like a Docker that is away and would never count as an attempt.
 
 **The content is checked too:** a JPEG may not claim to be larger than what was asked for (a few bytes could claim 65,535 x 65,535, and whoever opens it would need gigabytes), the sound must have the format that was asked for, and the lists of times have a limit of 10 MB.
 

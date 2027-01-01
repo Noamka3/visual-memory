@@ -14,7 +14,7 @@ import sys
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
-from threading import Event, Timer
+from threading import Event, Thread, Timer
 from uuid import uuid4
 
 import pytest
@@ -547,6 +547,115 @@ def test_a_docker_that_hangs_is_not_a_video_that_takes_too_long(
     # The container was created and never started. The next service removes it.
     sandbox._docker = DOCKER
     assert len(containers_of(owner)) == 1
+    sandbox.remove_abandoned()
+
+
+def docker_that_loses_the_container(folder: Path, what_happens: str) -> str:
+    """Its "start" never returns, like once in thousands of runs of Docker Desktop. Notes what it is asked."""
+    program = folder / "docker"
+    program.write_text(
+        f"""#!/bin/sh
+echo "$1" >> '{folder}/asked'
+if [ "$1" = start ]; then {what_happens}; exec sleep 60; fi
+if [ -e '{folder}/away' ]; then exit 1; fi
+if [ -e '{folder}/silent' ]; then exec sleep 60; fi
+if [ -e '{folder}/without-a-list' ] && [ "$1" = ps ]; then exit 1; fi
+exec {DOCKER} "$@"
+"""
+    )
+    program.chmod(0o755)
+    return str(program)
+
+
+@pytest.mark.parametrize(
+    "what_happens",
+    [
+        pytest.param(f'{DOCKER} "$@"', id="it has ended by itself"),
+        pytest.param(f'{DOCKER} rm --force "$3"', id="somebody has removed it"),
+    ],
+)
+def test_a_container_that_is_gone_is_not_a_video_that_takes_too_long(
+    sandbox: ContainerSandbox, video: Path, tmp_path: Path, owner: str, what_happens: str
+) -> None:
+    sandbox._docker = docker_that_loses_the_container(tmp_path, what_happens)
+
+    with pytest.raises(DecoderCrashedError):
+        Decoder(sandbox).run(ffprobe_command(video, []), 6, lambda _: None, Event())
+
+    # The next attempt is the business of the worker, and not of the decoder.
+    assert (tmp_path / "asked").read_text().split().count("start") == 1
+    assert containers_of(owner) == []
+    sandbox._docker = DOCKER
+    assert Decoder(sandbox).run(ffprobe_command(video, []), 30, lambda _: None, Event())
+
+
+@pytest.mark.parametrize(
+    ("docker_is", "left"),
+    [
+        pytest.param("away", 1, id="it is away"),
+        pytest.param("silent", 1, id="it does not answer"),
+        pytest.param("without-a-list", 0, id="it cannot say what the container does, and can remove it"),
+    ],
+)
+def test_without_an_answer_from_docker_the_video_is_not_blamed_for_the_time(
+    sandbox: ContainerSandbox,
+    video: Path,
+    tmp_path: Path,
+    owner: str,
+    monkeypatch: pytest.MonkeyPatch,
+    docker_is: str,
+    left: int,
+) -> None:
+    monkeypatch.setattr(container_sandbox, "DOCKER_TIMEOUT_SECONDS", 3)
+    sandbox._docker = docker_that_loses_the_container(
+        tmp_path, f"{DOCKER} start \"$3\"; touch '{tmp_path}/{docker_is}'"
+    )
+    endless = MediaCommand("ffmpeg", video, ("-v", "quiet", "-re", *ENDLESS, "-f", "null", "-"))
+    began = time.monotonic()
+
+    with pytest.raises(DecoderCrashedError):
+        Decoder(sandbox).run(endless, 6, lambda _: None, Event())
+
+    assert time.monotonic() - began < 30
+    assert len(containers_of(owner)) == left
+    sandbox._docker = DOCKER
+    assert Decoder(sandbox).run(ffprobe_command(video, []), 30, lambda _: None, Event())
+    assert containers_of(owner) == []
+
+
+@pytest.mark.parametrize(
+    ("docker_is", "expected", "left"),
+    [
+        pytest.param("there", ProcessingStoppedError, 0, id="Docker answers"),
+        # Also an end that does not count, so that a shutdown can never use up the last attempt.
+        pytest.param("away", DecoderUnavailableError, 1, id="Docker is away"),
+    ],
+)
+def test_a_shutdown_never_costs_an_attempt(
+    sandbox: ContainerSandbox,
+    video: Path,
+    tmp_path: Path,
+    owner: str,
+    docker_is: str,
+    expected: type[Exception],
+    left: int,
+) -> None:
+    sandbox._docker = docker_that_loses_the_container(
+        tmp_path, f"{DOCKER} start \"$3\"; touch '{tmp_path}/{docker_is}'"
+    )
+    endless = MediaCommand("ffmpeg", video, ("-v", "quiet", "-re", *ENDLESS, "-f", "null", "-"))
+    stop_requested = Event()
+
+    def stop_once_it_runs() -> None:
+        wait_until((tmp_path / docker_is).exists)
+        stop_requested.set()
+
+    Thread(target=stop_once_it_runs).start()
+    with pytest.raises(expected):
+        Decoder(sandbox).run(endless, 30, lambda _: None, stop_requested)
+
+    assert len(containers_of(owner)) == left
+    sandbox._docker = DOCKER
     sandbox.remove_abandoned()
 
 

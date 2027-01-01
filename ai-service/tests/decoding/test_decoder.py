@@ -8,7 +8,7 @@ from threading import Event
 
 import pytest
 
-from app.decoding.decoder import Decoder, DecoderCrashedError, DecoderRun, DecoderUnavailableError
+from app.decoding.decoder import Decoder, DecoderCrashedError, DecoderRun, DecoderUnavailableError, RunState
 from app.decoding.received_files import ExpectedFiles
 from app.indexing.external_program import OutputTooLargeError, ProgramTimeoutError
 from app.indexing.media_commands import MediaCommand
@@ -21,9 +21,9 @@ EXPECTED = ExpectedFiles(re.compile(r"\d+\.jpg|report\.txt"), max_count=5, max_b
 class ScriptSandbox:
     identity = "a script"
 
-    def __init__(self, script: str, has_started: bool = True, program: str = "/bin/sh") -> None:
+    def __init__(self, script: str, state: RunState = RunState.ENDED, program: str = "/bin/sh") -> None:
         self._command = [program, "-c", script]
-        self._has_started = has_started
+        self._state = state
         self.asked: list[str] = []
 
     def path_of(self, video: Path) -> str:
@@ -37,7 +37,7 @@ class ScriptSandbox:
         self, arguments: list[str], video: Path, max_seconds: float, max_file_bytes: int
     ) -> Iterator[DecoderRun]:
         self.asked = arguments
-        yield DecoderRun(self._command, {}, lambda: self._has_started)
+        yield DecoderRun(self._command, {}, lambda: self._state)
 
 
 def run(sandbox: ScriptSandbox, seconds: float = 10) -> bool:
@@ -71,16 +71,37 @@ def test_a_decoder_that_ran_and_did_not_behave_has_crashed(code: int) -> None:
 @pytest.mark.parametrize("code", [1, 125, 126, 127])
 def test_a_decoder_that_never_ran_says_nothing_about_the_video(code: int) -> None:
     with pytest.raises(DecoderUnavailableError):
-        run(ScriptSandbox(f"exit {code}", has_started=False))
+        run(ScriptSandbox(f"exit {code}", RunState.NOT_STARTED))
     with pytest.raises(DecoderUnavailableError):
         run(ScriptSandbox("exit 0", program="/no/such/docker"))
 
 
-def test_the_time_limit_is_only_about_a_decoder_that_has_begun() -> None:
-    with pytest.raises(ProgramTimeoutError):
-        run(ScriptSandbox("exec sleep 60"), seconds=0.3)
-    with pytest.raises(DecoderUnavailableError):
-        run(ScriptSandbox("exec sleep 60", has_started=False), seconds=0.3)
+@pytest.mark.parametrize(
+    ("state", "expected"),
+    [
+        (RunState.NOT_STARTED, DecoderUnavailableError),
+        (RunState.RUNNING, ProgramTimeoutError),
+        (RunState.ENDED, DecoderCrashedError),
+        (RunState.UNKNOWN, DecoderCrashedError),
+    ],
+)
+def test_only_a_decoder_that_still_works_takes_too_long(state: RunState, expected: type[Exception]) -> None:
+    """A video that takes too long fails for good. Docker can also miss that the decoder has ended."""
+    with pytest.raises(expected):
+        run(ScriptSandbox("exec sleep 60", state), seconds=0.3)
+
+
+def test_what_arrived_before_the_time_was_over_is_not_used(tmp_path: Path) -> None:
+    """All files were sent, but nobody has said that the decoder succeeded."""
+    incoming = tmp_path / "incoming"
+    incoming.mkdir()
+    (tmp_path / "sent").write_bytes(archive_of(("1.jpg", b"a"), ("report.txt", b"b")))
+    sandbox = ScriptSandbox(f"cat '{tmp_path}/sent'; exec sleep 60")
+
+    with pytest.raises(DecoderCrashedError):
+        Decoder(sandbox).run_to_files(COMMAND, incoming, EXPECTED, 1, Event())
+
+    assert (incoming / "1.jpg").read_bytes() == b"a"
 
 
 def test_files_without_room_are_too_large(tmp_path: Path) -> None:

@@ -17,8 +17,9 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from app.decoding.decoder import DecoderCrashedError, DecoderRun, DecoderUnavailableError
+from app.decoding.decoder import DecoderCrashedError, DecoderRun, DecoderUnavailableError, RunState
 from app.indexing.external_program import find_required_program
+from app.jobs.errors import ProcessingStoppedError
 
 logger = logging.getLogger(__name__)
 
@@ -39,8 +40,6 @@ EXTRA_LIFE_SECONDS = 30
 # A little more than may be received, for the archive around the files.
 EXTRA_FILE_SPACE = 1.2
 MAX_IMAGE_AGE = timedelta(days=60)
-# What Docker answers for a container that was created and has not run.
-NEVER = "0001-01-01T00:00:00Z"
 # Docker's own list allows most of these. A decoder that was taken over could use them on the program that ends the
 # container: stop it, or let it wait behind a hundred others until it never runs.
 FORBIDDEN_CALLS = (
@@ -101,16 +100,17 @@ class ContainerSandbox:
             container = self._create(options, max_seconds, program)
         try:
             yield DecoderRun(
-                [self._docker, "start", "--attach", container], self._environment, lambda: self._has_started(container)
+                [self._docker, "start", "--attach", container], self._environment, lambda: self._state_of(container)
             )
         except BaseException as error:
             # Without this, it would go on without the service. A run that has ended by itself is removed by Docker.
-            has_started = self._has_started(container)
+            state = self._state_of(container)
             try:
                 self._remove(container)
             except DecoderUnavailableError:
                 self._left_behind.add(container)
-                if has_started:
+                is_shutdown = isinstance(error, ProcessingStoppedError)
+                if state is not RunState.NOT_STARTED and not is_shutdown:
                     # The attempt counts: a video could be the reason, and would be tried for ever.
                     raise DecoderCrashedError from error
                 raise
@@ -155,12 +155,19 @@ class ContainerSandbox:
             *command,
         ).strip()
 
-    def _has_started(self, container: str) -> bool:
+    def _state_of(self, container: str) -> RunState:
+        """Asks for a list, because then a container that is gone is an answer and not an error."""
+        this_one = ("--all", "--no-trunc", "--filter", f"id={container}")
         try:
-            return self._ask_docker("inspect", "--format", "{{.State.StartedAt}}", container).strip() != NEVER
+            state = self._ask_docker("ps", *this_one, "--format", "{{.State}}").strip()
         except DecoderUnavailableError:
-            # Docker has removed it already, which it does only with one that has run.
-            return True
+            return RunState.UNKNOWN
+        if state == "created":
+            return RunState.NOT_STARTED
+        if state == "running":
+            return RunState.RUNNING
+        # Mostly there is no state any more: Docker removes a container that has ended.
+        return RunState.ENDED
 
     def _show_docker(self, directory: Path) -> None:
         """Docker Desktop does not find new files in a directory that replaces another one of the same name, for

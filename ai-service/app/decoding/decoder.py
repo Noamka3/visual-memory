@@ -7,6 +7,7 @@ program runs, and how it is ended, is the business of the sandbox (docs/ARCHITEC
 from collections.abc import Callable
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
+from enum import Enum, auto
 from pathlib import Path
 from threading import Event
 from typing import Protocol
@@ -46,14 +47,24 @@ class DecoderCrashedError(TemporaryProcessingError):
         super().__init__(DECODER_CRASHED)
 
 
+class RunState(Enum):
+    """What the decoder is doing, for a run that did not end as it should."""
+
+    NOT_STARTED = auto()
+    RUNNING = auto()
+    ENDED = auto()
+    # Nobody answers. It may have begun, so the video can still be the reason.
+    UNKNOWN = auto()
+
+
 @dataclass(frozen=True)
 class DecoderRun:
     """What to start for one run."""
 
     command: list[str]
     environment: dict[str, str]
-    # Asked after a failure: if the decoder never began, the video is not the reason.
-    has_started: Callable[[], bool]
+    # Asked after a failure, to find out whose fault it can be.
+    state: Callable[[], RunState]
     working_directory: Path | None = None
 
 
@@ -155,14 +166,19 @@ class Decoder:
             except ProgramNotStartedError as error:
                 raise DecoderUnavailableError from error
             except ProgramTimeoutError as error:
-                if run.has_started():
-                    raise
-                raise DecoderUnavailableError from error
+                match run.state():
+                    case RunState.RUNNING:
+                        raise
+                    case RunState.NOT_STARTED:
+                        raise DecoderUnavailableError from error
+                    case RunState.ENDED | RunState.UNKNOWN:
+                        # It is not the video that took so long: Docker has not told us about the end.
+                        raise DecoderCrashedError from error
             if exit_code == _ENDED_BY_A_SIGNAL:
                 raise DecoderCrashedError
             if exit_code == _NO_ROOM_FOR_THE_FILES:
                 raise OutputTooLargeError
             if exit_code not in (_SUCCEEDED, _FAILED):
                 # Docker's own code, or one that a decoder has chosen that was taken over.
-                raise DecoderCrashedError if run.has_started() else DecoderUnavailableError
+                raise DecoderUnavailableError if run.state() is RunState.NOT_STARTED else DecoderCrashedError
             return exit_code == _SUCCEEDED
