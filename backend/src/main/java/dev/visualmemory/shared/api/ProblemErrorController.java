@@ -38,7 +38,7 @@ class ProblemErrorController implements ErrorController {
             return null;
         }
         HttpStatusCode status = recordedStatus(request);
-        ProblemDetail problem = ApiProblem.forStatus(status, request);
+        ProblemDetail problem = ApiProblem.sentOrForStatus(status, request);
         problem.setInstance(ApiProblem.NO_ROUTE);
         if (status.is5xxServerError()
                 && request.getAttribute(RequestDispatcher.ERROR_EXCEPTION) instanceof Throwable failure) {

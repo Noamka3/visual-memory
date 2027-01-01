@@ -207,13 +207,19 @@ test('a video that a slow server saves after the list was loaded again is shown 
   expect(screen.getByText('Videos: 1')).toBeTruthy()
 })
 
-test('explains why the server refused the video', async () => {
-  uploadVideoMock.mockRejectedValue(new ApiError(413, 'UPLOAD_TOO_LARGE', null))
+test.each([
+  [413, 'UPLOAD_TOO_LARGE', 'This file is larger than the server accepts.'],
+  [503, 'TOO_MANY_UPLOADS', 'The server is busy with other uploads. Try again in a moment.'],
+  [503, 'TOO_MANY_REQUESTS', 'The server is busy. Try again in a moment.'],
+  [507, 'NOT_ENOUGH_DISK_SPACE', 'The server does not have enough free disk space for this video.'],
+  [408, 'REQUEST_TOO_SLOW', 'The upload was too slow, or it stopped. Try again with a better connection.'],
+])('explains why the server refused the video (%i %s)', async (status, code, message) => {
+  uploadVideoMock.mockRejectedValue(new ApiError(status, code, null))
   await openDialog()
   choose(lectureFile)
   submit()
 
-  expect(await screen.findByText('This file is larger than the server accepts.')).toBeTruthy()
+  expect(await screen.findByText(message)).toBeTruthy()
 })
 
 test('a connection lost after sending asks to check the library first', async () => {

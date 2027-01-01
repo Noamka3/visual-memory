@@ -185,19 +185,13 @@ class RequestIdHttpTest {
                 .singleElement().extracting(LogEvents.Event::requestId).isEqualTo(answer.ids().getFirst());
     }
 
-    /** Tomcat rejects the body before the application sees it and forwards to the error page. */
+    /** Tomcat cannot read the body, because the client has stopped in the middle, and forwards to the error page. */
     @Test
     void aRequestTheErrorPageAnswersForTomcatCarriesOneId() throws Exception {
-        byte[] start = new MultipartBody().field("title", "x").buildWithoutClosingBoundary();
-        String head = "POST " + VIDEOS + " HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n"
-                + "Content-Type: " + MultipartBody.CONTENT_TYPE + "\r\nTransfer-Encoding: chunked\r\n\r\n"
-                + Integer.toHexString(start.length) + "\r\n";
-        ByteArrayOutputStream request = new ByteArrayOutputStream();
-        request.writeBytes(head.getBytes(StandardCharsets.US_ASCII));
-        request.writeBytes(start);
-        request.writeBytes("\r\nzz-not-a-chunk-size\r\n".getBytes(StandardCharsets.US_ASCII));
+        String request = "POST /api/v1/folders HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n"
+                + "Content-Type: application/json\r\nContent-Length: 100\r\n\r\n{";
 
-        Answer answer = exchange(request.toByteArray());
+        Answer answer = exchange(request.getBytes(StandardCharsets.US_ASCII));
 
         assertThat(answer.status()).isEqualTo(400);
         assertThat(answer.ids()).singleElement().asString().matches(LogEvents.REQUEST_ID);
@@ -309,7 +303,7 @@ class RequestIdHttpTest {
         try (Socket socket = new Socket("127.0.0.1", port)) {
             socket.setSoTimeout((int) Duration.ofSeconds(30).toMillis());
             socket.getOutputStream().write(request);
-            socket.getOutputStream().flush();
+            socket.shutdownOutput();
             try (InputStream in = socket.getInputStream()) {
                 return Answer.parse(in.readAllBytes());
             }

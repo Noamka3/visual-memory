@@ -15,7 +15,6 @@ import java.util.regex.Pattern;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
 import org.springframework.http.HttpHeaders;
 import org.springframework.stereotype.Component;
@@ -34,11 +33,8 @@ import org.springframework.web.filter.OncePerRequestFilter;
  * <p>This is not a login. A program that is not a browser can send any name.
  */
 @Component
-@Order(AllowedHostFilter.AFTER_REQUEST_ID)
+@Order(FilterOrder.ALLOWED_HOST)
 class AllowedHostFilter extends OncePerRequestFilter {
-
-    /** The refusal then carries a request identifier, and the cross-site check comes afterwards. */
-    static final int AFTER_REQUEST_ID = Ordered.HIGHEST_PRECEDENCE + 1;
 
     private static final Logger log = LoggerFactory.getLogger(AllowedHostFilter.class);
     /** A name, an IPv4 address, or an IPv6 address in brackets. */

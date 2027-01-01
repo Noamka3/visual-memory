@@ -1553,7 +1553,7 @@ On a failure it removes only files that this call created. If step 5 fails, the 
 - **Not flushed:** the name of the root itself in the directory above, if the backend had to create it. After a `delete` the directory is flushed (*since step 2.13d*), so a deleted file does not come back after a power cut.
 - If the file of a failed upload cannot be removed, an error with its storage key is logged.
 - **Leftovers in `.incoming/`:** a file is left there if the process is killed while writing, or if removing the temporary name fails. When that happens after the link was created, the leftover is a second name of the stored file; `delete` removes it too. Otherwise the next start does (Section 10.5).
-- **A full disk stops everything, not only uploads.** Tried on 2026-12-30 with throwaway containers. An upload fails cleanly: no file and no temporary file stay. PostgreSQL is worse off: when the disk with its write-ahead log (WAL) is full, it stops, and it cannot start again until there is room. After room was made and it was started, all 11 pictures whose storing had been confirmed were there and complete. Videos and the database share one disk on a development computer, so uploads can cause this. Nothing checks the free space before an upload yet; this has to be decided before a deployment (Section 17.7). *Only the evidence files of the ai-service keep a reserve (Section 6.3).*
+- **A full disk stops everything, not only uploads.** Tried on 2026-12-30 with throwaway containers. An upload fails cleanly: no file and no temporary file stay. PostgreSQL is worse off: when the disk with its write-ahead log (WAL) is full, it stops, and it cannot start again until there is room. After room was made and it was started, all 11 pictures whose storing had been confirmed were there and complete. Videos and the database share one disk on a development computer, so uploads can cause this. Since stage A2 uploads leave a reserve free (Section 10.6), and so do the evidence files of the ai-service (Section 6.3). Other programs can still fill the disk.
 - `delete` removes whatever entry is under the key; on a symbolic link it removes the link itself, never its target.
 - Upload limits (max size, allowed container types) are enforced by backend before writing. Codec validation is deferred to the processing phase (see the adjustment in 10.1).
 
@@ -1742,6 +1742,46 @@ So a file that may be deleted can never belong to a video. PostgreSQL's lock on 
 
 **Tests:** `tests/e2e/test_backend_interrupted_files_e2e.py` kills the real backend before and during the commits, cuts the connection to the database, lets a commit finish during and after the next start, takes the storage directory away, exchanges it, kills the recovery itself again and again, updates an installation from before `V6`, and restores a backup into a new database and a new directory. The rules of the notes are in `JdbcUnattachedFilesTest` and `VideoFilesTest`, the identifier in `StorageBindingTest`.
 
+### 10.6 How many uploads, how large and how slow
+
+> **Status: built (stage A2, 2026-12-30).** `UploadCapacity` and `UploadCapacityFilter`; `RequestBodyFilter`; `SlowRequestConfiguration` and `WatchedBody`.
+
+Every request keeps one of Tomcat's 200 threads until its body has arrived, and every upload is on the disk twice for a moment. Before this stage, 210 slow uploads blocked the whole backend, and uploads could fill the disk that PostgreSQL uses too (Section 10.2).
+
+| Rule | Default | Setting | Refusal |
+|---|---|---|---|
+| Uploads at once | 4 (1 to 50) | `VIDEO_MAX_CONCURRENT_UPLOADS` | `503 TOO_MANY_UPLOADS`, `Retry-After: 10` |
+| Disk space that uploads leave free | 5 GB (0 to 10 TB) | `VIDEO_MIN_FREE_DISK_SPACE` | `507 NOT_ENOUGH_DISK_SPACE` |
+| All requests with a body at once | 100, half of the threads | – | `503 TOO_MANY_REQUESTS`, `Retry-After: 10` |
+| The size of a body has to be known | – | – | `411 LENGTH_REQUIRED` |
+| Longest pause of a client | 20 s (1 s to 10 min) | `BACKEND_SLOW_REQUEST_MAX_PAUSE` | `408 REQUEST_TOO_SLOW` |
+| Lowest speed | 100 KB/s, checked after each 30 s of waiting | `BACKEND_SLOW_REQUEST_MIN_BYTES_PER_SECOND`, `BACKEND_SLOW_REQUEST_PERIOD` | `408 REQUEST_TOO_SLOW` |
+
+**Before the body.** `RequestBodyFilter` and `UploadCapacityFilter` run after the checks of host and origin, and before anything of the body is read. The second one takes a place and disk space in one step, and gives both back in a `try`-with-resources when the request ends, however it ends. It asks the same `MultipartResolver` as Spring whether a request is an upload, and not the path: Spring receives a multipart body for every address.
+
+**The disk.** An upload reserves **twice** its `Content-Length` (the temporary file and the stored video), beyond the free space to keep. What a running upload has written already is counted twice, as reserved and as no longer free. So the backend refuses a little too early and never too late. Tomcat hands over at most as many bytes as were stated, and a request that names no size is refused, so the real size cannot be larger than the reserved one.
+- *Tried with PostgreSQL and the backend on one small disk (1.1 GB):* with a reserve of 300 MB, 11 of 16 uploads were accepted, 425 MB stayed free, and the database went on. When another program filled the disk in the middle of an upload, the upload failed with `500 UPLOAD_FAILED`, left no file and no note, and after there was room again the next one succeeded.
+- **This is no guarantee for PostgreSQL.** The reserve only stops *uploads*. Another program, the log of the database itself or the ai-service can still fill the disk.
+
+**Slow clients.** Tomcat can limit only the pause between two pieces. `WatchedBody` also checks the speed, for every request with a body. It stands in front of Tomcat's own reading, because Tomcat receives the parts of an upload without asking any filter.
+- *Each period is judged by itself, and not the average since the beginning.* With the average, a client could send 500 MB quickly and then almost nothing for more than an hour.
+- *Only the time spent waiting for the client counts.* A slow disk or a sleeping computer is not the client's fault.
+- *Still possible:* a client that sends exactly 100 KB/s may keep one of the four places for almost three hours with 1 GB. The other parts of the API are not affected.
+- *Tried with the default limits:* 1 GiB in one piece, 40 MB at 1 MB/s and 6 MB at 150 KB/s are accepted; 60 KB/s is refused.
+
+**Bodies in pieces of unknown size ("chunked") are refused,** for every address. Between the pieces Tomcat accepts so much else, without handing anything over, that no speed could be measured: 220 such connections with one byte every 10 s blocked the backend for as long as they liked. No part of the interface needs them.
+
+**If a body was not wanted completely, the rest is not read** (`SlowRequestConfiguration`). The answer is finished, and the connection is closed. Tomcat would otherwise wait for more of the body to keep the connection usable, and a refused client could keep the thread like an accepted one. The price: the client may still be sending, and some programs lose the answer then. *Tried with Chromium, through Vite and directly, with 1 to 1,100 MB:* the browser got the right answer in all 59 refusals. `curl` got it too; Java's `HttpClient`, Python's `http.client` and Node can lose it.
+
+**With 1,200 stalled connections** (uploads without a body and with the beginning of one, small requests, and connections without complete headers) the list of videos and the health checks go on answering (`test_backend_upload_protection_e2e.py`).
+
+**Limits of this protection.** It is made for one computer and its user. There are no accounts, so one client can take all four places, or all hundred. A program on this computer can still block the backend, and none of this comes from a browser that behaves:
+- *more connections than Tomcat accepts* (8,192). Headers have a limit for a pause (60 s), and none for the whole;
+- *reading slowly:* 220 clients that hardly read a video kept all threads. Nothing limits downloads yet;
+- *requests that Tomcat answers itself* before any of our code runs, such as `OPTIONS *`, with a body that never comes: up to 20 s for each.
+
+ Before other people use the backend, it needs a login and limits for each user (Section 17.7).
+
 ---
 
 ## 11. REST API Communication
@@ -1911,8 +1951,9 @@ Two handlers:
 | Content is not a recognized MP4/WebM | `415` | `UNRECOGNIZED_CONTENT` |
 | Request body is not multipart | `415` | `UNSUPPORTED_MEDIA_TYPE` |
 | Malformed multipart (no or empty boundary parameter, body ends before the closing boundary) | `400` | `MALFORMED_MULTIPART` |
-| Body Tomcat could not read (invalid chunked encoding, client disconnected) | `400` | `BAD_REQUEST` (container error page, see below) |
+| Body Tomcat could not read (client disconnected; for other requests also an invalid chunked encoding) | `400` | `BAD_REQUEST` (container error page, see below) |
 | Over a size or part limit (file, request, form field, part count, part header) | `413` | `UPLOAD_TOO_LARGE` |
+| Too many uploads at once / not enough disk space / no `Content-Length` / too slow (Section 10.6) | `503` / `507` / `411` / `408` | `TOO_MANY_UPLOADS` / `NOT_ENOUGH_DISK_SPACE` / `LENGTH_REQUIRED` / `REQUEST_TOO_SLOW` |
 | Unknown path / wrong method | `404` / `405` | `NOT_FOUND` / `METHOD_NOT_ALLOWED` |
 | Uploaded file cannot be opened; multipart failure not proven to be the client's | `500` | `UPLOAD_FAILED` |
 | Storage failure | `500` | `STORAGE_FAILED` |
@@ -1934,12 +1975,12 @@ The service checks the size again while storing (Section 10.4).
 **Logging.** A `5xx` is logged once at `ERROR` with the `code`, the route template, the exception class names of the cause chain (at most 5) and, for a database error, its SQLSTATE (Section 11.6, which also covers what Hibernate and the connection pool log). It never includes messages, a stack trace, the raw path, the query string or headers. A client error is logged only by the two feature handlers, at `DEBUG` and with the `code` only; the shared handlers (`GlobalExceptionHandler`, `ProblemErrorController`) log nothing for one. Spring's own warning for a `405` (logger `PageNotFound`, which quotes the request's method) is not written: `GlobalExceptionHandler` overrides the method that writes it.
 
 **What Spring MVC does not handle.** Not every malformed request gets the endpoint's own problem response:
-- *A body Tomcat cannot read* (invalid chunked encoding, client disconnects mid-upload): Tomcat records an error on the request, and Spring 7.0 then only logs its own multipart failure and still calls the controller (`DispatcherServlet.checkMultipart`). Reading the parts fails there, and the controller passes the failure on as a `MultipartException`, so it is classified as the client's (no `ERROR` log). Tomcat then still forwards to the container error page, so the client gets `400` with `code: BAD_REQUEST` from `ProblemErrorController`, not `MALFORMED_MULTIPART`. A disconnected client receives nothing.
-- *A body far over a limit:* after rejecting the request, Tomcat reads and discards at most `maxSwallowSize` (2 MB by default) of the rest of the body; if more remains, it closes the connection. So a body more than about 2 MB past the point where a limit is hit gets a connection reset (or a broken pipe while sending) instead of a `413`, with no log entry. The second review observed this with 3 MB, 6 MB and 40 MB bodies against the test limits; no test covers it.
+- *A body Tomcat cannot read* (the client disconnects mid-upload): Tomcat records an error on the request, and Spring 7.0 then only logs its own multipart failure and still calls the controller (`DispatcherServlet.checkMultipart`). Reading the parts fails there, and the controller passes the failure on as a `MultipartException`, so it is classified as the client's (no `ERROR` log). Tomcat then still forwards to the container error page, so the client gets `400` with `code: BAD_REQUEST` from `ProblemErrorController`, not `MALFORMED_MULTIPART`. A disconnected client receives nothing.
+- *A refused body:* a request whose stated size is over the limit is answered before its body is read. In every refusal the rest of the body is not read, and the connection is closed (Section 10.6).
 - *Protocol-level errors* (invalid request line, an undecodable path such as `/%zz`, oversized headers) are answered by Tomcat before Spring runs, with Tomcat's own HTML error page, not a problem detail. In the second review's probes (`/%zz…`, a garbage request line, a 20 KB header, an unsupported `Expect`) the page contained only the status line, no request values; this is not covered by a test.
 - *A failure after the response was committed* cannot change the status already sent.
 
-**Not ready for public exposure.** There is no authentication, authorization or rate limiting yet. An upload temporarily needs up to twice its size on disk: Tomcat's temporary part file plus the stored copy. The API must stay on a trusted network (local development) until these are added. By default only this computer reaches it (Section 11.3). Neither the number of uploads at once, nor slow uploads, nor the free disk space are limited; that is stage A2 ([PROCESS.md](PROCESS.md#stage-a2-what-is-done-and-what-is-left)).
+**Not ready for public exposure.** There is no authentication, authorization or rate limiting yet. An upload temporarily needs up to twice its size on disk: Tomcat's temporary part file plus the stored copy. The API must stay on a trusted network (local development) until these are added. By default only this computer reaches it (Section 11.3). The number of uploads at once, their speed and the disk space they may take are limited (Section 10.6), but not for each user.
 
 ### 11.6 Catalog endpoints (backend)
 

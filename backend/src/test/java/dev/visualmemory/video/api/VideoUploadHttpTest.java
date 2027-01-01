@@ -193,8 +193,12 @@ class VideoUploadHttpTest {
                     .file("file", "c.mp4", "video/mp4", mp4(50 * 1024)).build();
             assertThat(body.length).isBetween(REQUEST_LIMIT + 1, REQUEST_LIMIT + 8 * 1024);
 
-            JsonNode problem = expectProblem(post(body), 413, "UPLOAD_TOO_LARGE");
-            assertRejectedByTheContainer(problem);
+            // Refused by its headers, and then the connection is closed. Java's client can lose the answer when it
+            // is still sending, so only the headers are sent here.
+            String headers = "POST /api/v1/videos HTTP/1.1\r\nHost: localhost\r\nContent-Type: "
+                    + MultipartBody.CONTENT_TYPE + "\r\nContent-Length: " + body.length + "\r\n\r\n";
+            assertThat(exchange(headers.getBytes(StandardCharsets.US_ASCII)))
+                    .startsWith("HTTP/1.1 413 ").contains("\"code\":\"UPLOAD_TOO_LARGE\"");
             assertNothingStored();
         }
 
@@ -378,20 +382,17 @@ class VideoUploadHttpTest {
             assertThat(next.statusCode()).isEqualTo(201);
         }
 
-        /**
-         * Tomcat records the read error on the request and, after the controller's own problem,
-         * still forwards to the container error page; the client gets that page's problem.
-         */
+        /** The size of a chunked body is not known in advance, so it is refused before it is read (UploadCapacityFilter). */
         @Test
-        void anInvalidChunkedBodyIs400AndTheClientGetsAProblem(CapturedOutput output) throws Exception {
+        void anInvalidChunkedBodyIsNotEvenReadAndTheClientGetsAProblem(CapturedOutput output) throws Exception {
             byte[] start = new MultipartBody().field("title", MARKER).buildWithoutClosingBoundary();
             String response = exchange(("POST /api/v1/videos HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n"
                     + "Content-Type: " + MultipartBody.CONTENT_TYPE + "\r\nTransfer-Encoding: chunked\r\n\r\n"
                     + Integer.toHexString(start.length) + "\r\n").getBytes(StandardCharsets.US_ASCII),
                     start, "\r\nzz-not-a-chunk-size\r\n".getBytes(StandardCharsets.US_ASCII));
 
-            assertThat(response).startsWith("HTTP/1.1 400 ");
-            assertThat(response).contains("application/problem+json").contains("\"code\":\"BAD_REQUEST\"").contains("about:blank")
+            assertThat(response).startsWith("HTTP/1.1 411 ");
+            assertThat(response).contains("application/problem+json").contains("\"code\":\"LENGTH_REQUIRED\"").contains("about:blank")
                     .doesNotContain(MARKER).doesNotContain("/api/v1/videos\"").doesNotContain("Exception");
             assertNothingStored();
             assertThat(LogEvents.of(output).text()).doesNotContain("API request failed");

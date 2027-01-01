@@ -11,7 +11,7 @@ import pytest
 from playwright.sync_api import Page, expect, sync_playwright
 
 from tests.e2e.conftest import RunningService
-from tests.e2e.video_api import MP4_HEADER, get, multipart, upload
+from tests.e2e.video_api import MP4_HEADER, get, multipart, unfinished_uploads, upload
 
 pytestmark = pytest.mark.e2e
 
@@ -97,6 +97,20 @@ def test_a_video_is_renamed_moved_found_and_deleted(
     expect(page.get_by_text("עצי AVL was deleted")).to_be_visible()
     expect(video_link).to_have_count(0)
     assert not stored_file.exists()
+
+
+def test_a_refused_upload_is_explained(page: Page, backend: RunningService, tmp_path: Path) -> None:
+    """The server refuses it while the browser is still sending, and the reason has to arrive all the same."""
+    large_video = tmp_path / "large.webm"
+    large_video.write_bytes(LECTURE.read_bytes() + bytes(100_000_000))
+    library = page.get_by_role("main")
+
+    with unfinished_uploads(backend.base_url, count=4):
+        library.get_by_role("button", name="Upload video").first.click()
+        page.get_by_label("Video file").set_input_files(large_video)
+        page.get_by_role("button", name="Upload", exact=True).click()
+
+        expect(page.get_by_text("The server is busy with other uploads. Try again in a moment.")).to_be_visible()
 
 
 def test_a_page_of_another_site_cannot_upload_a_video(page: Page, backend: RunningService) -> None:

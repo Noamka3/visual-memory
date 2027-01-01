@@ -2,10 +2,16 @@
 
 import http.client
 import json
+import select
+import socket
+import time
 import urllib.error
 import urllib.request
+from collections.abc import Iterator
+from contextlib import contextmanager
 from urllib.parse import urlsplit
 
+WAIT_SECONDS = 10
 BOUNDARY = "e2e-boundary-3d8a"
 # First bytes of an MP4 written by ffmpeg (ftyp isom); the rest is padding. The backend checks
 # the container signature only; it does not decode the video in Phase 1.
@@ -33,6 +39,51 @@ def upload(base_url: str, body: bytes) -> tuple[int, dict[str, str], dict[str, o
         headers={"Content-Type": f"multipart/form-data; boundary={BOUNDARY}"},
     )
     return _json_response(request)
+
+
+def is_every_place_taken(base_url: str) -> bool:
+    """Asks with an upload that is never saved, because its title is empty."""
+    return upload(base_url, multipart("", "a.mp4", "video/mp4", MP4_HEADER))[0] == 503
+
+
+@contextmanager
+def unfinished_uploads(base_url: str, count: int, stated_bytes: int = 1_000_000) -> Iterator[None]:
+    """So many uploads that no other one fits, and none of them goes on.
+
+    The backend ends them after a while (ARCHITECTURE §10.6).
+    """
+    address = urlsplit(base_url)
+    beginning = (
+        f"POST /api/v1/videos HTTP/1.1\r\nHost: {address.netloc}\r\nContent-Length: {stated_bytes}\r\n"
+        f"Content-Type: multipart/form-data; boundary={BOUNDARY}\r\n\r\n--{BOUNDARY}\r\n"
+    ).encode()
+    connections: list[socket.socket] = []
+
+    def begin() -> None:
+        connection = socket.create_connection((address.hostname, address.port), timeout=60)
+        connections.append(connection)
+        connection.sendall(beginning)
+
+    try:
+        for _ in range(count):
+            begin()
+        deadline = time.monotonic() + WAIT_SECONDS
+        while True:
+            is_full = is_every_place_taken(base_url)
+            # An answer is a refusal: the question itself, or an earlier upload, had the last place.
+            answered, _, _ = select.select(connections, [], [], 0.05)
+            if is_full and not answered:
+                break
+            if time.monotonic() > deadline:
+                raise RuntimeError("the backend still accepts uploads")
+            for connection in answered:
+                connections.remove(connection)
+                connection.close()
+                begin()
+        yield
+    finally:
+        for connection in connections:
+            connection.close()
 
 
 def get(base_url: str, path: str) -> tuple[int, dict[str, str], dict[str, object]]:

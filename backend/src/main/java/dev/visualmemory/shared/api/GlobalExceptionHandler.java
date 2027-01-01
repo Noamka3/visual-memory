@@ -48,6 +48,11 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
         if (statusCode.is5xxServerError()) {
             ServerErrorLog.log(log, ApiProblem.code(problem), ApiProblem.route(servletRequest), ex);
         }
+        HttpServletResponse response = ((NativeWebRequest) request).getNativeResponse(HttpServletResponse.class);
+        if (response != null && response.isCommitted()) {
+            // Too late for an answer. The inherited method would log the text of the exception.
+            return null;
+        }
         return super.handleExceptionInternal(ex, problem, headers, statusCode, request);
     }
 

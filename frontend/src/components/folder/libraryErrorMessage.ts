@@ -1,6 +1,7 @@
 import { ApiError } from '../../api/ApiError'
 
 const MESSAGES: Record<string, string> = {
+  TOO_MANY_REQUESTS: 'The server is busy. Try again in a moment.',
   INVALID_FOLDER_NAME: 'A name needs 1 to 100 characters.',
   INVALID_TITLE: 'A title needs 1 to 200 characters.',
   FOLDER_NAME_TAKEN: 'There is already a folder with this name here.',

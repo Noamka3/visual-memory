@@ -7,6 +7,10 @@ const MESSAGES: Record<string, string> = {
   UNRECOGNIZED_CONTENT: 'This file is not a real MP4 or WebM video.',
   CONTENT_TYPE_MISMATCH: 'The content of this file does not match its type.',
   UPLOAD_TOO_LARGE: 'This file is larger than the server accepts.',
+  TOO_MANY_UPLOADS: 'The server is busy with other uploads. Try again in a moment.',
+  TOO_MANY_REQUESTS: 'The server is busy. Try again in a moment.',
+  NOT_ENOUGH_DISK_SPACE: 'The server does not have enough free disk space for this video.',
+  REQUEST_TOO_SLOW: 'The upload was too slow, or it stopped. Try again with a better connection.',
   UPLOAD_OUTCOME_UNKNOWN:
     'It is not certain that the video was saved. Check your library before you upload it again.',
 }

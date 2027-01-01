@@ -43,6 +43,11 @@ final class ProblemTexts {
             case "UPLOAD_TOO_LARGE" -> "The request exceeds a size or part limit.";
             case "MALFORMED_MULTIPART" -> "The request is not a valid multipart/form-data request.";
             case "UPLOAD_FAILED" -> "The upload could not be received.";
+            case "REQUEST_TOO_SLOW" -> "The request arrived too slowly, or stopped.";
+            case "TOO_MANY_UPLOADS" -> "The server is receiving as many uploads as it can. Try again in a moment.";
+            case "NOT_ENOUGH_DISK_SPACE" -> "The server does not have enough free disk space for this upload.";
+            case "LENGTH_REQUIRED" -> "A request with a body must state its size in the Content-Length header.";
+            case "TOO_MANY_REQUESTS" -> "The server is busy with other requests. Try again in a moment.";
             case "STORAGE_FAILED" -> "The video could not be stored.";
             case "UPLOAD_OUTCOME_UNKNOWN" -> "The upload could not be confirmed. The video may have been saved under"
                     + " the given videoId; check it before uploading the video again.";

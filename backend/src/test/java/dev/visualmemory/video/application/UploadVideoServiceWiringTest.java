@@ -54,7 +54,8 @@ class UploadVideoServiceWiringTest {
             .withBean(FolderRepository.class, () -> mock(FolderRepository.class))
             .withBean(PlatformTransactionManager.class, () -> transactionManager)
             .withBean(Clock.class, () -> Clock.fixed(NOW, ZoneOffset.UTC))
-            .withPropertyValues("app.video-upload.max-size=1MB");
+            .withPropertyValues("app.video-upload.max-size=1MB",
+                    "app.video-upload.max-concurrent=4", "app.video-upload.min-free-space=0B");
 
     @BeforeEach
     void beginSucceeds() {

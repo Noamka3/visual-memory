@@ -37,4 +37,21 @@ class GlobalExceptionHandlerTest {
                         + "exceptions=org.springframework.http.converter.HttpMessageNotWritableException");
         assertThat(logs.text()).doesNotContain(MARKER);
     }
+
+    /** For example if a list cannot be written to its end. The client has a part of it, and the log says why. */
+    @Test
+    void afterTheAnswerHasBegunTheErrorIsOnlyLoggedAndStillWithoutItsText(CapturedOutput output) throws Exception {
+        MockHttpServletResponse begun = new MockHttpServletResponse();
+        begun.setCommitted(true);
+        ServletWebRequest request = new ServletWebRequest(new MockHttpServletRequest("GET", "/api/v1/videos"), begun);
+
+        ResponseEntity<Object> response =
+                new GlobalExceptionHandler().handleException(new HttpMessageNotWritableException(MARKER), request);
+
+        assertThat(response).isNull();
+        LogEvents logs = LogEvents.of(output);
+        assertThat(logs.events()).extracting(LogEvents.Event::message).singleElement().asString()
+                .startsWith("API request failed: code=INTERNAL_ERROR");
+        assertThat(logs.text()).doesNotContain(MARKER);
+    }
 }

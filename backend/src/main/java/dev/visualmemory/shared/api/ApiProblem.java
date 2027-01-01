@@ -1,6 +1,8 @@
 package dev.visualmemory.shared.api;
 
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
+import java.io.IOException;
 import java.net.URI;
 import java.util.Map;
 import org.springframework.http.HttpStatus;
@@ -25,6 +27,7 @@ public final class ApiProblem {
     static final URI NO_ROUTE = URI.create("about:blank");
     static final String UNMATCHED_ROUTE = "(no route)";
     static final String CODE = "code";
+    private static final String REFUSAL = ApiProblem.class.getName() + ".refusal";
     // Code and text of failures that several handlers report from different places.
     public static final String UPLOAD_FAILED = "UPLOAD_FAILED";
     public static final String UPLOAD_FAILED_DETAIL = "The upload could not be received.";
@@ -37,6 +40,7 @@ public final class ApiProblem {
             HttpStatus.NOT_FOUND, "NOT_FOUND",
             HttpStatus.METHOD_NOT_ALLOWED, "METHOD_NOT_ALLOWED",
             HttpStatus.NOT_ACCEPTABLE, "NOT_ACCEPTABLE",
+            HttpStatus.REQUEST_TIMEOUT, "REQUEST_TOO_SLOW",
             HttpStatus.CONTENT_TOO_LARGE, UPLOAD_TOO_LARGE,
             HttpStatus.UNSUPPORTED_MEDIA_TYPE, "UNSUPPORTED_MEDIA_TYPE",
             HttpStatus.INTERNAL_SERVER_ERROR, "INTERNAL_ERROR",
@@ -44,11 +48,25 @@ public final class ApiProblem {
     private static final Map<HttpStatus, String> DETAILS = Map.of(
             HttpStatus.NOT_FOUND, "No resource exists at this address.",
             HttpStatus.METHOD_NOT_ALLOWED, "This method is not supported here.",
+            HttpStatus.REQUEST_TIMEOUT, "The request arrived too slowly, or stopped.",
             HttpStatus.CONTENT_TOO_LARGE, TOO_LARGE_DETAIL,
             HttpStatus.UNSUPPORTED_MEDIA_TYPE, "This request content type is not supported.",
             HttpStatus.INTERNAL_SERVER_ERROR, "An unexpected error occurred.");
 
     private ApiProblem() {
+    }
+
+    /** Answers with this problem from a filter, by way of the error page ({@link ProblemErrorController}). */
+    public static void sendError(
+            HttpServletRequest request, HttpServletResponse response, HttpStatus status, String code, String detail)
+            throws IOException {
+        request.setAttribute(REFUSAL, create(status, code, detail, request));
+        response.sendError(status.value());
+    }
+
+    /** The problem that a filter has sent, or else one for the status alone. */
+    static ProblemDetail sentOrForStatus(HttpStatusCode status, HttpServletRequest request) {
+        return request.getAttribute(REFUSAL) instanceof ProblemDetail sent ? sent : forStatus(status, request);
     }
 
     public static ProblemDetail create(HttpStatusCode status, String code, String detail, HttpServletRequest request) {

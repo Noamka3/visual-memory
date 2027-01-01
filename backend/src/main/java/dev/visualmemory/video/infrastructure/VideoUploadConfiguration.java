@@ -1,5 +1,7 @@
 package dev.visualmemory.video.infrastructure;
 
+import dev.visualmemory.video.application.FreeDiskSpace;
+import dev.visualmemory.video.application.UploadCapacity;
 import dev.visualmemory.video.application.VideoUploadValidator;
 import jakarta.servlet.DispatcherType;
 import jakarta.servlet.MultipartConfigElement;
@@ -46,6 +48,13 @@ public class VideoUploadConfiguration {
     @Bean
     VideoUploadValidator videoUploadValidator() {
         return new VideoUploadValidator();
+    }
+
+    /** Both copies of an upload are in the storage directory, so there is only one disk to ask. */
+    @Bean
+    UploadCapacity uploadCapacity(VideoUploadProperties properties, VideoStorageLock lock) {
+        FreeDiskSpace disk = () -> StorageDirectories.freeSpace(lock.root());
+        return new UploadCapacity(properties.maxConcurrent(), properties.minFreeSpace().toBytes(), disk);
     }
 
     /** Named as Spring MVC looks for it; Spring Boot then does not create its own. */

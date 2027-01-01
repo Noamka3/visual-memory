@@ -110,7 +110,7 @@ frontend/src/
 4. After `UPLOAD_OUTCOME_UNKNOWN`, or a connection lost after the bytes were sent, the user is asked to check the library before trying again.
 5. An upload is never repeated automatically, and it has no time limit: a large file can take long.
 
-**Known gap: the size limit.** The limit (`VIDEO_MAX_UPLOAD_SIZE`, 1 GB by default) is not available through the API. A file far over it can end in a closed connection instead of a `413` (ARCHITECTURE 11.5), which looks like any lost connection. A small read-only endpoint for the limit was approved in principle as a separate backend change. Until it exists, the message for a lost connection mentions file size as a possible cause.
+**Known gap: the size limit.** The limit (`VIDEO_MAX_UPLOAD_SIZE`, 1 GB by default) is not available through the API. A file over it is refused at once, and the connection is closed while the browser is still sending (ARCHITECTURE 10.6). Chromium showed the right message every time it was tried (1 to 1,100 MB); another browser may see a lost connection. A small read-only endpoint for the limit was approved in principle as a separate backend change. Until it exists, the message for a lost connection mentions file size as a possible cause.
 
 ### Paging
 

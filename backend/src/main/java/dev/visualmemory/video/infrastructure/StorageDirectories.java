@@ -1,5 +1,6 @@
 package dev.visualmemory.video.infrastructure;
 
+import dev.visualmemory.video.application.VideoStorageException;
 import java.io.IOException;
 import java.nio.channels.FileChannel;
 import java.nio.file.DirectoryIteratorException;
@@ -52,6 +53,15 @@ final class StorageDirectories {
             throw new IllegalStateException(SETTING + " must be a readable directory.", ex);
         }
         return directory;
+    }
+
+    /** @throws VideoStorageException if the disk cannot be asked, for example because it is gone */
+    static long freeSpace(Path directory) {
+        try {
+            return Files.getFileStore(directory).getUsableSpace();
+        } catch (IOException ex) {
+            throw new VideoStorageException("could not read the free space of the video storage", ex);
+        }
     }
 
     /** Asks the operating system to flush the names in this directory to the device. */
