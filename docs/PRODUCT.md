@@ -80,6 +80,7 @@ The system should understand the content itself. It should not depend on file na
 | External sources, including YouTube | **Deferred** until the core pipeline is built and validated | Section 7; ARCHITECTURE 17.5 |
 | Asking back, several tasks in one question, follow-up questions, repeated events, clear outcomes when there is no answer | **Planned** (2026-12-28) | Sections 5.3 and 5.6; ARCHITECTURE 17.11 |
 | Hosted deployment | **Deferred** until the product works locally | ARCHITECTURE 17.6 |
+| First beta with 50 users | **Future**. Needs accounts, quotas, a hosted deployment and load tests first. | Section 8; ARCHITECTURE 17.12 |
 
 ## 4. User experience
 
@@ -426,6 +427,8 @@ Opening it to the public requires a separate security and operations review. The
 - uploads and processing have limits and quotas;
 - removing a video also removes what was derived from it;
 - failures in background processing are recovered or reported, never lost silently.
+
+The first step outside is meant to be a beta with 50 users. What it needs beyond this list, and how it is measured, is the milestone in ARCHITECTURE 17.12. It is recorded and not approved for building.
 
 ## 9. Open product decisions
 

@@ -2573,6 +2573,8 @@ Each phase is a set of small steps, each approved before implementation.
 
 **Phase 1 is complete (note added 2026-12-26):** steps 1.12 (Section 11.8) and 1.13 (Sections 11.10 and 11.11) were added too. The summary is in PROCESS.md.
 
+**After the phases (note added 2027-01-01):** opening the system to others is a milestone of its own, with a first beta of 50 users. It is recorded in Section 17.12, has no date and is not approved for building.
+
 **Phase 2 planned (note added 2026-12-27):** 22 steps, listed in [PROCESS.md](PROCESS.md#phase-2--background-processing-and-indexing). The row above and its exit criterion are unchanged. Added to it: the thumbnail and duration (Section 11.9), the decisions of Section 5.7, and showing the status in the web frontend.
 
 ---
@@ -2625,6 +2627,10 @@ Added on 2026-12-28 with Section 17.11. None of them changes an approved phase:
 27. **Conversations** (P5). *Decided on 2026-12-28: only the open conversation about the current video; nothing is kept after it.* Whether a history is ever kept stays open.
 28. **Analysing a part of a video again because of a question** (P9). *Decided on 2026-12-28: not before the failure analysis of Phase 4.* Open: whether it is allowed at all, who pays for it, and how its results fit the identity of a run (Section 6.4).
 29. **Who goes first when a search and the indexing need the same processor** (P12), once real models run on one computer.
+
+Added on 2027-01-01 with Section 17.12. It changes no approved phase:
+
+30. **Production readiness and scalability**, the milestone for a first beta with 50 users: the expected load, the order of its steps, and when it starts. It builds on decisions 15 and 19.
 
 ---
 
@@ -2725,6 +2731,7 @@ Direction: the product works locally first (Section 13), and a hosted deployment
 - **Storage.** A hosted deployment would move video files to object storage behind the existing `VideoFileStorage` port (Section 10.2), and playback might need signed URLs or a CDN in place of the backend streaming bytes (Section 8.1).
 - **Processing.** Indexing is the expensive part. A hosted deployment needs a decision about where models run (CPU, GPU, or a hosted API), and separately scaled GPU workers are one of the triggers of Section 12 for introducing a broker.
 - **Constraint that stays:** no paid cloud resource is provisioned without explicit instruction (AGENTS.md).
+- **Many users at once:** the milestone of Section 17.12.
 
 ### 17.7 Prerequisites for public exposure
 
@@ -2943,3 +2950,38 @@ No cache is planned. If measurements show repeated, expensive work, the rules ar
 | P13 | Rate limits, quotas, permissions in the backend | Request limits: Phase 3. Accounts, ownership and quotas: before public exposure (Section 17.7) | Accounts (decision 15), for everything per user | Limits hold under parallel requests; no request reaches another user's video |
 | P14 | Caching | From Phase 4 on, only if a measurement shows repeated work | Step 2.12b; P13 | Measurably faster; no old result after a new index, and none without permission |
 | P15 | Fair turns between users | Deferred, until accounts and a hosted deployment exist | P12, P13 | One user's long queue does not hold up another beyond the agreed limit |
+
+### 17.12 Future milestone: production readiness and scalability
+
+> **Status: recorded on 2027-01-01 as documentation only. Nothing is designed or built, and nothing may be built from this section alone.** It is no phase of Section 15 and changes none. Every item needs a design and an approval of its own.
+
+**Goal:** a first beta with **50 users** who are not the developer, on a hosted system, in which one user can neither see, slow down nor pay with the data of another.
+
+**When:** after the product works locally, and before anybody else gets access. The prerequisites of Section 17.7 belong to this milestone; this section adds what is needed to serve many users at once. The constraints of Section 1 (one computer, no paid cloud resources, no horizontal scaling) stay in force until the milestone is approved.
+
+| Area | What is needed | What today's system does |
+|---|---|---|
+| **Horizontal scaling and load balancing** | Several backends behind a load balancer, which also ends TLS and asks for the health of each. No backend keeps a state of its own that another one needs | One backend: a lock in the storage directory refuses a second one (Section 10.5). The limits for uploads are counted in its memory |
+| **Object storage and direct uploads** | Videos and pictures in object storage, behind the port `VideoFileStorage`. The browser uploads straight to it with a short-lived permission for one key and a largest size, so a large file does not pass through the backend. Playback with signed addresses | Files on the local disk. The backend checks a file while it receives it (Section 10.3). With direct uploads, the same checks must come afterwards, and until then nobody may play or process the file. Cleaning up unused files (Section 10.5) has to be designed again |
+| **Quotas and total limits** | For each user: number and size of uploads, storage, minutes of processing, waiting jobs. For the whole system: uploads and decoders at once, storage and money, also if every user stays below their own quota. Who is over a limit gets a clear refusal | Limits for the whole service only: uploads at once, a reserve of free disk space, and slow uploads |
+| **Job processing and isolated workers** | Several workers, with leases and fencing (Section 5.6), fair turns between users (P15), and a visible waiting time. A broker only if a trigger of Section 12 occurs. Decoding in an arrangement in which no service that can be reached from outside controls Docker (Section 6.7) | One worker, one video at a time, enforced by a lock on one computer (Section 5.5). The ai-service controls Docker itself |
+| **Identity and secure deployment** | Login, ownership of every video and of everything made from it, and a check on every request, also in search and answers. Authentication and encryption between the services and to the database. TLS, secret management, backups that were restored once as a test, monitoring, and a way back to the previous version | No accounts. Every service listens only on this computer |
+| **Load tests, efficiency and costs** | See below | Measurements of single videos on one computer (Section 6.7) |
+
+**How it is measured:**
+
+1. *Describe the load first:* how many of the 50 users are active at once, how many minutes of video each one uploads in a day, and how long the videos are. These numbers are assumptions until the beta shows the real ones, and are written down as such.
+2. *Fix the targets before the test:* response times, the waiting time for a processed video, and the share of failed requests.
+3. *Load test* on the kind of machine that will be used, with real videos that may be used for it: the expected load, several times that load, and many hours without a break. Also what happens when one backend, one worker or the database goes away in the middle.
+4. *Efficiency:* processor time, memory, storage, network and, with real models, time on a graphics processor, each **for one minute of video**. Section 6.7 has the first values, without models and for synthetic videos.
+5. *Costs:* these amounts, multiplied with the load and the prices of the candidates on that day. The result is a range for each month and each user, with its assumptions, and an upper limit that the quotas enforce.
+
+**Done when:**
+
+- the prerequisites of Section 17.7 are fulfilled and reviewed independently;
+- two users with similar videos never see anything of each other, also in search and answers;
+- the targets hold for the expected load, and above it the system refuses clearly and recovers by itself;
+- the loss of a backend or a worker loses no video and processes none twice with a visible effect;
+- the costs of the beta were estimated from measurements and approved by the developer.
+
+**Open** (decision 30): what "50 users" means for the load, the hosting target (decision 19), the login (decision 15), and the order of the steps. No number above 50 is planned; what comes after the beta is decided with its measurements.

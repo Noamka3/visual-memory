@@ -913,6 +913,7 @@ A cross-phase entry, not a phase. The long-term product vision was written down 
 - [PRODUCT.md](PRODUCT.md) (new): vision, capability status, user experience and use cases UC-01 to UC-18. It is the source of truth for user-facing requirements.
 - [ARCHITECTURE.md, Section 17](ARCHITECTURE.md#17-long-term-direction) (new): the engineering implications, candidate metrics, and the differences from earlier sections. It refers to PRODUCT.md and does not redefine the requirements.
 - ARCHITECTURE.md, Section 16: open decisions 11 to 21 (appended; 1 to 10 unchanged).
+- *Added on 2027-01-01, documentation only:* ARCHITECTURE.md, Section 17.12, the milestone "production readiness and scalability" with a first beta of 50 users, and open decision 30. Until then, its parts stood in different sections, and the number of users nowhere.
 - [TESTING.md](TESTING.md): a short section stating that no AI evaluation exists yet.
 
 ### Decisions and their reasons
