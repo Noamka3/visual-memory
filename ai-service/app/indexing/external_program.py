@@ -14,6 +14,7 @@ import signal
 import subprocess
 import time
 from collections.abc import Callable
+from pathlib import Path
 from threading import Event
 from typing import IO
 
@@ -31,6 +32,10 @@ MAX_SECONDS_TO_END = 5
 class RequiredProgramMissingError(Exception):
     def __init__(self, name: str) -> None:
         super().__init__(f"The program {name} is required and was not found.")
+
+
+class ProgramNotStartedError(OSError):
+    pass
 
 
 class ProgramTimeoutError(Exception):
@@ -76,29 +81,35 @@ def run_program(
     stop_requested: Event,
     check_resources: Callable[[], None] = no_check,
     handle_errors: Callable[[bytes], None] | None = None,
+    environment: dict[str, str] | None = None,
+    working_directory: Path | None = None,
 ) -> int:
     """Runs the command and returns its exit code, which is negative if a signal ended it.
 
     The output is handed over in pieces of at most READ_SIZE bytes and never collected here. An
-    exception from handle_output ends the program too. Raises OSError if the program cannot start.
+    exception from handle_output ends the program too. Raises ProgramNotStartedError if it cannot start.
     check_resources is called about five times a second, and ends the program with an exception.
     handle_errors gets the error texts in the same way. They can quote the video, so they must neither be
     kept nor logged. Without it, the system throws them away. The call lasts until every pipe is closed, also by
     programs that the command has started itself.
     """
     deadline = time.monotonic() + timeout_seconds
-    process = subprocess.Popen(
-        command,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        # Thrown away by the system, error texts can neither fill the memory, nor block the program, nor
-        # reach a log.
-        stderr=subprocess.DEVNULL if handle_errors is None else subprocess.PIPE,
-        # Without this, the program would inherit the database password.
-        env={"LC_ALL": "C"},
-        # A group of its own, so that everything the program starts can be ended with it.
-        start_new_session=True,
-    )
+    try:
+        process = subprocess.Popen(
+            command,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            # Thrown away by the system, error texts can neither fill the memory, nor block the program, nor
+            # reach a log.
+            stderr=subprocess.DEVNULL if handle_errors is None else subprocess.PIPE,
+            # Without this, the program would inherit the database password.
+            env={"LC_ALL": "C"} | (environment or {}),
+            cwd=working_directory,
+            # A group of its own, so that everything the program starts can be ended with it.
+            start_new_session=True,
+        )
+    except OSError as error:
+        raise ProgramNotStartedError from error
 
     def check() -> None:
         if stop_requested.is_set():

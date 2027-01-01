@@ -7,12 +7,14 @@ from threading import Event
 
 import pytest
 
-from app.indexing.external_program import find_required_program, no_check
+from app.decoding.decoder import Decoder
+from app.indexing.external_program import no_check
 from app.indexing.frame_extractor import DifferentPictures, ExtractionError, FrameExtractor
 from app.indexing.jpeg import read_jpeg_size
 from app.indexing.picture_quality import GreyPicture
 from app.indexing.video_facts import VideoFacts
 from app.indexing.video_probe import VideoProbe
+from tests.decoders import LocalSandbox, a_decoder
 from tests.indexing.media import ffmpeg, make_video_with_times
 from tests.indexing.pictures import HEIGHT, WIDTH, make_video_of, plain, slide
 
@@ -24,7 +26,7 @@ WEBM = ["-c:v", "libvpx", "-crf", "4", "-b:v", "4M", "-c:a", "libopus"]
 
 
 def facts_of(video: Path) -> VideoFacts:
-    return VideoProbe(find_required_program("ffprobe"), 30, 300).read(video, Event())
+    return VideoProbe(a_decoder(), 30, 300).read(video, Event())
 
 
 def extract(
@@ -32,9 +34,17 @@ def extract(
 ) -> DifferentPictures:
     facts = facts_of(video)
     directory.mkdir(exist_ok=True)
-    extractor = FrameExtractor(find_required_program("ffmpeg"), look_ms, max_side)
+    extractor = FrameExtractor(a_decoder(), look_ms, max_side)
     return extractor.extract(
-        video, facts, part or (facts.start_ms, facts.duration_ms), facts.start_ms, directory, 60, Event(), no_check
+        video,
+        facts,
+        part or (facts.start_ms, facts.duration_ms),
+        facts.start_ms,
+        directory,
+        10**9,
+        60,
+        Event(),
+        no_check,
     )
 
 
@@ -200,7 +210,7 @@ def test_both_sides_are_limited_and_small_pictures_are_not_enlarged(
 
     pictures = extract(tmp_path / "video.mp4", tmp_path / "out")
 
-    assert {read_jpeg_size(file) for file in pictures.files.values()} == {expected}
+    assert {read_jpeg_size(file.read_bytes()) for file in pictures.files.values()} == {expected}
 
 
 def test_a_part_without_a_picture_is_empty_and_no_failure(tmp_path: Path) -> None:
@@ -225,3 +235,13 @@ def test_what_ffmpeg_could_not_decode_is_not_reported_as_seen(tmp_path: Path) ->
     except ExtractionError:
         return
     assert len(seen) < 10
+
+
+def test_the_decoder_is_part_of_what_decides_about_the_pictures() -> None:
+    """With another one, evidence that was begun starts anew."""
+    here, elsewhere = LocalSandbox(), LocalSandbox()
+    elsewhere.identity = "another ffmpeg"
+
+    descriptions = {FrameExtractor(Decoder(sandbox), 500, 1280).description for sandbox in (here, elsewhere)}
+
+    assert len(descriptions) == 2

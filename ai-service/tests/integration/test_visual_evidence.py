@@ -32,7 +32,6 @@ from app.indexing.evidence_step import (
     where_to_begin_reading,
     with_the_last_picture,
 )
-from app.indexing.external_program import find_required_program
 from app.indexing.frame_extractor import DifferentPictures, FrameExtractor
 from app.indexing.frame_selection import SelectionRule
 from app.indexing.jpeg import read_jpeg_size
@@ -43,6 +42,7 @@ from app.jobs.errors import JobNotRunningError, ProcessingError, ProcessingStopp
 from app.jobs.index_job import IndexJob
 from app.repositories.index_job_repository import IndexJobRepository
 from app.repositories.visual_evidence_repository import VisualEvidenceRepository
+from tests.decoders import a_decoder
 from tests.indexing.media import ffmpeg, make_video_with_times, shorten_without_encoding
 from tests.indexing.pictures import make_video_of, plain, slide
 from tests.integration.worker_helpers import add_job, stored, wait_until
@@ -88,7 +88,7 @@ def claimed_job(sessions: sessionmaker[Session]) -> IndexJob:
 @cache
 def real_probe() -> VideoProbe:
     """Not made when this file is loaded: the end-to-end job of CI loads it too, and has no ffprobe."""
-    return VideoProbe(find_required_program("ffprobe"), 30, 300)
+    return VideoProbe(a_decoder(), 30, 300)
 
 
 def step(
@@ -99,7 +99,7 @@ def step(
     ffmpeg_program: str | None = None,
     max_side: int = 1280,
 ) -> EvidenceStep:
-    extractor = FrameExtractor(ffmpeg_program or find_required_program("ffmpeg"), 500, max_side)
+    extractor = FrameExtractor(a_decoder(ffmpeg=ffmpeg_program), 500, max_side)
     return EvidenceStep(sessions, files or EvidenceFiles(root), extractor, real_probe(), SelectionRule(), limits, 60)
 
 
@@ -132,7 +132,7 @@ def assert_complete(sessions: sessionmaker[Session], root: Path, job: IndexJob) 
     assert stored(sessions, job).evidence_until_ms == 10_000
     for row in rows(sessions, job):
         file = root / str(job.id) / f"{row.time_ms}.jpg"
-        assert read_jpeg_size(file) == (row.width, row.height)
+        assert read_jpeg_size(file.read_bytes()) == (row.width, row.height)
         assert file.stat().st_size == row.size_bytes
     assert list((root / ".incoming").iterdir()) == []
 
@@ -456,7 +456,7 @@ def test_a_video_that_changes_while_it_is_read_is_a_temporary_problem(
             return pictures
 
     a_step = step(sessions, root)
-    a_step._extractor = ChangesTheVideo(find_required_program("ffmpeg"), 500, 1280)
+    a_step._extractor = ChangesTheVideo(a_decoder(), 500, 1280)
     with pytest.raises(TemporaryProcessingError, match=VIDEO_CHANGED):
         run(a_step, job, video)
 
@@ -550,24 +550,27 @@ def test_a_disk_that_fills_up_during_the_work_is_a_temporary_problem(
     assert_complete(sessions, root, job)
 
 
-def slow_ffmpeg(folder: Path, before_waiting: str) -> str:
-    program = folder / "slow-ffmpeg"
-    # The last argument that ends in %d.jpg is where the pictures go.
-    program.write_text(
-        f'#!/bin/sh\nfor a in "$@"; do case "$a" in *%d.jpg) out="${{a%/*}}" ;; esac; done\n{before_waiting}\n'
-        "exec /bin/sleep 60\n"
-    )
-    program.chmod(0o755)
-    return str(program)
-
-
-def test_the_limits_are_checked_while_ffmpeg_is_still_writing(
-    sessions: sessionmaker[Session], root: Path, video: Path, job: IndexJob, tmp_path: Path
+@pytest.mark.parametrize(
+    "limits",
+    [
+        pytest.param(replace(NO_LIMITS, picture_bytes=2_000_000), id="one picture"),
+        pytest.param(replace(NO_LIMITS, incoming_bytes=2_000_000), id="all pictures of a part"),
+    ],
+)
+def test_pictures_that_are_too_large_are_not_kept(
+    sessions: sessionmaker[Session],
+    root: Path,
+    video: Path,
+    job: IndexJob,
+    tmp_path: Path,
+    limits: EvidenceLimits,
 ) -> None:
-    program = slow_ffmpeg(tmp_path, '/usr/bin/head -c 3000000 /dev/zero > "$out/0.jpg"')
+    program = tmp_path / "ffmpeg-with-a-large-picture"
+    program.write_text("#!/bin/sh\n/usr/bin/head -c 3000000 /dev/zero > 0.jpg\n")
+    program.chmod(0o755)
 
     with pytest.raises(ProcessingError, match=TOO_LARGE):
-        run(step(sessions, root, ffmpeg_program=program), job, video)
+        run(step(sessions, root, limits, ffmpeg_program=str(program)), job, video)
 
     assert file_times(root, job) == []
     assert list((root / ".incoming").iterdir()) == []
@@ -622,7 +625,7 @@ class SilentExtractor(FrameExtractor):
     """
 
     def __init__(self, unseen: set[int]) -> None:
-        super().__init__(find_required_program("ffmpeg"), 500, 1280)
+        super().__init__(a_decoder(), 500, 1280)
         self._unseen = unseen
 
     def extract(self, *arguments: object) -> DifferentPictures:

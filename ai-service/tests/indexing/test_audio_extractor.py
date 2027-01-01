@@ -6,19 +6,22 @@ So it is known when each tone has to be heard. FakeSpeechRecognizer finds the to
 import json
 import subprocess
 import time
+from dataclasses import replace
 from pathlib import Path
 from threading import Event
 from uuid import uuid4
 
 import pytest
 
+from app.decoding.decoder import DECODER_CRASHED
 from app.indexing import audio_extractor
 from app.indexing.audio_extractor import DISK_FULL, SOUND_NOT_DECODABLE, AudioExtractor, ExtractedSound
 from app.indexing.evidence_files import EvidenceFiles
-from app.indexing.external_program import find_required_program
 from app.indexing.video_facts import VideoFacts
 from app.indexing.video_probe import NOT_READABLE_NOW, VideoProbe
 from app.jobs.errors import ProcessingError, ProcessingStoppedError, TemporaryProcessingError
+from app.ml.contracts import AudioClip
+from tests.decoders import a_decoder
 from tests.fakes.models import tones_in
 from tests.indexing.media import ffmpeg
 
@@ -46,7 +49,7 @@ def make_video_with_tones(
 
 
 def probe() -> VideoProbe:
-    return VideoProbe(find_required_program("ffprobe"), 30, 300)
+    return VideoProbe(a_decoder(), 30, 300)
 
 
 def facts_of(video: Path) -> VideoFacts:
@@ -61,8 +64,7 @@ def root(tmp_path: Path) -> Path:
 def extractor(
     root: Path, program: str | None = None, timeout_seconds: float = 30, min_free_disk_bytes: int = 0
 ) -> AudioExtractor:
-    ffmpeg_program = program or find_required_program("ffmpeg")
-    return AudioExtractor(ffmpeg_program, EvidenceFiles(root), probe(), timeout_seconds, min_free_disk_bytes)
+    return AudioExtractor(a_decoder(ffmpeg=program), EvidenceFiles(root), probe(), timeout_seconds, min_free_disk_bytes)
 
 
 def listen(root: Path, video: Path, start_ms: int, end_ms: int) -> tuple[ExtractedSound, list[int]]:
@@ -237,7 +239,7 @@ def test_a_program_that_hangs_is_ended_after_its_time_limit(tmp_path: Path, root
 def test_a_program_that_the_system_ended_is_a_temporary_problem(tmp_path: Path, root: Path) -> None:
     video = make_video_with_tones(tmp_path / "video.mp4")
 
-    with pytest.raises(TemporaryProcessingError, match=NOT_READABLE_NOW):
+    with pytest.raises(TemporaryProcessingError, match=DECODER_CRASHED):
         extract_with(extractor(root, program(tmp_path, "kill -KILL $$")), video)
 
 
@@ -251,7 +253,8 @@ def test_a_full_disk_is_a_temporary_problem(tmp_path: Path, root: Path) -> None:
 
 def test_too_large_files_end_the_extraction(tmp_path: Path, root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     video = make_video_with_tones(tmp_path / "video.mp4")
-    monkeypatch.setattr(audio_extractor, "MAX_TEMPORARY_BYTES", 1000)
+    only_small_files = replace(audio_extractor.EXPECTED_FILES, max_bytes=1000)
+    monkeypatch.setattr(audio_extractor, "EXPECTED_FILES", only_small_files)
 
     with pytest.raises(ProcessingError, match=SOUND_NOT_DECODABLE):
         extract_with(extractor(root), video)
@@ -296,3 +299,51 @@ def test_what_a_killed_service_left_is_removed(tmp_path: Path, root: Path) -> No
     listen(root, video, 0, 1000)
 
     assert_nothing_left(root)
+
+
+GOOD_LISTS = "#tb 0: 1/1000\n#tb 1: 1/16000\n0, 0, 0, 1, 6, 0x0\n1, 0, 0, 1024, 6, 0x0\n"
+
+
+@pytest.mark.parametrize(
+    ("file", "content"),
+    [
+        pytest.param("packets.txt", "0, 0, " + "9" * 5000 + ", 1, 1, 0x0\n", id="a time with 5000 digits"),
+        pytest.param("packets.txt", "0, 0, 0, 1, 6, 0x0\n", id="a time without its unit"),
+        pytest.param("packets.txt", "#tb 0: 1/0\n0, 0, 0, 1, 6, 0x0\n", id="a unit of zero"),
+        pytest.param("sound.wav", "rubbish", id="no sound"),
+        pytest.param("sound.wav", "", id="an empty sound"),
+    ],
+)
+def test_rubbish_from_the_decoder_is_not_a_defect_of_the_service(
+    tmp_path: Path, root: Path, file: str, content: str
+) -> None:
+    """A decoder that was taken over can write anything."""
+    video = make_video_with_tones(tmp_path / "video.mp4", sound_seconds=1, picture_seconds=1)
+    ffmpeg("-f", "lavfi", "-i", "sine=d=1", "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le", tmp_path / "good.wav")
+    (tmp_path / "bad").write_text(content)
+    script = f"""
+    /bin/cat {tmp_path}/good.wav > sound.wav
+    printf '{GOOD_LISTS}' > packets.txt; printf '{GOOD_LISTS}' > decoded.txt
+    /bin/cat {tmp_path}/bad > {file}
+    """
+
+    with pytest.raises((ProcessingError, TemporaryProcessingError)):
+        extract_with(extractor(root, program(tmp_path, script)), video)
+    assert_nothing_left(root)
+
+
+def test_a_list_that_is_too_long_is_not_read(tmp_path: Path, root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    video = make_video_with_tones(tmp_path / "video.mp4", sound_seconds=1, picture_seconds=1)
+    monkeypatch.setattr(audio_extractor, "MAX_LIST_BYTES", 100)
+
+    with pytest.raises(ProcessingError, match=SOUND_NOT_DECODABLE):
+        extract_with(extractor(root), video)
+
+
+@pytest.mark.parametrize("options", [["-ac", "2"], ["-ar", "8000"], ["-c:a", "pcm_u8"]])
+def test_sound_of_another_kind_than_asked_for_is_refused(tmp_path: Path, options: list[str]) -> None:
+    as_asked = ["-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le"]
+    ffmpeg("-f", "lavfi", "-i", "sine=d=1", *as_asked, *options, tmp_path / "sound.wav")
+
+    with pytest.raises(TemporaryProcessingError):
+        audio_extractor._check_length(AudioClip(tmp_path / "sound.wav", 0, 1000))

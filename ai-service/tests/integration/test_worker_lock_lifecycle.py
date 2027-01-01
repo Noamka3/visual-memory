@@ -41,6 +41,8 @@ def lock_is_free(database: IsolatedDatabase) -> bool:
 def start_service(database: IsolatedDatabase, port: int) -> subprocess.Popen:
     environment = {
         "PATH": os.environ["PATH"],
+        # Where the program of Docker finds its settings.
+        "HOME": os.environ["HOME"],
         "DB_HOST": database.host,
         "DB_PORT": str(database.port),
         "DB_NAME": DATABASE_NAME,

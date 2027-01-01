@@ -16,6 +16,10 @@ class TemporaryProcessingError(Exception):
     """The computer is the problem, for example a disk that does not answer. The job is tried again."""
 
 
+class NotAvailableNowError(TemporaryProcessingError):
+    """Something that every job needs is away. Nothing was tried, so the attempt does not count."""
+
+
 class JobNotRunningError(Exception):
     """The job was ended or removed in the meantime. Nothing more may be saved for it."""
 

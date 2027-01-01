@@ -74,7 +74,7 @@ class SpeechStage:
         facts = video.facts
         return Provenance(
             self._recognizer.identity,
-            method=f"v{AUDIO_METHOD_VERSION} batch={self._batch_ms}",
+            method=f"v{AUDIO_METHOD_VERSION} batch={self._batch_ms} decoder={self._audio.decoder_identity}",
             source=f"video={video.sha256} stream={facts.sound_index} start={facts.start_ms} end={facts.duration_ms}",
             video_sha256=video.sha256,
         )

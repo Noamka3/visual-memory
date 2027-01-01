@@ -5,12 +5,12 @@
 > Changing an approved decision requires approval.
 > Open decisions are listed in [Section 16](#16-open-decisions). [Section 17](#17-long-term-direction) is long-term direction, not part of the approved implementation plan.
 >
-> **Implementation status (as of 2026-12-29).** The step-by-step record is in [PROCESS.md](PROCESS.md).
+> **Implementation status (as of 2026-12-31).** The step-by-step record is in [PROCESS.md](PROCESS.md).
 > - **Phase 0: complete**, committed and green in GitHub Actions.
 > - **Phase 1, steps 1.1 to 1.9: complete**, committed and green in GitHub Actions (latest commit `52f078e`): the `core` schema migrations, the domain model, persistence, local file storage, upload validation, the upload service, the upload endpoint (Section 11.5), the catalog endpoints `GET /api/v1/videos` and `GET /api/v1/videos/{id}` (Section 11.6) and the content endpoint `GET` and `HEAD /api/v1/videos/{id}/content` with HTTP Range (Sections 8.1 and 11.7).
 > - **Phase 1, step 1.10: complete**, committed and green in GitHub Actions (latest commit `280cdc2`): the final verification, plus the backend's JSON logs and `X-Request-ID` (Section 14.2).
 > - **Phase 1, step 1.11 (web frontend): approved on 2026-12-26, implemented.** Its design is in [FRONTEND.md](FRONTEND.md). Steps 1.12 and 1.13 (Sections 11.8, 11.10 and 11.11) followed. Committed and green in GitHub Actions (`23220d2`). **Phase 1 is complete.**
-> - **Phase 2: in progress** (plan approved on 2026-12-27). Built: steps 2.1 to 2.12c, the ai-service's side up to the analysis without real models, its results in PostgreSQL, the search index with its segments, and the way to vectors of text (Sections 5.4, 5.5, 6.2 to 6.6 and 11.9); and step 2.13, the backend's client that asks about jobs (Section 11.2) and the service that takes over a thumbnail (Section 11.9). Not built: what calls them by itself, and the frontend. Its 22 steps are in [PROCESS.md](PROCESS.md#phase-2--background-processing-and-indexing); the decisions made with it are in Section 5.7.
+> - **Phase 2: in progress** (plan approved on 2026-12-27). Built: steps 2.1 to 2.12c, the ai-service's side up to the analysis without real models, its results in PostgreSQL, the search index with its segments, and the way to vectors of text (Sections 5.4, 5.5, 6.2 to 6.6 and 11.9); and step 2.13, the backend's client that asks about jobs (Section 11.2) and the service that takes over a thumbnail (Section 11.9). Before step 2.14, the security and reliability work: files without a video (Section 10.5), limits for uploads (Sections 10.6 and 11.3), and decoding in containers (Sections 6.2 and 6.7). Not built: what calls the client by itself, and the frontend. Its 22 steps are in [PROCESS.md](PROCESS.md#phase-2--background-processing-and-indexing); the decisions made with it are in Section 5.7.
 > - **Phases 3 to 7: not started.** The ai-service skeleton and its health checks were delivered early, in Phase 0. Everything else this document says about them is design.
 
 ## Table of Contents
@@ -250,7 +250,8 @@ ai-service/
 │   ├── core/                settings (pydantic-settings), logging, error types
 │   ├── db/                  engine factory, declarative base and tables (schema 'retrieval'), readiness probe, Alembic options
 │   ├── jobs/                the job and its rules, accepting and reading jobs, worker loop with recovery, single-worker lock
-│   ├── indexing/            pipeline orchestration + one or a few modules per step, and running ffmpeg with limits
+│   ├── indexing/            pipeline orchestration + one or a few modules per step
+│   ├── decoding/            ffprobe and ffmpeg in containers, and taking over their files (Section 6.7)
 │   ├── retrieval/           query encoding, vector search, full-text search, fusion
 │   ├── agent/               LangGraph state, nodes, tools, graph builder
 │   ├── ml/                  encoder / ASR / OCR / moment-model wrappers behind Protocols
@@ -500,7 +501,7 @@ RETURNING *;
 | **A job may finish between two polls.** The poller then sees `SUCCEEDED` or `FAILED` while the job is still `SUBMITTED`. It records both transitions, through `PROCESSING`, in one transaction. | The transition table stays as it is, and no job gets stuck |
 | **Deleting a video does not wait for the ai-service.** The rows and the files are deleted as in Section 11.10. In the same transaction the backend records, in a small table, that the ai-service still has data of this video to remove, and repeats the request until it succeeds. (The files get a table of their own, Section 10.5.) | Deleting works while the ai-service is off, and no derived data is forgotten |
 | **Stand-in results are not called "Ready".** Until Phase 3 the interface shows an `INDEXED` video as "Processed". | Nothing can be searched yet |
-| **`ffmpeg` and `ffprobe` are system requirements** of the ai-service and of CI. | The Probe step, the thumbnail and the visual evidence need a media decoder |
+| **`ffmpeg` and `ffprobe` are system requirements** of the ai-service and of CI. *Since stage B only of the tests: the service uses the image of Section 6.7, and needs Docker.* | The Probe step, the thumbnail and the visual evidence need a media decoder |
 
 ---
 
@@ -588,7 +589,7 @@ Each step is a small class/function with a clear input/output, so it can be unit
 
 *Telling a damaged file from a failing disk.* ffprobe's exit code does not help: it is 1 for every error. Its error number (`-show_error`) is reliable only when the file cannot be opened. Checked with the real ffprobe 6.1.1 and a disk that fails after a given number of bytes: in the middle of an MP4 it answers "invalid data", as for a damaged file, and in the middle of a WebM it reports success with facts missing. So the whole file is read once by `/bin/cat` when the disk is in doubt: before a video is refused as damaged, without a picture or too slow to read, and after every scan. It is not read for an ordinary video, nor when ffprobe's facts already show that a limit is passed. What is read arrives in pieces of at most 64 KiB and is forgotten at once. The reading has the time limit of a scan and ends at a shutdown. If it fails, or passes its limit, the disk is the problem and the job is tried again. An answer that is not JSON (for example exit code 127, not enough memory to load ffprobe) is a problem of the computer too. *Not covered:* a disk that fails for a moment and works again when the file is read.
 
-*Safety.* No shell; the program gets an argument list, an environment without the service's secrets, and a process group of its own, which is killed as a whole. What it may do with the file is described below. The path is resolved and must be inside the storage. Error texts of the program are discarded by the system (`/dev/null`), so they need no limit of their own; the only exception is the first look of ffprobe, described below. Reasons shown to the user are fixed texts. The service does not start its worker without ffprobe.
+*Safety.* No shell; the program gets an argument list, an environment without the service's secrets, and a process group of its own, which is killed as a whole. What it may do with the file is described below. The path is resolved and must be inside the storage. Error texts of the program are discarded by the system (`/dev/null`), so they need no limit of their own; the only exception is the first look of ffprobe, described below. Reasons shown to the user are fixed texts. *Since stage B* all of this happens in a container of its own (Section 6.7), and the service does not start its worker without it.
 
 *What ffprobe and ffmpeg may do with a video (stage A1 of the security work, 2026-12-30).* Both programs look into all streams of a file before they do what they are asked for, and decode a little of each. Seen with versions of 6.1.1 and 9.1 that were built to report every decoder: a cover picture, an attached picture and a second video stream were decoded in every run, also by ffprobe. So every command for a video is made in one place, `media_commands.py`, with all restrictions:
 
@@ -606,16 +607,12 @@ Each step is a small class/function with a clear input/output, so it can be unit
 - **What changed for videos:** those with MPEG-4 Part 2 pictures (cameras and phones of the 2000s), with a stream in another format, with a cover in BMP, or with a second video stream that is too large and stops ffprobe (H.264 does, VP9 does not) were processed before and are refused now. All others give exactly the same times, pictures and sound as before (TESTING.md), so evidence that was collected earlier stays valid.
 - **Threads that are not limited:** those of the encoder that writes our own small pictures. It does not see the file, only pictures that are already decoded and scaled down.
 - **Measured** (macOS, ffmpeg 9.1): the memory of three small files made to use much of it fell from about 1,250 to 20 MB, from 1,550 to 500 MB and from 1,600 to 400 MB. Four threads are slower than all processors, and still 7 times faster than playing a 4K video in HEVC.
-- **What this is not.** It makes the part of ffmpeg that a video can reach smaller. It is **no isolation, and no hard limit**: the code that reads the structure of the file is not covered, a defect in a decoder that is left gives an attacker all rights of the service, and memory, processor time and disk are not limited by the system. That is required of stage B, a decoder without rights, secrets and network.
+- **What this is not.** It makes the part of ffmpeg that a video can reach smaller. It is **no isolation, and no hard limit**: the code that reads the structure of the file is not covered, and a defect in a decoder that is left could still be used. What an attacker finds then is the subject of Section 6.7.
 
-*Not enforced yet:*
-- The memory and processor time of ffprobe and ffmpeg are not limited by the system, only their running time. The restrictions above make it harder to use much of them. A real limit is required of stage B.
-- ffprobe runs with the rights of the service. It is told to open only this file, but the system does not enforce that.
-- If the service itself is killed (`SIGKILL`), a running ffprobe is not ended with it. Checked with the real service: the program went on running while the restarted worker processed the same video. For ffprobe this costs only computer time, because it writes nothing and its output has no reader any more, but its time limit is gone with the service. Linux can end a child with its parent, macOS cannot, and a portable solution needs a supervising process. Step 2.21 decides and tests this; a step that writes files must not assume that it is alone.
+*Limits (memory, processor time, the files that ffprobe can reach, and what remains after a killed service are solved by Section 6.7):*
 - **A disk that hangs.** A program that waits for such a disk may not react even to `SIGKILL`. The worker waits 5 s for it to end, logs a warning and goes on; the system ends the program when the disk answers. Finding the file and asking for its size happen in the service itself and have no time limit. On a local disk this does not matter; it has to be solved before the storage moves to a network.
 - One video can occupy the worker for about 12 minutes at worst (30 s for the facts, 5 minutes for a scan, 5 minutes to read the file, 1 minute for the thumbnail).
 - If the storage is away for longer than about a minute, each job that is tried in that time uses up its three attempts and fails.
-- A child process that ffprobe left running after it ended normally would not be noticed. ffprobe starts none.
 
 **Segments as built (Phase 2, step 2.9).** `split_into_segments` (`app/indexing/segmentation.py`) turns the duration into a list of times. It is a logical division: the video is neither cut, decoded nor changed, and no file is made.
 
@@ -745,7 +742,7 @@ ffmpeg takes a disk that fails for the end of the video, so the whole file is re
 | Files of one part before the choice | 90 MB (`test1`) | 500 MB | the job fails |
 | Kept pictures | 168 MB for an hour (`test1`); about 100 KB each in seven other videos | 500 MB for each hour, at least 500 MB | the job fails |
 | Free disk space | | 5 GB must stay free (`EVIDENCE_MIN_FREE_DISK_BYTES`) | tried again later |
-| Memory of ffmpeg | up to 225 MB; 520 MB for 8192 x 4320 | not limited by the system (Section 6.2) | |
+| Memory of ffmpeg | up to 265 MB for ten minutes of 1080p or 4K; 1.75 GB for 8192 x 4320 in AV1 | 3 GB for its container, `DECODER_MEMORY_BYTES` (Section 6.7) | |
 
 The first, second and fourth are checked about five times a second while ffmpeg writes. Between two checks it can write more: about 10 MB, estimated from the fastest speed that was measured. The space of other programs is not reserved.
 
@@ -1037,6 +1034,103 @@ A setting of a single role would override that of the database ([ALTER ROLE](htt
 - *When the search is evaluated:* a damaged place next to a cut-off end can add up to about 10 missing seconds in a row, although 5 is the limit for each. They are noted as missing. Such videos have to be looked at separately.
 - *Phase 3:* "no direction" is an absolute limit and fits models whose vectors have a length near 1. For a model with much longer vectors it would have to be compared with their length.
 
+### 6.7 Where videos are decoded (stage B)
+
+> **Status: built (2026-12-31), for the local development only.** `app/decoding` in the ai-service, `infra/decoder`. The deployment needs an arrangement of its own, see the end of this section.
+
+ffprobe and ffmpeg are large programs in C that read files from strangers. Section 6.2 makes the part smaller that a video can reach. This section is about the rest: whoever finds a defect there gets a container with nothing in it, and not the rights of the service.
+
+**Every run gets a new container,** and it is gone afterwards. The service starts Docker's own program with a fixed list of arguments. There is no way to decode a video outside of a container: without Docker or the image, the service does not start its worker.
+
+```
+ai-service ── Decoder ── ContainerSandbox ── docker create / start --attach ──► run-decoder ── ffprobe | ffmpeg
+    ▲                                                                               │
+    └──────────── ReceivedFiles, LimitedOutput ◄── stdout (text, or a tar archive) ─┘
+```
+
+| What the container does not have | How |
+|---|---|
+| rights | user 65534, no capabilities, `no-new-privileges`, no program with the setuid bit, Docker's list of forbidden system calls (seccomp), and a second list for the calls that change another program or its priority (`enosys`, from Debian's `util-linux-extra`) |
+| a network, other programs | `--network none`, processes and IPC of its own |
+| anything to read | only the one video, for reading, under the name `/in/video`. No other video, no secret, no code of the service, no Docker socket. Docker's own settings for a proxy, which can hold a password and which Docker hands on by itself, are emptied |
+| anything to change | the image is read-only. Files go to `/out`, which is in the memory of the container |
+| more than its share | memory 3 GB without swap, 4 processors, 128 processes, 256 open files, `/out` with a size for each command |
+| more than its time | `timeout` is the first process: the container ends 30 s after the time that the service allows, also if the service is gone. No other program may touch this one: it cannot be read, and the second list of system calls forbids debuggers and changes of priority. Before that, a decoder that was taken over could stop the clock, or let it wait behind a hundred busy programs (both seen in Docker Desktop) |
+
+- **The restrictions are checked and not only asked for.** At every start of the service, `check-isolation` runs in a container with the same options and reports what it really may do. If one value differs from what was asked for, the service does not start. *Found with it:* that nobody can write to `/` said nothing about a read-only image; the check now reads how it is mounted.
+- **Nothing of it comes from outside.** The options, the image and the program are written in `container_sandbox.py`. The path of the video is the storage directory and a checked key; a comma or a quote in it, which Docker would read as a further option, stops the start.
+- **The image** is `visual-memory-decoder:1`, built from `infra/decoder` with `infra/scripts/build-decoder.sh`. It is never downloaded (`--pull never`), and the service uses the number (ID) of the image that it found at its start, so another image of the same name cannot take its place while it runs.
+
+**The results are not trusted.** Everything comes through the output of the container; there is no shared directory, because a decoder that was taken over could place a link there. Files come as a tar archive, and `ReceivedFiles` understands only its simplest form: regular files with an expected name, a limited number and size. Links, directories, paths, long names, second files of the same name and anything after the end are refused. The service creates each file itself. The amount of the output is limited while it arrives, error texts are thrown away or searched for our own lines (Section 6.2), and Docker writes no log.
+
+**What a failure means:**
+
+| What happened | Exception | The job |
+|---|---|---|
+| ffmpeg reports an error | none, `run` returns `False` | as before: the steps decide |
+| ffmpeg takes too long | `ProgramTimeoutError` | as before |
+| the files do not fit | `OutputTooLargeError` | the pictures need too much storage |
+| ffmpeg was ended by a signal, for example without enough memory, or sent rubbish, or ended with a code that it does not have | `DecoderCrashedError` | tried again, at most three times; no thumbnail |
+| the container never began: Docker is away or hangs | `DecoderUnavailableError` | tried again after 30 s, **and the attempt does not count** (`NotAvailableNowError`), however long it takes |
+
+The script `run-decoder` translates the exit codes of ffmpeg into its own. For every other code, and when the time is over, Docker is asked whether the container had begun. A code alone proves nothing: a decoder that was taken over can choose any, and would otherwise be tried for ever.
+
+**The content is checked too:** a JPEG may not claim to be larger than what was asked for (a few bytes could claim 65,535 x 65,535, and whoever opens it would need gigabytes), the sound must have the format that was asked for, and the lists of times have a limit of 10 MB.
+
+**Lifetime.** A container is created and started in two steps. With `docker run`, a client that was ended in the middle left a container behind that appeared later (12 of 80 attempts). After every early end, the container is removed by its ID; that Docker says so counts, not that it was asked to. If it cannot be removed, the attempt counts, and no other container starts before it is gone, so they cannot pile up. A container that can never be removed, which needs a defect of Docker, therefore stops all processing until somebody looks. If the service itself is killed, its container ends by `timeout`, and the next start removes what is left. It looks only for containers with its own label, which is made from the lock of the worker (Section 5.5): whoever holds that lock is the only owner. Other containers are never touched.
+
+**Which decoder it was is part of the results.** Another version can choose other pictures or give other sound. The settings of the evidence and the method of the sound contain `decoder=ffmpeg <version of the package>`. So work that was begun with another version starts anew, and results of the sound are not mixed (Sections 6.3 and 6.4). The pictures themselves are compared by their SHA-256.
+
+**Compared with the ffmpeg of the computer** (9.1 on macOS against 7.1.6 of Debian 13), 43 real videos: durations, all 584 picture times, all cuts and all seconds are the same.
+- *The end of the last packet differs in nine of them,* by up to 125 ms: 7.1.6 states no length for the last packet, or a shorter one. This end is only used if a video does not state its length, and to notice a file that was cut off, where 100 ms are ignored. None of the nine changed its length, its times or its missing seconds. A recording without a stated length can end up to one picture earlier than before.
+- *One file fails in another way:* its sound is xHE-AAC, which neither version can decode. ffprobe 7.1.6 gives up without an answer, so the job is tried three times and fails with a text that does not name the reason.
+
+**Measured** (macOS, Docker Desktop with 6 processors, whole jobs without models, the faster of two runs):
+
+| Video | On the computer | In containers |
+|---|---|---|
+| 10 s, 640 x 360 | 0.6 s | 1.9 s |
+| 5 min, 1920 x 1080 | 6.1 s | 9.8 s |
+| 1 min, 3840 x 2160 | 6.8 s | 10.4 s |
+| a real 4K video (NASA) | 2.4 s | 4.5 s |
+
+Each run costs 0.13 s more, and a short video needs nine. Longer videos lose time because the container has four processors and not all. *The memory* for the largest accepted picture, 8192 x 4320: H.264 0.9 GB, VP9 0.6 GB, H.265 with 10 bits 1.5 GB, AV1 1.75 GB. With 1 GB, two of the four failed.
+
+**The memory must not grow with the length of a video.** It did until 2027-01-01: ffmpeg kept every picture until the next cut, 1.8 GB for ten minutes of 1080p without one. Ten minutes of a square video reached the 3 GB, and its first attempt was killed. The cuts now come from a filter graph of their own (`FrameExtractor`), and the same videos need 135 and 170 MB. The pictures, times and cuts of 53 videos are exactly the same as before. It costs up to a fifth more processor time.
+
+**What processing uses, measured** (2027-01-01, Apple M5 Pro, Docker Desktop with 6 processors and 5 GB; the counters of each container, whole jobs without models):
+
+| | 10 s, 360p | 5 min, 1080p | 1 min, 4K |
+|---|---|---|---|
+| Reading the facts (1 run) | 0.2 s | 0.2 s | 0.2 s |
+| Thumbnail (6 runs) | 1.2 s, 0.7 s of processor | 1.4 s, 1.6 s | 4.3 s, 11.6 s |
+| Visual evidence (2 runs) | 0.4 s, 0.3 s | 7.9 s, 28.9 s | 6.4 s, 23.3 s |
+| Processor time of all containers | 1.0 s | 30.6 s | 35.0 s |
+| Processor time of the service itself and of Docker's client | 0.7 s | 2.1 s | 2.4 s |
+| Largest memory of a container, with the cache of the file | 59 MB | 403 MB | 458 MB |
+| Starting nine containers | 1.2 s | 1.2 s | 1.2 s |
+| Kept: video, pictures | 1.0, 0.1 MB | 216, 7.6 MB | 149, 1.5 MB |
+
+- *Sound:* five minutes take 0.45 s, 0.7 s of processor and a temporary file of 12 MB. Recognizing speech is not in it: there is no model yet.
+- *The service* needs up to 122 MB of memory, and the backend 480 MB, also during four uploads of 400 MB at once (2.2 s, 7.6 s of processor).
+- *On the disk for a moment:* up to 107 MB of pictures before the choice, for ten minutes of the square video.
+- *Several at once* (only tried: the service works on one video at a time). One minute of 1080p each: one takes 1.9 s, two 2.7 s, four 4.6 s, with 3.5, 4.5 and 5.3 processors and 0.2, 0.35 and 0.7 GB.
+- *A graphics processor is not used.* *The limits* (3 GB, 4 processors) are no consumption. *Not measured:* what Docker itself and its virtual machine need, the database, a server with Linux, and everything with models.
+- The videos are synthetic and change all the time, so the numbers for the pictures are rather high. Prices or capacity must not be calculated from them without measuring real videos on the real machine.
+
+**Keeping it up to date.** The base image is pinned by its digest, and Dependabot proposes newer ones. The packages are the newest of Debian at the time of the build, so a build once a month brings the security fixes of ffmpeg. The service warns if its image is older than 60 days.
+
+**Limits.**
+- *The service controls Docker, and that means everything on this computer.* The video and the decoder do not get this power, but a defect in the service itself would. This is accepted for the local development, and the reason why it must not be deployed like this.
+- *Containers share the kernel.* A defect in the kernel, or in Docker, can break the isolation. On macOS there is a virtual machine in between; on Linux there is not.
+- *The reading of the whole file* for its SHA-256 still runs on the computer, with `/bin/cat`. It does not interpret the content.
+- *Docker Desktop on macOS* does not find new files in a directory that has replaced another one of the same name, for example after a backup was restored. The sandbox notices it and lets Docker look again.
+- *On Linux* the file of a video has to be readable for everybody, as the backend creates it with the usual `umask` of 022, because the container uses another user. Not tried: SELinux (Fedora, Red Hat), which may forbid the mount, Docker without root rights, and whether 32-bit calls get around the second list on Intel processors (Docker's own list stays in any case).
+
+**Before a deployment** this needs a design and a review of its own: a service with this power must not be reachable. Candidates are a separate service that offers only "decode this video" and holds the right to start containers, jobs of the platform (for example Kubernetes with restricted pods), or stronger isolation such as gVisor.
+
+**Not chosen:** *one container that stays* was faster, but a decoder that was taken over would survive into the next video. *A shared directory* for the files allows planted links. *Limits without a container* (`setrlimit`, sandbox-exec) differ between macOS and Linux and hide neither the network nor the files.
+
 ---
 
 ## 7. Multimodal RAG and Search Pipeline
@@ -1291,6 +1385,17 @@ erDiagram
         uuid video_id PK, FK
         uuid job_id FK "a job of the same video"
         bytea jpeg "at most 1 MB"
+    }
+    VIDEO_STORAGE ||--o{ UNATTACHED_FILES : contains
+    VIDEO_STORAGE {
+        uuid id PK "also in the file .storage-id"
+        boolean is_only_row UK
+    }
+    UNATTACHED_FILES {
+        text storage_key PK "no FK: no video refers to it"
+        uuid storage_id FK
+        text state "UPLOADING, TO_DELETE"
+        timestamptz created_at
     }
     INDEX_JOBS {
         uuid id PK "same jobId from backend"
@@ -2623,6 +2728,7 @@ Before any public exposure, a separate security and operations review must cover
 | Ownership | Every video, and everything derived from it, belongs to a user; no user can read, search or cite another user's content. This includes vector search and generated answers. |
 | Abuse limits | Rate limiting, upload quotas, storage quotas, and limits on processing cost per user |
 | Uploads | The existing validation (Section 10.3), plus a decision on malware scanning; media files stay untrusted input to decoders |
+| Decoding | An arrangement in which the service that receives jobs cannot control Docker (Section 6.7), with a review of its own |
 | Deletion and retention | Removing a video removes its file, its rows in both schemas, and all derived data; a stated retention policy |
 | Privacy | What is stored about users and their learning results, and for how long; what is sent to an external model provider, if one is used |
 | Transport and secrets | TLS, credential rotation, and secret management suited to a hosted deployment. Today secrets live only in the git-ignored `.env` (AGENTS.md); changing that needs a change to AGENTS.md (Section 17.10, row 10). |

@@ -503,7 +503,7 @@ The decisions approved with the plan are in ARCHITECTURE.md, Section 5.7. The pl
 | [A2](#stage-a2-what-is-done-and-what-is-left) | Security, before 2.14 | Uploads: how many at once and how much disk space stays free (4 and 5 GB as settings to start with), slow uploads, and listening only on the own computer. *Two smaller requirements were built with step 2.13c* | implemented |
 | [2.13c](#213c-one-backend-and-no-temporary-files-left) | Connecting the backend, before A2 | One backend for each storage directory (a lock), and removing the temporary files that a crash or a power cut left behind (ARCHITECTURE §10.5) | implemented |
 | [2.13d](#213d-no-file-without-a-video) | Connecting the backend, before A2 | No file without a video: a note in the database before every upload and with every deletion, recovery at the start, and an identifier that ties the database to its storage directory (migration `V6`, ARCHITECTURE §10.5). *Added on 2026-12-30 by the developer* | implemented |
-| B | Security, before 2.14 | Decoding in a container without rights, secrets and network. **Must:** no access to other videos or to the Docker socket, limits by the system, everything it returns is untrusted, recovery when it or the service is killed. To be compared first: one container that stays, or a new one for each video | not started |
+| [B](#stage-b-videos-are-decoded-in-containers) | Security, before 2.14 | Decoding in a container without rights, secrets and network. **Must:** no access to other videos or to the Docker socket, limits by the system, everything it returns is untrusted, recovery when it or the service is killed. To be compared first: one container that stays, or a new one for each video | implemented |
 | 2.14 | Connecting the backend | Dispatcher that sends waiting jobs. **Acceptance requirement:** the backend may not hang on its own database either, if that no longer answers (ARCHITECTURE §11.2) | not started |
 | 2.15 | Connecting the backend | Retries with exponential backoff and jitter; built together with 2.14 | not started |
 | 2.16 | Connecting the backend | Poller that follows the progress. **Acceptance requirement, before it asks automatically:** a question may not hang on a database connection that no longer answers; and what happens to connections if the answers are no HTTP is decided (ARCHITECTURE §11.2) | not started |
@@ -849,6 +849,30 @@ Compared with the code on 2026-12-30, after step 2.13c (`0c759f1`), and brought 
 - **Found by the independent review:** a helper of the end-to-end tests failed in 4 of 25 runs, because its own question could take the place that it was waiting for.
 - **Known and left open:** slow downloads (ARCHITECTURE §10.6, "Limits of this protection").
 - **Lesson:** a test with the harmless form of an attack passes. The first 300 refused uploads in the test had sent a few bytes, and only those without any showed the gap.
+
+#### Stage B: videos are decoded in containers
+
+The design, the measurements and the limits are in ARCHITECTURE §6.7. New: `app/decoding` and `infra/decoder`. No new Python dependency. The settings `FFPROBE_PROGRAM` and `FFMPEG_PROGRAM` are gone; `DECODER_IMAGE`, `DECODER_MEMORY_BYTES` and `DECODER_CPUS` are new.
+
+- **Decided with the developer:** a new container for each run; the service controls Docker itself, only for the local development; the algorithms are tested with the ffmpeg of the computer, and security, contract and the whole service with containers.
+- **Changed while building:** 3 GB of memory and not 1 GB. The largest accepted pictures failed with less, two of four formats.
+- **Found while building:** `docker run`, ended in the first moments, leaves a container that appears later. Creating and starting are separate now.
+- **Found by the tests:** our own check of the read-only image proved nothing, because nobody may write there anyway. Each restriction is now left out once in a test, and the check has to notice it.
+- **Found by running the same tests twice:** Docker Desktop did not see a storage directory that had replaced another one. It would have hit the first job after a restored backup.
+- **Found by running all tests of the pictures in containers:** a video with too many pictures was called unreadable, because the space in the container ended first.
+- **Found by the independent review** (it attacked the container from inside, and Docker from outside):
+  - a Docker that was away for about a minute would have failed every waiting video for good. The attempt does not count now if the container never began;
+  - a container that was slow to begin was called a video that takes too long;
+  - a program in the container could stop the clock that ends it, by attaching to it as a debugger, and, found in the second look, by lowering its priority. The same video would then have been tried for ever;
+  - a JPEG of a few bytes that claims a gigantic size, endless lists of times, and numbers with thousands of digits were accepted;
+  - Docker handed the password of a proxy into the container;
+  - most of our tests of attacks proved nothing, because the attack would also have failed without the restriction. Each attack now has a control that has to succeed. It found two more attacks that were written wrongly.
+- **My own mistake, found by a deliberate defect and by the reviewer:** an automatic replacement in a test file had deleted three tests, and everything was still green. Since then the names of all tests are compared before and after.
+- **Explained:** the 17 tests of the pictures that failed with Debian's ffmpeg fail because it *makes* the test videos differently. It reads them correctly: all tests of the pictures and the sound pass in containers with videos of the computer. The nine failures of the first prototype came from workers that earlier failing tests had left running.
+- **Lesson:** macOS checks every new program file. The first version of the test decoder wrote two small scripts for each run, which made the suites four times slower.
+- **Lesson:** a limit has to be tried with the largest input that is allowed, not with a typical one.
+- **Found by the last check before the commit (2027-01-01):** measuring memory for each step showed that it grew with the length of the video. Ten minutes without a cut needed 1.8 GB, and a square video was killed at the limit of 3 GB. The limit had been tried with the largest picture and not with the longest part, so the lesson above holds for *every* dimension of the input. Fixed with a filter graph of its own for the cuts; a test runs 150 s without a cut in 256 MB. What processing uses is in ARCHITECTURE §6.7.
+- **Found by running the command of CI itself:** the tests of the whole service left their jobs in the shared test database, and a test of another file counted them. All suites had been green, because they had been started in parts. **Lesson:** parts are fine while working, but before a commit the tests have to run once in the way CI runs them.
 
 #### DNS rebinding: what was tried
 

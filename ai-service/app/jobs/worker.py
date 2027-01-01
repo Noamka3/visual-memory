@@ -19,6 +19,7 @@ from app.jobs.errors import (
     NO_MEMORY,
     NOT_SAVED,
     JobNotRunningError,
+    NotAvailableNowError,
     ProcessingError,
     ProcessingStoppedError,
     TemporaryProcessingError,
@@ -195,6 +196,8 @@ class IndexJobWorker:
                 return saved_job.fail(str(error))
             case ProcessingStoppedError():
                 return saved_job.give_back()
+            case NotAvailableNowError():
+                return saved_job.give_back(datetime.now(UTC) + self._retry_delay)
             case TemporaryProcessingError():
                 # The time is saved with the job: it holds after a restart, and other jobs can go first.
                 retry_at = datetime.now(UTC) + self._retry_delay

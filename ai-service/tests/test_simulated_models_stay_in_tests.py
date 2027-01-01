@@ -8,6 +8,7 @@ import pytest
 from app.core.config import Settings
 from app.indexing.analysis_step import AnalysisStep
 from app.main import create_app
+from tests.decoders import LocalSandbox
 
 APP_DIR = Path(__file__).resolve().parents[1] / "app"
 
@@ -59,7 +60,6 @@ def test_the_real_service_has_no_model(settings: Settings, tmp_path: Path, monke
         original(step, kinds, **arguments)
 
     monkeypatch.setattr(AnalysisStep, "__init__", remember)
-    monkeypatch.setattr("app.main.find_required_program", lambda name: name)
-    create_app(settings.model_copy(update={"worker_enabled": True, "evidence_dir": tmp_path}))
+    create_app(settings.model_copy(update={"worker_enabled": True, "evidence_dir": tmp_path}), lambda _: LocalSandbox())
 
     assert [arguments["stages"] for arguments in given] == [[]]

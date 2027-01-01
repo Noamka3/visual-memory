@@ -18,12 +18,14 @@ from pathlib import Path
 from threading import Event
 from uuid import UUID
 
+from app.decoding.decoder import Decoder, DecoderCrashedError
+from app.decoding.received_files import ExpectedFiles
 from app.indexing.evidence_files import EvidenceFiles
-from app.indexing.external_program import ProgramTimeoutError, run_program
-from app.indexing.media_commands import ffmpeg_command
+from app.indexing.external_program import OutputTooLargeError, ProgramTimeoutError
+from app.indexing.media_commands import MediaCommand, ffmpeg_command
 from app.indexing.missing_seconds import is_too_much_missing
 from app.indexing.video_facts import VideoFacts
-from app.indexing.video_probe import NOT_READABLE_NOW, VideoProbe
+from app.indexing.video_probe import VideoProbe
 from app.jobs.errors import ProcessingError, TemporaryProcessingError
 from app.ml.contracts import AudioClip
 
@@ -34,9 +36,18 @@ SAMPLES_PER_SECOND = 16_000
 SMALLEST_FILLED_GAP_SECONDS = 0.02
 # A decoder can give out a piece up to about 50 ms later than the time of its packet.
 MAX_DECODER_DELAY_MS = 100
+# Each of the two lists. Fifteen minutes with 120 pictures a second need about 6 MB.
+MAX_LIST_BYTES = 10_000_000
 # For one clip and its two lists. Fifteen minutes of sound are 29 MB.
 MAX_TEMPORARY_BYTES = 100_000_000
+EXPECTED_FILES = ExpectedFiles(
+    re.compile(r"sound\.wav|packets\.txt|decoded\.txt|report\.txt"),
+    max_count=4,
+    max_bytes=MAX_TEMPORARY_BYTES,
+    required=frozenset({"sound.wav", "packets.txt", "decoded.txt", "report.txt"}),
+)
 
+NOT_STORED = "The sound of the video could not be stored."
 SOUND_NOT_DECODABLE = "Part of the sound could not be read."
 DISK_FULL = "There is not enough free disk space."
 
@@ -57,17 +68,22 @@ class _UndecodableError(Exception):
 class AudioExtractor:
     def __init__(
         self,
-        ffmpeg: str,
+        decoder: Decoder,
         files: EvidenceFiles,
         probe: VideoProbe,
         timeout_seconds: float,
         min_free_disk_bytes: int,
     ) -> None:
-        self._ffmpeg = ffmpeg
+        self._decoder = decoder
         self._files = files
         self._probe = probe
         self._timeout_seconds = timeout_seconds
         self._min_free_disk_bytes = min_free_disk_bytes
+
+    @property
+    def decoder_identity(self) -> str:
+        """Another decoder can give slightly other sound."""
+        return self._decoder.identity
 
     @contextmanager
     def extract(
@@ -79,7 +95,7 @@ class AudioExtractor:
         """
         try:
             directory = self._files.new_incoming_dir(job_id)
-            command = self._command(directory, video, facts, start_ms, end_ms)
+            command = self._command(video, facts, start_ms, end_ms)
             self._run(command, directory, stop_requested)
             clip = AudioClip(directory / "sound.wav", start_ms, end_ms)
             yield self._examine(clip, directory, video, stop_requested)
@@ -90,24 +106,18 @@ class AudioExtractor:
         finally:
             self._files.remove_incoming(job_id)
 
-    def _run(self, command: list[str], directory: Path, stop_requested: Event) -> None:
-        def check_resources() -> None:
-            self._check_free_disk()
-            if sum(file.stat().st_size for file in directory.iterdir()) > MAX_TEMPORARY_BYTES:
-                raise _UndecodableError
-
+    def _run(self, command: MediaCommand, directory: Path, stop_requested: Event) -> None:
         try:
-            exit_code = run_program(command, self._timeout_seconds, lambda _: None, stop_requested, check_resources)
-        except ProgramTimeoutError:
+            has_succeeded = self._decoder.run_to_files(
+                command, directory, EXPECTED_FILES, self._timeout_seconds, stop_requested, self._check_free_disk
+            )
+        except (ProgramTimeoutError, OutputTooLargeError):
             raise _UndecodableError from None
         except OSError as error:
-            raise TemporaryProcessingError(NOT_READABLE_NOW) from error
-        was_ended_by_the_system = exit_code < 0
-        if was_ended_by_the_system:
-            raise TemporaryProcessingError(NOT_READABLE_NOW)
-        if exit_code != 0:
+            raise TemporaryProcessingError(NOT_STORED) from error
+        if not has_succeeded:
             raise _UndecodableError
-        check_resources()
+        self._check_free_disk()
 
     def _examine(self, clip: AudioClip, directory: Path, video: Path, stop_requested: Event) -> ExtractedSound:
         """Compares what is in the file with what ffmpeg could decode."""
@@ -129,7 +139,7 @@ class AudioExtractor:
             raise _UndecodableError
         return ExtractedSound(clip, len(heard_seconds) > 0, tuple(sorted(missing)))
 
-    def _command(self, directory: Path, video: Path, facts: VideoFacts, start_ms: int, end_ms: int) -> list[str]:
+    def _command(self, video: Path, facts: VideoFacts, start_ms: int, end_ms: int) -> MediaCommand:
         length_seconds = Fraction(end_ms - start_ms, 1000)
         samples = round(length_seconds * SAMPLES_PER_SECOND)
         filters = ",".join(
@@ -147,11 +157,11 @@ class AudioExtractor:
         begin, length = _seconds(start_ms - facts.start_ms), _seconds(end_ms - start_ms)
         part_of_the_video = ["-copyts", "-ss", begin, "-t", length]
         clip_and_lists = [
-            *["-map", sound, "-af", filters, "-ac", "1", "-c:a", "pcm_s16le", str(directory / "sound.wav")],
-            *["-map", picture, "-map", sound, "-c", "copy", "-f", "framecrc", str(directory / "packets.txt")],
-            *["-map", sound, "-f", "framecrc", str(directory / "decoded.txt")],
+            *["-map", sound, "-af", filters, "-ac", "1", "-c:a", "pcm_s16le", "sound.wav"],
+            *["-map", picture, "-map", sound, "-c", "copy", "-f", "framecrc", "packets.txt"],
+            *["-map", sound, "-f", "framecrc", "decoded.txt"],
         ]
-        return ffmpeg_command(self._ffmpeg, video, part_of_the_video, clip_and_lists)
+        return ffmpeg_command(video, part_of_the_video, clip_and_lists)
 
     def _check_free_disk(self) -> None:
         if self._files.free_bytes() < self._min_free_disk_bytes:
@@ -166,8 +176,14 @@ def _check_length(clip: AudioClip) -> None:
     """If the kind of sound changes in the middle, for example from mono to stereo, ffmpeg starts its
     filters anew. It then fills in silence a second time, and everything after it comes too late.
     """
-    with wave.open(str(clip.file)) as sound:
-        length_ms = Fraction(sound.getnframes() * 1000, SAMPLES_PER_SECOND)
+    try:
+        with wave.open(str(clip.file)) as sound:
+            kind = (sound.getnchannels(), sound.getsampwidth(), sound.getframerate())
+            length_ms = Fraction(sound.getnframes() * 1000, SAMPLES_PER_SECOND)
+    except (wave.Error, EOFError) as error:
+        raise DecoderCrashedError from error
+    if kind != (1, 2, SAMPLES_PER_SECOND):
+        raise DecoderCrashedError
     is_moved = abs(length_ms - clip.length_ms) > 1
     if is_moved:
         raise _UndecodableError
@@ -184,14 +200,18 @@ def _seconds_by_stream(
     A packet right before the next second may be decoded in that second. If it is the only one in its
     own second, that second would seem to be missing, so such packets are ignored.
     """
+    if report.stat().st_size > MAX_LIST_BYTES:
+        raise _UndecodableError
     units: dict[int, Fraction] = {}
     seconds: dict[int, set[int]] = {}
     with report.open(encoding="ascii", errors="replace") as lines:
         for line in lines:
-            if unit := re.match(r"#tb (\d+): (\d+)/(\d+)", line):
+            if unit := re.match(r"#tb ([01]): (\d{1,18})/([1-9]\d{0,17})", line):
                 units[int(unit[1])] = Fraction(int(unit[2]), int(unit[3]))
-            elif piece := re.match(r"(\d+), *-?\d+, *(\d+),", line):
+            elif piece := re.match(r"([01]), *-?\d{1,18}, *(\d{1,18}),", line):
                 stream = int(piece[1])
+                if stream not in units:
+                    raise DecoderCrashedError
                 time_ms = int(piece[2]) * units[stream] * 1000
                 is_ignored = time_ms % 1000 >= 1000 - ignored_ms_before_next_second
                 if start_ms <= time_ms < end_ms and not is_ignored:

@@ -10,7 +10,8 @@ All test suites are self-contained. They never use the development database or t
 | Java 21 | backend tests, E2E | Maven itself comes from the wrapper (`./mvnw`) |
 | `unzip` | the first `./mvnw` run on a machine | Without it the wrapper downloads the `.tar.gz`, which does not match the pinned checksum of the `.zip`, and stops with "Failed to validate Maven distribution SHA-256". macOS and the CI runner have it |
 | Node.js 26 | frontend | The version is in `frontend/.nvmrc`; another major version is refused by `npm` |
-| `ffmpeg` and `ffprobe` | ai-service tests; running the ai-service | The tests make their own small videos. `brew install ffmpeg`, or `apt-get install ffmpeg`. Checked with 9.1 (macOS) and 6.1.1 (Ubuntu 24.04) |
+| The image `visual-memory-decoder:1` | some ai-service tests; running the ai-service | `infra/scripts/build-decoder.sh`, again once a month (ARCHITECTURE §6.7) |
+| `ffmpeg` and `ffprobe` | ai-service tests | The tests make their own small videos. `brew install ffmpeg`, or `apt-get install ffmpeg`. Checked with 9.1 (macOS) and 6.1.1 (Ubuntu 24.04) |
 | [uv](https://docs.astral.sh/uv/) | ai-service tests, E2E | installs Python 3.11 and the locked dependencies (`uv.lock`) |
 
 ## Commands
@@ -229,7 +230,7 @@ On 2026-12-30, before and after stage A1, facts, times, thumbnail, all pictures 
 | 10 large pictures, 5948 x 5948 and 8704 x 4352 in each of the five formats | – | the same: the first accepted, the second "too large" |
 | 300 damaged on purpose | – | same facts and same reasons on macOS and Ubuntu. The bytes of some thumbnails differ, as they do between two runs of the same code |
 
-**Debian's ffmpeg 7.1.6 and the tests:** 17 tests of the pictures fail there, before and after A1. That version states a shorter length for the test videos when it *makes* them; it reads a video of another version correctly. To be solved before tests run on Debian (stage B).
+**Debian's ffmpeg 7.1.6** is the one of the decoder's container since stage B. It states a shorter length for videos that it *makes*, so the tests make their videos with the ffmpeg of the computer, and only read them in the container.
 
 ## Thumbnail tests (backend)
 
@@ -303,7 +304,7 @@ cat > /tmp/Dockerfile.ci-linux <<'DOCKERFILE'
 FROM ghcr.io/astral-sh/uv:0.13.16 AS uv
 FROM ubuntu:24.04
 COPY --from=uv /uv /usr/local/bin/
-RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends ca-certificates ffmpeg && rm -rf /var/lib/apt/lists/*
+RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends ca-certificates ffmpeg docker.io && rm -rf /var/lib/apt/lists/*
 ENV UV_PROJECT_ENVIRONMENT=/opt/venv PYTHONDONTWRITEBYTECODE=1
 DOCKERFILE
 docker build -t ci-linux -f /tmp/Dockerfile.ci-linux /tmp
@@ -311,7 +312,15 @@ docker build -t ci-linux -f /tmp/Dockerfile.ci-linux /tmp
 REPO="$(git rev-parse --show-toplevel)"
 docker run --rm -v "${REPO}:${REPO}:ro" -v /var/run/docker.sock:/var/run/docker.sock \
   -e TESTCONTAINERS_HOST_OVERRIDE=host.docker.internal -w "${REPO}/ai-service" ci-linux \
-  bash -c 'uv sync --locked -q && uv run --locked pytest -p no:cacheprovider -m "not e2e"'
+  bash -c 'uv sync --locked -q && uv run --locked pytest -p no:cacheprovider -m "not e2e" \
+    --ignore=tests/decoding/test_container_sandbox.py --ignore=tests/integration/test_real_decoder.py'
+
+# The two left out give their videos to further containers, so Docker has to find them under the same path.
+SHARED=/tmp/ci-linux-tests && mkdir -p "${SHARED}"
+docker run --rm -v "${REPO}:${REPO}:ro" -v "${SHARED}:${SHARED}" -v /var/run/docker.sock:/var/run/docker.sock \
+  -e TESTCONTAINERS_HOST_OVERRIDE=host.docker.internal -w "${REPO}/ai-service" ci-linux \
+  bash -c "uv sync --locked -q && uv run --locked pytest -p no:cacheprovider --basetemp=${SHARED}/t \
+    tests/decoding tests/integration/test_real_decoder.py"
 ```
 
 `TESTCONTAINERS_HOST_OVERRIDE` is needed only on Docker Desktop, where sibling containers are reached through `host.docker.internal`. Write `${REPO}` in braces: in zsh, `$REPO:ro` would be read as a `:r` modifier.
@@ -340,6 +349,9 @@ Writing to a socket whose peer was shut down raises `BrokenPipeError` on Linux, 
 Every video is made by ffmpeg during the test, in a temporary directory that is also the test's storage (`tests/indexing/media.py`). No file is committed, and the development storage is never used.
 
 - **`test_external_program.py`**: small Python scripts that each misbehave in one way: no output, an incomplete line, endless output, a closed output, an ignored request to end, a child process, 35 MB of error texts. The time limit holds, both processes are gone, no file stays open, and 200 MB of output does not stay in memory.
+- **Which ffmpeg the tests use** (`tests/decoders.py`): the application decodes only in containers. Most tests are about what is done with the result, and start ffmpeg thousands of times. They use the ffmpeg of the computer, through the same script `run-decoder`, without any isolation. This decoder exists only in the tests. The same tests run in containers with `TEST_DECODER=container uv run pytest tests/indexing tests/integration/test_visual_evidence.py`; CI does that in a job of its own.
+- **`tests/decoding/test_container_sandbox.py`** (needs Docker and the image): what an attacker inside the container would try, each limit used up, each restriction left out once, and a service that is killed at different moments. Containers of others are there during these tests and have to survive them.
+- **`tests/decoding/test_received_files.py`**: the archives of a decoder that was taken over. **`tests/integration/test_real_decoder.py`**: the whole service with containers only; the programs of the computer cannot be found there.
 - **`test_packet_timeline.py`**: the duration from packet times, without ffprobe: offsets, order, missing, negative and non-finite values, the 12 hours exactly and one millisecond more, the longest line and one byte more, and memory that does not grow.
 - **`test_video_probe.py`**: the real ffprobe with real files: ordinary, silent, rotated, with subtitles, sound only, a song with a cover picture, cut off, damaged, another format under a video's name, playlists that point to another file, and WebM without a stated duration. One test records a limit: damage in the middle is not noticed.
 - **`test_media_commands.py`** and **`test_ffprobe_refusals.py`**: the restrictions themselves, that no other module starts ffprobe or ffmpeg for a video, and which error texts count as a refusal. Lines that only look similar, or that come from the video, do not.
@@ -410,7 +422,8 @@ The first run on a GitHub runner exposed the two macOS/Linux differences describ
 | Actions of the workflow | **no:** GitHub gives none for actions pinned to a commit | yes, hash and comment together |
 | PostgreSQL image | **no** | a reminder only, see below |
 | Maven itself (`backend/.mvn/wrapper`) | no | yes, together with the backend |
-| Java, Node.js and uv themselves, ffmpeg and the packages of Ubuntu | no | no: by hand |
+| The base image of the decoder | **no** | yes; afterwards the image has to be built again |
+| Java, Node.js and uv themselves, the packages in the decoder's image and those of Ubuntu | no | no: by hand (`infra/scripts/build-decoder.sh` once a month) |
 
 - **Regular updates wait** until a version has been public for 7 days, or 30 days for a major version. For the actions and the image it is always 7, because Dependabot cannot tell major versions apart there. **Security updates do not wait:** GitHub applies neither the cooldown nor the monthly schedule to them ([reference](https://docs.github.com/en/code-security/reference/supply-chain-security/dependabot-options-reference#cooldown-)).
 - **Switched on in the settings of the repository, not in the file:** Dependabot alerts, Dependabot security updates, automatic dependency submission.

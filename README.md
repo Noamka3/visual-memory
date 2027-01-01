@@ -12,7 +12,7 @@ A multimodal video search engine: agentic RAG over video content and a custom-tr
 
 ## Running the tests locally
 
-Requirements: Docker (running), Java 21, Node.js 26, [uv](https://docs.astral.sh/uv/), and `ffmpeg` with `ffprobe` (`brew install ffmpeg`). No secrets and no development database are needed: every suite starts its own throwaway database. Details are in [docs/TESTING.md](docs/TESTING.md).
+Requirements: Docker (running), Java 21, Node.js 26, [uv](https://docs.astral.sh/uv/), `ffmpeg` with `ffprobe` (`brew install ffmpeg`), and the image in which videos are decoded (`infra/scripts/build-decoder.sh`). No secrets and no development database are needed: every suite starts its own throwaway database. Details are in [docs/TESTING.md](docs/TESTING.md).
 
 These are the same commands the CI jobs run:
 
@@ -33,20 +33,22 @@ These are the same commands the CI jobs run:
 
 ## Continuous integration
 
-[.github/workflows/ci.yml](.github/workflows/ci.yml) runs on every pull request and on pushes to `main`. It uses one workflow with four jobs on `ubuntu-24.04`:
+[.github/workflows/ci.yml](.github/workflows/ci.yml) runs on every pull request and on pushes to `main`. It uses one workflow with five jobs on `ubuntu-24.04`:
 
 ```
 backend ──────┐
               ├──► e2e
 ai-service ───┘
 
+decoder
 frontend
 ```
 
 | Job | What it does |
 |-----|--------------|
 | `backend` | Temurin Java 21, Maven cache. `./mvnw verify` runs the tests once and builds the executable jar, which is uploaded as the `backend-jar` artifact (with its SHA-256 as a job output). |
-| `ai-service` | uv 0.13.16; Python from `ai-service/.python-version`. Installs ffmpeg. `uv sync --locked`, Ruff (lint and formatting), then unit and integration tests. E2E tests are excluded. |
+| `ai-service` | uv 0.13.16; Python from `ai-service/.python-version`. Installs ffmpeg and builds the decoder's image. `uv sync --locked`, Ruff (lint and formatting), then unit and integration tests. E2E tests are excluded. |
+| `decoder` | Builds the decoder's image, and runs the tests of the pictures and the sound once more, in containers. |
 | `frontend` | Node.js from `frontend/.nvmrc`. `npm ci`, then type check, lint, tests and build. |
 | `e2e` | Runs after both jobs. Downloads `backend-jar` from the same run and verifies its SHA-256 against the backend job's output. Then runs `pytest -m e2e`: the backend jar, the ai-service and an isolated database, including a database that hangs mid-query, and the frontend in a headless Chromium. |
 
@@ -60,7 +62,7 @@ frontend
   - Checkout without persisted credentials.
   - Every action pinned to a full commit SHA, with its version in a comment.
   - Dependabot proposes updates once a month (`.github/dependabot.yml`); nothing is merged automatically. See [TESTING.md](docs/TESTING.md#updates-of-dependencies).
-- **Limits:** a timeout per job (20/15/10/20 min). Superseded pull request runs are cancelled; runs on `main` always complete.
+- **Limits:** a timeout per job (20/20/20/10/20 min). Superseded pull request runs are cancelled; runs on `main` always complete.
 - **Artifacts:**
   - `backend-jar` is always uploaded.
   - Test reports and E2E service logs are uploaded only when a job fails, and kept for 7 days.

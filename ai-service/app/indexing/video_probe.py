@@ -8,6 +8,7 @@ from collections.abc import Callable
 from pathlib import Path
 from threading import Event
 
+from app.decoding.decoder import Decoder
 from app.indexing.external_program import (
     LimitedOutput,
     OutputTooLargeError,
@@ -59,8 +60,8 @@ class _SuspectedDamageError(ProcessingError):
 
 
 class VideoProbe:
-    def __init__(self, ffprobe: str, timeout_seconds: float, max_scan_seconds: float) -> None:
-        self._ffprobe = ffprobe
+    def __init__(self, decoder: Decoder, timeout_seconds: float, max_scan_seconds: float) -> None:
+        self._decoder = decoder
         self._timeout_seconds = timeout_seconds
         self._max_scan_seconds = max_scan_seconds
 
@@ -168,8 +169,8 @@ class VideoProbe:
         timeline = PacketTimeline(stream_indexes, picture_index)
         options = ["-show_entries", PACKET_TIMES, "-of", "csv=p=0"]
         timeout_seconds = self._time_to_read_all(video)
-        exit_code = self._run_ffprobe(options, video, timeout_seconds, timeline.add_output, stop_requested)
-        if exit_code != 0:
+        has_succeeded = self._run_ffprobe(options, video, timeout_seconds, timeline.add_output, stop_requested)
+        if not has_succeeded:
             raise _SuspectedDamageError(DAMAGED)
         timeline.finish()
         return timeline
@@ -185,11 +186,10 @@ class VideoProbe:
         reads arrives in small pieces, and each is forgotten at once.
         """
         sha256 = hashlib.sha256()
-        command = [CAT, str(video)]
         try:
-            exit_code = _run(command, self._time_to_read_all(video), sha256.update, stop_requested)
-        except _SuspectedDamageError:
-            # Plain reading depends only on the disk, so here a passed time limit is the disk's fault.
+            exit_code = run_program([CAT, str(video)], self._time_to_read_all(video), sha256.update, stop_requested)
+        except (ProgramTimeoutError, OSError):
+            # Plain reading depends only on the disk, so a passed time limit is the disk's fault.
             raise TemporaryProcessingError(NOT_READABLE_NOW) from None
         if exit_code != 0:
             raise TemporaryProcessingError(NOT_READABLE_NOW)
@@ -210,30 +210,12 @@ class VideoProbe:
         handle_output: Callable[[bytes], None],
         stop_requested: Event,
         handle_errors: Callable[[bytes], None] | None = None,
-    ) -> int:
-        command = ffprobe_command(self._ffprobe, video, options)
-        return _run(command, timeout_seconds, handle_output, stop_requested, handle_errors)
-
-
-def _run(
-    command: list[str],
-    timeout_seconds: float,
-    handle_output: Callable[[bytes], None],
-    stop_requested: Event,
-    handle_errors: Callable[[bytes], None] | None = None,
-) -> int:
-    """run_program, with its failures translated into what they mean for the job."""
-    try:
-        exit_code = run_program(command, timeout_seconds, handle_output, stop_requested, handle_errors=handle_errors)
-    except ProgramTimeoutError:
-        raise _SuspectedDamageError(TOOK_TOO_LONG) from None
-    except OSError as error:
-        raise TemporaryProcessingError(NOT_READABLE_NOW) from error
-
-    was_ended_by_the_system = exit_code < 0
-    if was_ended_by_the_system:
-        raise TemporaryProcessingError(NOT_READABLE_NOW)
-    return exit_code
+    ) -> bool:
+        command = ffprobe_command(video, options)
+        try:
+            return self._decoder.run(command, timeout_seconds, handle_output, stop_requested, handle_errors)
+        except ProgramTimeoutError:
+            raise _SuspectedDamageError(TOOK_TOO_LONG) from None
 
 
 def scan_timeout_seconds(file_size_bytes: int, max_seconds: float) -> float:

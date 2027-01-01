@@ -1,0 +1,29 @@
+#!/bin/sh
+# Prints what the container really may do, as seen from inside. The ai-service compares it with what it asked
+# for, and does not start if something differs (docs/ARCHITECTURE.md, section 6.7).
+set -u
+
+cgroup=/sys/fs/cgroup
+echo "user $(id -u):$(id -g)"
+grep -E '^(CapInh|CapPrm|CapEff|CapBnd|CapAmb|NoNewPrivs|Seccomp|Seccomp_filters):' /proc/self/status | tr -s ':\t' '  '
+# Some kernels list further interfaces that nobody has switched on. The lowest bit of the flags means "on".
+active=""
+for interface in /sys/class/net/*/; do
+    interface=${interface%/}
+    if [ $(($(cat "$interface/flags") & 1)) -eq 1 ]; then active="$active ${interface##*/}"; fi
+done
+echo "network$active"
+echo "memory $(cat $cgroup/memory.max)"
+echo "swap $(cat $cgroup/memory.swap.max)"
+echo "processes $(cat $cgroup/pids.max)"
+echo "cpu $(cat $cgroup/cpu.max)"
+# Trying to write would prove nothing: nobody may not write there anyway.
+root=writable
+while read -r _ _ _ _ place options _; do
+    case "$place:$options" in "/:ro" | "/:ro,"*) root=read-only ;; esac
+done < /proc/self/mountinfo
+echo "root $root"
+# Lowering a priority needs no rights, also that of the program that ends the container.
+if renice -n 1 $$ > /dev/null 2>&1; then echo "priorities can change"; else echo "priorities fixed"; fi
+if [ -e /var/run/docker.sock ]; then echo "docker reachable"; else echo "docker absent"; fi
+echo "version $(cat /etc/decoder-version)"

@@ -9,6 +9,7 @@ from threading import Event, Timer
 
 import pytest
 
+from app.decoding.decoder import DECODER_CRASHED
 from app.indexing import video_probe
 from app.indexing.media_commands import (
     FFPROBE_DECODERS,
@@ -28,6 +29,7 @@ from app.indexing.video_probe import (
     scan_timeout_seconds,
 )
 from app.jobs.errors import ProcessingError, ProcessingStoppedError, TemporaryProcessingError
+from tests.decoders import a_decoder
 
 TWELVE_HOURS = MAX_DURATION_MS // 1000
 
@@ -43,12 +45,11 @@ def probe_that_runs(script: str, folder: Path, timeout_seconds: float = 20) -> V
     program = folder / "ffprobe"
     program.write_text(f"#!/bin/sh\n{script}\n")
     program.chmod(0o755)
-    return VideoProbe(str(program), timeout_seconds, 300)
+    return VideoProbe(a_decoder(ffprobe=str(program)), timeout_seconds, 300)
 
 
 def ffprobe_restrictions() -> str:
-    command = ffprobe_command("ffprobe", Path("video"), [])
-    return " ".join(command[1 : command.index("-i")])
+    return " ".join(ffprobe_command(Path("video"), []).before_the_video)
 
 
 def probe_that_answers(answer: dict, folder: Path, packets: str = "") -> VideoProbe:
@@ -120,14 +121,14 @@ def test_a_refused_file_fails_for_good_after_a_single_look(
 
 
 @pytest.mark.parametrize(
-    ("answer", "error_text", "end"),
+    ("answer", "error_text", "end", "reason"),
     [
-        ("{", "[bmp @ 0x1] Codec (bmp) not on whitelist", "exit 1"),
-        ("{", "Cannot allocate memory", "exit 1"),
-        ("{", REFUSED_DECODER, "kill -9 $$"),
-        ("{", REFUSED_PICTURE, "kill -9 $$"),
-        (NO_MEMORY_ANSWER, "Cannot allocate memory", "exit 1"),
-        (NO_MEMORY_ANSWER, REFUSED_STREAM, "kill -9 $$"),
+        ("{", "[bmp @ 0x1] Codec (bmp) not on whitelist", "exit 1", NOT_READABLE_NOW),
+        ("{", "Cannot allocate memory", "exit 1", NOT_READABLE_NOW),
+        ("{", REFUSED_DECODER, "kill -9 $$", DECODER_CRASHED),
+        ("{", REFUSED_PICTURE, "kill -9 $$", DECODER_CRASHED),
+        (NO_MEMORY_ANSWER, "Cannot allocate memory", "exit 1", NOT_READABLE_NOW),
+        (NO_MEMORY_ANSWER, REFUSED_STREAM, "kill -9 $$", DECODER_CRASHED),
     ],
     ids=[
         *["only similar", "no memory", "refused and killed", "too large and killed"],
@@ -135,11 +136,11 @@ def test_a_refused_file_fails_for_good_after_a_single_look(
     ],
 )
 def test_a_problem_of_the_computer_stays_temporary(
-    video: Path, tmp_path: Path, answer: str, error_text: str, end: str
+    video: Path, tmp_path: Path, answer: str, error_text: str, end: str, reason: str
 ) -> None:
     probe = probe_that_runs(ffprobe_that_says(answer, error_text, end), tmp_path)
 
-    with pytest.raises(TemporaryProcessingError, match=NOT_READABLE_NOW):
+    with pytest.raises(TemporaryProcessingError, match=reason):
         probe.read(video, Event())
 
 
@@ -355,7 +356,7 @@ def stalled_disk(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.mark.parametrize("script", [f"echo '{json.dumps(DAMAGED_ANSWER)}'", "exec /bin/sleep 60"])
 def test_a_disk_that_hangs_is_a_temporary_problem(video: Path, tmp_path: Path, stalled_disk: None, script: str) -> None:
     probe_that_runs(script, tmp_path)
-    probe = VideoProbe(str(tmp_path / "ffprobe"), timeout_seconds=0.3, max_scan_seconds=0.3)
+    probe = VideoProbe(a_decoder(ffprobe=str(tmp_path / "ffprobe")), timeout_seconds=0.3, max_scan_seconds=0.3)
 
     with pytest.raises(TemporaryProcessingError):
         probe.read(video, Event())
@@ -375,7 +376,7 @@ def test_a_scan_has_its_own_time_limit(video: Path, tmp_path: Path) -> None:
     (tmp_path / "answer.json").write_text(json.dumps(answer(None)))
     script = f'case "$*" in *packet=*) exec /bin/sleep 60 ;; *) /bin/cat "{tmp_path}/answer.json" ;; esac'
     probe_that_runs(script, tmp_path)
-    probe = VideoProbe(str(tmp_path / "ffprobe"), timeout_seconds=20, max_scan_seconds=0.3)
+    probe = VideoProbe(a_decoder(ffprobe=str(tmp_path / "ffprobe")), timeout_seconds=20, max_scan_seconds=0.3)
     began = time.monotonic()
 
     with pytest.raises(ProcessingError, match="took too long"):
@@ -387,7 +388,7 @@ def test_a_program_that_was_killed_or_cannot_start_is_a_temporary_problem(video:
     with pytest.raises(TemporaryProcessingError):
         probe_that_runs("kill -9 $$", tmp_path).read(video, Event())
     with pytest.raises(TemporaryProcessingError):
-        VideoProbe(str(tmp_path / "gone"), 20, 300).read(video, Event())
+        VideoProbe(a_decoder(ffprobe=str(tmp_path / "gone")), 20, 300).read(video, Event())
 
 
 def test_a_timeout_fails_for_good(video: Path, tmp_path: Path) -> None:

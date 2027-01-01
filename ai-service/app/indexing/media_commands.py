@@ -4,11 +4,13 @@ Every such command is made here, so that none can miss a restriction. Both progr
 of a file before they do what they are asked for, and decode a little of each. So a restriction has to be
 there from the start, and for streams that nobody needs as well.
 
-This makes the part of ffmpeg that a video can reach smaller. It is no isolation: whoever finds a defect in
-what is left still gets the rights of this service.
+This makes the part of ffmpeg that a video can reach smaller. The isolation is another matter: whoever finds
+a defect in what is left is still in a container without rights (app/decoding).
 """
 
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 from app.indexing.video_facts import MAX_PICTURE_PIXELS, MAX_SIDE_PIXELS
 
@@ -48,19 +50,34 @@ MAX_DECODED_PIXELS = (MAX_SIDE_PIXELS + MAX_PADDING) * (MAX_PICTURE_PIXELS // MA
 MAX_THREADS = 4
 
 
-def ffprobe_command(ffprobe: str, video: Path, options: list[str]) -> list[str]:
-    return [ffprobe, "-v", "error", *_restrictions(FFPROBE_DECODERS), *options, "-i", f"file:{video}"]
+@dataclass(frozen=True)
+class MediaCommand:
+    program: Literal["ffprobe", "ffmpeg"]
+    video: Path
+    before_the_video: tuple[str, ...]
+    after_the_video: tuple[str, ...] = ()
+
+    def arguments(self, path_of_the_video: str) -> list[str]:
+        """The decoder can know the video under another path than this service."""
+        return [*self.before_the_video, "-i", f"file:{path_of_the_video}", *self.after_the_video]
 
 
-def ffmpeg_command(ffmpeg: str, video: Path, input_options: list[str], output_options: list[str]) -> list[str]:
-    """input_options say what is read of the video, and output_options what is made of it."""
+def ffprobe_command(video: Path, options: list[str]) -> MediaCommand:
+    return MediaCommand("ffprobe", video, ("-v", "error", *_restrictions(FFPROBE_DECODERS), *options))
+
+
+def ffmpeg_command(video: Path, input_options: list[str], output_options: list[str]) -> MediaCommand:
+    """input_options say what is read of the video, and output_options what is made of it.
+
+    A file in output_options has no directory: it belongs into the one in which the program runs.
+    """
     threads = str(MAX_THREADS)
-    return [
-        *[ffmpeg, "-v", "quiet", "-nostdin", "-filter_threads", threads, "-filter_complex_threads", threads],
+    before_the_video = (
+        *["-v", "quiet", "-nostdin", "-filter_threads", threads, "-filter_complex_threads", threads],
         *_restrictions(FFMPEG_DECODERS),
-        *["-threads", threads, *input_options, "-i", f"file:{video}"],
-        *output_options,
-    ]
+        *["-threads", threads, *input_options],
+    )
+    return MediaCommand("ffmpeg", video, before_the_video, tuple(output_options))
 
 
 def _restrictions(decoders: tuple[str, ...]) -> list[str]:

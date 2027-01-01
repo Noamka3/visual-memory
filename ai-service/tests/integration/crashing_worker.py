@@ -23,6 +23,7 @@ from app.indexing.index_step import IndexStep
 from app.jobs.worker import IndexJobWorker
 from app.repositories.index_job_repository import IndexJobRepository
 from app.repositories.search_index_repository import SearchIndexRepository
+from tests.decoders import a_decoder
 from tests.fakes.models import FakeImageEncoder, FakeSpeechRecognizer, FakeTextDetector, FakeTextEncoder
 from tests.integration.stored_results import StoredResults
 from tests.integration.test_analysis import Service
@@ -125,7 +126,7 @@ def main(directory: Path, ffmpeg: str, place: str, number: int) -> None:
     crash_around_the_index(crash)
     log = directory / "model-calls.txt"
     sessions = sessionmaker(create_application_engine(Settings()))
-    service = Service(sessions, directory, ffmpeg)
+    service = Service(sessions, directory, a_decoder(None if ffmpeg == "ffmpeg" else ffmpeg))
     service.results = CrashingResults(sessions)
     service.results.crash = crash
     service.speech = FakeSpeechRecognizer(before_call=model_that_logs(AnalysisKind.SPEECH, log, crash))

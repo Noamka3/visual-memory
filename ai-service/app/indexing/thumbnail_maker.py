@@ -4,13 +4,13 @@ import time
 from pathlib import Path
 from threading import Event
 
+from app.decoding.decoder import Decoder, DecoderCrashedError
 from app.indexing.external_program import (
     LimitedOutput,
     OutputTooLargeError,
     ProgramTimeoutError,
-    run_program,
 )
-from app.indexing.jpeg import is_complete_jpeg
+from app.indexing.jpeg import fits_into
 from app.indexing.media_commands import ffmpeg_command
 from app.indexing.picture_filters import fit_into
 from app.indexing.picture_quality import GreyPicture, is_usable, sharpness
@@ -30,18 +30,22 @@ JPEG_QUALITIES = (3, 8, 15)
 MAX_GREY_BYTES = 320 * 320 + 100
 
 GREY_FILTER = f"{fit_into(320, 320)},format=gray"
-JPEG_FILTER = f"{fit_into(640, 1280)},format=yuvj420p"
+MAX_WIDTH, MAX_HEIGHT = 640, 1280
+JPEG_FILTER = f"{fit_into(MAX_WIDTH, MAX_HEIGHT)},format=yuvj420p"
 
 
 class ThumbnailMaker:
-    def __init__(self, ffmpeg: str, run_timeout_seconds: float, max_seconds: float) -> None:
+    def __init__(self, decoder: Decoder, run_timeout_seconds: float, max_seconds: float) -> None:
         """max_seconds is the time for the whole thumbnail, and must be more than one run may take."""
-        self._ffmpeg = ffmpeg
+        self._decoder = decoder
         self._run_timeout_seconds = run_timeout_seconds
         self._max_seconds = max_seconds
 
     def make(self, video: Path, facts: VideoFacts, stop_requested: Event) -> bytes | None:
-        """Returns None if no picture is good enough or can be read. Only a shutdown raises an error."""
+        """Returns None if no picture is good enough or can be read.
+
+        Raises an error only if the service is shutting down, or no video can be decoded at the moment.
+        """
         deadline = time.monotonic() + self._max_seconds
         best_position_ms = self._choose_position(video, facts, deadline, stop_requested)
         if best_position_ms is None:
@@ -92,15 +96,14 @@ class ThumbnailMaker:
             return None
         position = ["-ss", f"{position_ms / 1000:.3f}"]
         one_picture = ["-map", f"0:{facts.stream_index}", "-frames:v", "1", *options, "-f", "image2pipe", "pipe:1"]
-        command = ffmpeg_command(self._ffmpeg, video, position, one_picture)
+        command = ffmpeg_command(video, position, one_picture)
         output = LimitedOutput(max_bytes)
         try:
-            exit_code = run_program(
-                command, min(self._run_timeout_seconds, remaining_seconds), output.add, stop_requested
-            )
-        except (ProgramTimeoutError, OutputTooLargeError, OSError):
+            timeout_seconds = min(self._run_timeout_seconds, remaining_seconds)
+            has_succeeded = self._decoder.run(command, timeout_seconds, output.add, stop_requested)
+        except (ProgramTimeoutError, OutputTooLargeError, DecoderCrashedError):
             return None
-        return output.content if exit_code == 0 else None
+        return output.content if has_succeeded else None
 
 
 def candidate_positions_ms(duration_ms: int) -> list[int]:
@@ -116,4 +119,4 @@ def candidate_positions_ms(duration_ms: int) -> list[int]:
 
 
 def is_acceptable_jpeg(content: bytes) -> bool:
-    return is_complete_jpeg(content) and len(content) <= MAX_JPEG_BYTES
+    return len(content) <= MAX_JPEG_BYTES and fits_into(content, MAX_WIDTH, MAX_HEIGHT)

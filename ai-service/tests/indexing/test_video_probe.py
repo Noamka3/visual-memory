@@ -5,10 +5,10 @@ from threading import Event
 
 import pytest
 
-from app.indexing.external_program import find_required_program
 from app.indexing.video_facts import PICTURE_TOO_LARGE, AudioTrack, SubtitleTrack, VideoFacts
 from app.indexing.video_probe import DAMAGED, NOT_SUPPORTED, TOO_MANY_STREAMS, VideoProbe
 from app.jobs.errors import ProcessingError
+from tests.decoders import a_decoder
 from tests.indexing.media import (
     H264_AND_AAC,
     PICTURE,
@@ -24,7 +24,7 @@ NO_VIDEO = "This file contains no video."
 
 
 def read(video: Path) -> VideoFacts:
-    return VideoProbe(find_required_program("ffprobe"), 30, 300).read(video, Event())
+    return VideoProbe(a_decoder(), 30, 300).read(video, Event())
 
 
 def refusal(video: Path) -> str:

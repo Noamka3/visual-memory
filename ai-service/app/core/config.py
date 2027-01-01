@@ -73,13 +73,17 @@ class Settings(BaseSettings):
     # The backend's storage, only read here. A relative path starts at the working directory, ai-service/.
     video_storage_dir: Path = Path("../data/storage")
 
-    # ffprobe: a name to look up in PATH, or a path. The scan is for videos that do not state their length.
-    ffprobe_program: str = "ffprobe"
+    # ffprobe and ffmpeg run only in containers of this image (docs/ARCHITECTURE.md, Section 6.7). The memory is
+    # for one container, with the files it writes. The largest accepted pictures, 8192 x 4320, need 1.8 GB.
+    decoder_image: str = "visual-memory-decoder:1"
+    decoder_memory_bytes: int = Field(default=3 * 1024**3, ge=1024**3, multiple_of=1024**2)
+    decoder_cpus: int = Field(default=4, ge=1, le=64)
+
+    # ffprobe. The scan is for videos that do not state their length.
     ffprobe_timeout_seconds: float = Field(default=30.0, ge=1, le=300)
     ffprobe_scan_max_seconds: float = Field(default=300.0, ge=30, le=300)
 
     # ffmpeg takes the thumbnail in several short runs: the limit for one run, and for all together.
-    ffmpeg_program: str = "ffmpeg"
     ffmpeg_timeout_seconds: float = Field(default=20.0, ge=1, le=60)
     thumbnail_max_seconds: float = Field(default=60.0, ge=2, le=300)
 

@@ -214,6 +214,8 @@ def test_everything_that_changes_the_batches_is_part_of_the_identity(tmp_path: P
     other_stream = replace(video, facts=replace(video.facts, stream_indexes=(0, 2)))
     for changed in (other_video, shorter, starts_later, other_stream):
         assert speech.provenance(changed) != speech.provenance(video)
+    of_another_decoder = SpeechStage(FakeSpeechRecognizer(), NoSound("another decoder"))
+    assert of_another_decoder.provenance(video) != speech.provenance(video)
 
     other_pictures = replace(video, pictures_sha256="c" * 64)
     for stage in (text, vectors):
@@ -236,6 +238,9 @@ def test_everything_that_changes_the_batches_is_part_of_the_identity(tmp_path: P
 
 class NoSound:
     """Stands in for AudioExtractor."""
+
+    def __init__(self, decoder_identity: str = "a decoder") -> None:
+        self.decoder_identity = decoder_identity
 
     @contextmanager
     def extract(

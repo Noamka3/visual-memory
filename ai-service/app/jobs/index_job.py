@@ -102,10 +102,10 @@ class IndexJob:
         """Back to waiting, if given until retry_at. The attempts stay, so they can be limited."""
         return self._move_to(JobStatus.QUEUED, current_step=None, started_at=None, retry_at=retry_at)
 
-    def give_back(self) -> Self:
-        """The service was shut down properly. That is not the video's fault, so the attempt does not count."""
+    def give_back(self, retry_at: datetime | None = None) -> Self:
+        """The attempt ended for a reason that has nothing to do with the video, so it does not count."""
         return replace(
-            self.requeue(),
+            self.requeue(retry_at),
             attempts=self.attempts - 1,
             # It is 0 already if this attempt made progress.
             attempts_without_progress=max(0, self.attempts_without_progress - 1),

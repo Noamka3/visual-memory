@@ -1,6 +1,5 @@
 """From a request to its result: the real service, database and ffprobe, with made-up videos."""
 
-import os
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -17,13 +16,13 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.db.models import SearchIndexRow, ThumbnailRow
+from app.decoding.container_sandbox import DecoderNotReadyError
 from app.indexing import pipeline as pipeline_module
 from app.indexing.analysis_results import EVIDENCE_KINDS
 from app.indexing.analysis_step import AnalysisStep
 from app.indexing.database_analysis_results import DatabaseAnalysisResults
 from app.indexing.evidence_files import EvidenceFiles
 from app.indexing.evidence_step import EvidenceLimits, EvidenceStep
-from app.indexing.external_program import RequiredProgramMissingError, find_required_program
 from app.indexing.frame_extractor import FrameExtractor
 from app.indexing.frame_selection import SelectionRule
 from app.indexing.index_step import IndexStep
@@ -40,7 +39,9 @@ from app.main import create_app
 from app.repositories.index_job_repository import IndexJobRepository
 from app.repositories.thumbnail_repository import ThumbnailRepository
 from tests.conftest import THIS_COMPUTER
+from tests.decoders import a_decoder, a_sandbox
 from tests.indexing.media import PICTURE, ffmpeg, make_silent_video, make_webm_with
+from tests.indexing.test_external_program import is_running
 from tests.integration.conftest import IsolatedDatabase
 from tests.integration.worker_helpers import SHORT_WAIT, add_job, stored, wait_until
 
@@ -54,9 +55,12 @@ def storage(tmp_path: Path) -> Path:
 
 
 @contextmanager
-def running_service(database: IsolatedDatabase, storage: Path, **settings: object) -> Iterator[TestClient]:
+def running_service(
+    database: IsolatedDatabase, storage: Path, ffprobe: str | None = None, **settings: object
+) -> Iterator[TestClient]:
     all_settings = {"worker_enabled": True, "worker_idle_seconds": SHORT_WAIT, "video_storage_dir": storage, **settings}
-    with TestClient(create_app(database.ai_settings(**all_settings)), base_url=THIS_COMPUTER) as client:
+    application = create_app(database.ai_settings(**all_settings), lambda _: a_sandbox(ffprobe=ffprobe))
+    with TestClient(application, base_url=THIS_COMPUTER) as client:
         yield client
 
 
@@ -77,17 +81,16 @@ def finished(client: TestClient, address: str) -> dict:
 @cache
 def real_probe() -> VideoProbe:
     """Not made when this file is loaded: the end-to-end job of CI loads it too, and has no ffprobe."""
-    return VideoProbe(find_required_program("ffprobe"), 30, 300)
+    return VideoProbe(a_decoder(), 30, 300)
 
 
 def pipeline(
     sessions: sessionmaker[Session], storage: Path, thumbnail_maker: ThumbnailMaker | None = None
 ) -> IndexingPipeline:
-    real_ffmpeg = find_required_program("ffmpeg")
     evidence_step = EvidenceStep(
         sessions,
         EvidenceFiles(evidence_dir(storage)),
-        FrameExtractor(real_ffmpeg, 500, 1280),
+        FrameExtractor(a_decoder(), 500, 1280),
         real_probe(),
         SelectionRule(),
         EvidenceLimits(min_free_disk_bytes=0),
@@ -96,7 +99,7 @@ def pipeline(
     results, settings = DatabaseAnalysisResults(sessions), SegmentSettings(10_000, 2000)
     analysis = AnalysisStep(EVIDENCE_KINDS, stages=[], results=results)
     text_vectors = TextVectorStep(sessions, results, settings, encoder=None)
-    maker = thumbnail_maker or ThumbnailMaker(real_ffmpeg, 20, 60)
+    maker = thumbnail_maker or ThumbnailMaker(a_decoder(), 20, 60)
     index = IndexStep(sessions, settings)
     return IndexingPipeline(
         sessions, VideoFiles(storage), real_probe(), maker, evidence_step, analysis, text_vectors, index
@@ -174,24 +177,23 @@ def test_a_shutdown_during_ffprobe_puts_the_job_back(
     job = add_job(sessions)
     (storage / job.storage_key).write_bytes(b"video")
 
-    with running_service(migrated_database, storage, ffprobe_program=str(slow_ffprobe)):
+    with running_service(migrated_database, storage, ffprobe=str(slow_ffprobe)):
         wait_until(lambda: started.exists() and started.read_text().endswith("\n"))
         shutdown_began = time.monotonic()
 
     assert time.monotonic() - shutdown_began < 3
     assert stored(sessions, job) == job, "the job waits again, and the attempt does not count"
-    with pytest.raises(ProcessLookupError):
-        os.kill(int(started.read_text()), 0)
+    # It was started by the script around it, so the system has to clean up after it, which can take a moment.
+    wait_until(lambda: not is_running(int(started.read_text())))
 
 
-@pytest.mark.parametrize("program", ["ffprobe_program", "ffmpeg_program"])
-def test_the_service_does_not_start_without_its_programs(migrated_database: IsolatedDatabase, program: str) -> None:
-    with pytest.raises(RequiredProgramMissingError):
-        create_app(migrated_database.ai_settings(worker_enabled=True, **{program: "no-such-program"}))
+def test_the_service_does_not_start_without_its_decoder(migrated_database: IsolatedDatabase) -> None:
+    with pytest.raises(DecoderNotReadyError, match="missing"):
+        create_app(migrated_database.ai_settings(worker_enabled=True, decoder_image="visual-memory-decoder:no-such"))
 
 
-def test_without_a_worker_ffprobe_is_not_needed(migrated_database: IsolatedDatabase) -> None:
-    create_app(migrated_database.ai_settings(worker_enabled=False, ffprobe_program="no-such-ffprobe"))
+def test_without_a_worker_no_decoder_is_needed(migrated_database: IsolatedDatabase) -> None:
+    create_app(migrated_database.ai_settings(worker_enabled=False, decoder_image="visual-memory-decoder:no-such"))
 
 
 def test_a_storage_that_comes_back_does_not_cost_the_video(sessions: sessionmaker[Session], tmp_path: Path) -> None:
@@ -236,7 +238,7 @@ def test_duration_and_step_can_be_seen_while_the_thumbnail_is_made(
         def make(self, *_: object) -> None:
             seen.append(stored(sessions, job))
 
-    looking = pipeline(sessions, storage, LookingMaker("ffmpeg", 20, 60))
+    looking = pipeline(sessions, storage, LookingMaker(a_decoder(), 20, 60))
     IndexJobWorker(sessions, looking).run_once()
 
     assert [(now.status, now.current_step, now.duration_ms) for now in seen] == [("RUNNING", "thumbnail", 2000)]
@@ -245,7 +247,9 @@ def test_duration_and_step_can_be_seen_while_the_thumbnail_is_made(
 def test_a_failing_ffmpeg_does_not_fail_the_video(
     sessions: sessionmaker[Session], storage: Path, job: IndexJob
 ) -> None:
-    IndexJobWorker(sessions, pipeline(sessions, storage, ThumbnailMaker("/usr/bin/false", 20, 60))).run_once()
+    IndexJobWorker(
+        sessions, pipeline(sessions, storage, ThumbnailMaker(a_decoder(ffmpeg="/usr/bin/false"), 20, 60))
+    ).run_once()
 
     assert stored(sessions, job).status == JobStatus.SUCCEEDED
     assert stored(sessions, job).duration_ms == 2000
@@ -279,7 +283,9 @@ def test_a_later_attempt_without_a_picture_keeps_the_thumbnail_of_an_earlier_one
     first_thumbnail = thumbnail_of(sessions, job)
     assert is_acceptable_jpeg(first_thumbnail)
 
-    IndexJobWorker(sessions, pipeline(sessions, storage, ThumbnailMaker("/usr/bin/false", 20, 60))).run_once()
+    IndexJobWorker(
+        sessions, pipeline(sessions, storage, ThumbnailMaker(a_decoder(ffmpeg="/usr/bin/false"), 20, 60))
+    ).run_once()
 
     assert (stored(sessions, job).status, stored(sessions, job).attempts) == (JobStatus.SUCCEEDED, 2)
     assert thumbnail_of(sessions, job) == first_thumbnail
@@ -311,7 +317,9 @@ def test_a_shutdown_while_the_thumbnail_is_made_puts_the_job_back(
     slow_ffmpeg.write_text(f"#!/bin/sh\ntouch {started}\nexec /bin/sleep 60\n")
     slow_ffmpeg.chmod(0o755)
     worker = IndexJobWorker(
-        sessions, pipeline(sessions, storage, ThumbnailMaker(str(slow_ffmpeg), 20, 60)), idle_seconds=SHORT_WAIT
+        sessions,
+        pipeline(sessions, storage, ThumbnailMaker(a_decoder(ffmpeg=str(slow_ffmpeg)), 20, 60)),
+        idle_seconds=SHORT_WAIT,
     )
 
     worker.start()
@@ -339,7 +347,10 @@ def test_the_attempt_limits_of_the_settings_reach_the_worker(
     given: list[AttemptLimits] = []
     monkeypatch.setattr("app.main.IndexJobWorker", lambda sessions, pipeline, limits, *_: given.append(limits))
 
-    create_app(migrated_database.ai_settings(worker_enabled=True, worker_max_attempts=2, worker_max_total_attempts=7))
+    create_app(
+        migrated_database.ai_settings(worker_enabled=True, worker_max_attempts=2, worker_max_total_attempts=7),
+        lambda _: a_sandbox(),
+    )
 
     assert given == [AttemptLimits(without_progress=2, total=7)]
 

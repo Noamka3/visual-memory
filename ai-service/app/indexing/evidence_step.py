@@ -15,9 +15,10 @@ from threading import Event
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.indexing.evidence_files import EvidenceFiles
+from app.indexing.external_program import OutputTooLargeError
 from app.indexing.frame_extractor import ExtractionError, FrameExtractor
 from app.indexing.frame_selection import ChosenPicture, SelectionRule, choose_pictures
-from app.indexing.jpeg import read_jpeg_size
+from app.indexing.jpeg import fits_into, read_jpeg_size
 from app.indexing.missing_seconds import MAX_MISSING_IN_A_ROW, MAX_MISSING_SHARE, is_too_much_missing
 from app.indexing.packet_timeline import PacketTimeline
 from app.indexing.video_facts import MAX_DURATION_MS, VideoFacts
@@ -110,6 +111,8 @@ class EvidenceStep:
             self._probe.check_that_the_disk_works(video, stop_requested)
             self._start_anew(job, facts, settings)
             raise ProcessingError(NOT_DECODABLE) from None
+        except OutputTooLargeError:
+            raise ProcessingError(TOO_LARGE) from None
         except OSError as error:
             raise TemporaryProcessingError(NOT_STORED) from error
         finally:
@@ -196,22 +199,21 @@ class EvidenceStep:
         end_ms = _end_of_part(start_ms, facts.duration_ms)
         incoming = self._files.new_incoming_dir(job.id)
 
-        def check_resources() -> None:
-            self._check_incoming(incoming)
-            self._check_free_disk()
-
-        check_resources()
+        self._check_free_disk()
         different = self._extractor.extract(
             video,
             facts,
             (start_ms, end_ms),
             where_to_begin_reading(start_ms, facts, seconds_with_pictures),
             incoming,
+            self._limits.incoming_bytes,
             self._part_timeout_seconds,
             stop_requested,
-            check_resources,
+            self._check_free_disk,
         )
-        check_resources()
+        self._check_free_disk()
+        if any(file.stat().st_size > self._limits.picture_bytes for file in different.files.values()):
+            raise ProcessingError(TOO_LARGE)
         first_second = start_ms // 1000
         expected = {second for second in seconds_with_pictures if first_second <= second and second * 1000 < end_ms}
         missing = expected - different.seconds_seen
@@ -221,7 +223,7 @@ class EvidenceStep:
             raise ExtractionError
 
         chosen = choose_pictures(list(different.files), different.cuts_ms, end_ms, self._rule)
-        evidence = [_describe(picture, different.files[picture.time_ms]) for picture in chosen]
+        evidence = [self._describe(picture, different.files[picture.time_ms]) for picture in chosen]
         self._check_total(job, evidence, facts)
 
         self._files.publish({picture.time_ms: different.files[picture.time_ms] for picture in chosen}, job.id)
@@ -234,11 +236,13 @@ class EvidenceStep:
             logger.warning("Job %s: %s seconds could not be seen up to %s ms", job.id, len(missing), end_ms)
         return job
 
-    def _check_incoming(self, incoming: Path) -> None:
-        sizes = [file.stat().st_size for file in incoming.iterdir()]
-        is_too_large = max(sizes, default=0) > self._limits.picture_bytes or sum(sizes) > self._limits.incoming_bytes
-        if is_too_large:
-            raise ProcessingError(TOO_LARGE)
+    def _describe(self, picture: ChosenPicture, file: Path) -> VisualEvidence:
+        content = file.read_bytes()
+        if not fits_into(content, self._extractor.max_side, self._extractor.max_side):
+            raise ExtractionError
+        width, height = read_jpeg_size(content)
+        sha256 = hashlib.sha256(content).hexdigest()
+        return VisualEvidence(picture.time_ms, picture.observed_until_ms, width, height, len(content), sha256)
 
     def _check_free_disk(self) -> None:
         if self._files.free_bytes() < self._limits.min_free_disk_bytes:
@@ -327,13 +331,3 @@ def where_to_begin_reading(start_ms: int, facts: VideoFacts, seconds_with_pictur
 def _save_job(session: Session, job: IndexJob) -> None:
     if not IndexJobRepository(session).save_if_running(job):
         raise JobNotRunningError
-
-
-def _describe(picture: ChosenPicture, file: Path) -> VisualEvidence:
-    size = read_jpeg_size(file)
-    if size is None:
-        raise ExtractionError
-    width, height = size
-    content = file.read_bytes()
-    sha256 = hashlib.sha256(content).hexdigest()
-    return VisualEvidence(picture.time_ms, picture.observed_until_ms, width, height, len(content), sha256)

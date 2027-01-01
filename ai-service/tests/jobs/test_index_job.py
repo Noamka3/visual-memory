@@ -101,6 +101,8 @@ def test_a_job_that_is_given_back_is_as_if_it_never_started() -> None:
     waiting = queued_job()
 
     assert waiting.start(STARTED_AT).give_back() == waiting
+    later = STARTED_AT + timedelta(seconds=30)
+    assert waiting.start(STARTED_AT).give_back(later) == replace(waiting, retry_at=later)
 
 
 @pytest.mark.parametrize("job", [queued_job(), succeeded_job(), failed_job()], ids=lambda job: job.status)

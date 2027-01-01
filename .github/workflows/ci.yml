@@ -87,7 +87,7 @@ jobs:
   ai-service:
     name: ai-service (unit + integration)
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 20
     defaults:
       run:
         working-directory: ai-service
@@ -109,6 +109,11 @@ jobs:
       # The version of the runner's Ubuntu. The tests make their own videos with ffmpeg.
       - name: Install ffmpeg and ffprobe
         run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends ffmpeg
+
+      # The only place in which the service itself decodes videos (docs/ARCHITECTURE.md, section 6.7).
+      - name: Build the decoder's image
+        working-directory: .
+        run: docker build --tag visual-memory-decoder:1 infra/decoder
 
       - name: Lint and formatting
         run: uv run --locked ruff check . && uv run --locked ruff format --check .
@@ -135,6 +140,42 @@ jobs:
           if-no-files-found: ignore
           retention-days: ${{ env.ARTIFACT_RETENTION_DAYS }}
           overwrite: true
+
+  # The tests of the pictures and the sound again, this time with the ffmpeg and the containers of the service.
+  decoder:
+    name: decoder (pictures and sound in containers)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: ai-service
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          working-directory: ai-service
+          enable-cache: true
+          cache-dependency-glob: uv.lock # relative to working-directory
+
+      - name: Install locked dependencies
+        run: uv sync --locked
+
+      # The tests make their videos with it.
+      - name: Install ffmpeg and ffprobe
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends ffmpeg
+
+      - name: Build the decoder's image
+        working-directory: .
+        run: docker build --tag visual-memory-decoder:1 infra/decoder
+
+      - name: Test
+        env:
+          TEST_DECODER: container
+        run: uv run --locked pytest -m "not e2e" tests/indexing tests/integration/test_visual_evidence.py
 
   frontend:
     name: frontend (types + lint + tests + build)

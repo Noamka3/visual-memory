@@ -20,6 +20,7 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.db.models import ActiveIndexRow, JobIndexRow, SegmentRow
+from app.decoding.decoder import Decoder
 from app.indexing.analysis_results import (
     EVIDENCE_KINDS,
     TEXT_VECTOR_KINDS,
@@ -32,7 +33,6 @@ from app.indexing.analysis_step import NOT_ANALYSED_NOW, TOO_MUCH_MISSING, Analy
 from app.indexing.audio_extractor import AudioExtractor, ExtractedSound
 from app.indexing.evidence_files import EvidenceFiles
 from app.indexing.evidence_step import EvidenceLimits, EvidenceStep
-from app.indexing.external_program import find_required_program
 from app.indexing.frame_extractor import FrameExtractor
 from app.indexing.frame_selection import SelectionRule
 from app.indexing.index_step import IndexStep
@@ -50,6 +50,7 @@ from app.ml.answer_checks import INVALID_ANSWER
 from app.ml.contracts import AudioClip, Picture, PictureText, PictureVector, SpokenPart
 from app.repositories.index_job_repository import IndexJobRepository
 from app.repositories.visual_evidence_repository import VisualEvidenceRepository
+from tests.decoders import a_decoder
 from tests.fakes.models import FakeImageEncoder, FakeSpeechRecognizer, FakeTextDetector, FakeTextEncoder
 from tests.indexing.media import ffmpeg
 from tests.indexing.pictures import make_video_of, slide
@@ -84,9 +85,9 @@ def video(tmp_path: Path, silent_video: Path) -> Path:
 class Service:
     """A worker with simulated models, its storage and its results. attempt() is one run of the job."""
 
-    def __init__(self, sessions: sessionmaker[Session], tmp_path: Path, ffmpeg_program: str = "ffmpeg") -> None:
+    def __init__(self, sessions: sessionmaker[Session], tmp_path: Path, decoder: Decoder | None = None) -> None:
         self.sessions = sessions
-        self._ffmpeg = ffmpeg_program
+        self._decoder = decoder or a_decoder()
         self.storage = tmp_path / "storage"
         self.files = EvidenceFiles(tmp_path / "evidence")
         self.results = StoredResults(sessions)
@@ -105,7 +106,7 @@ class Service:
         return job
 
     def stages(self, speech_batch_ms: int = 4000, text_batch: int = 4) -> list[AnalysisStage]:
-        audio = AudioExtractor(find_required_program(self._ffmpeg), self.files, self._probe(), 30, 0)
+        audio = AudioExtractor(self._decoder, self.files, self._probe(), 30, 0)
         return [
             # On purpose not in the order in which they have to run.
             VisualVectorStage(self.vectors, pictures_per_batch=4),
@@ -124,12 +125,11 @@ class Service:
         return AnalysisStep(EVIDENCE_KINDS, used_stages, self.results, allow_simulated_models=True)
 
     def pipeline(self, analysis: AnalysisStep) -> IndexingPipeline:
-        program = find_required_program(self._ffmpeg)
         evidence = EvidenceStep(
-            *(self.sessions, self.files, FrameExtractor(program, 500, 1280), self._probe(), SelectionRule()),
+            *(self.sessions, self.files, FrameExtractor(self._decoder, 500, 1280), self._probe(), SelectionRule()),
             *(EvidenceLimits(min_free_disk_bytes=0), 60),
         )
-        thumbnails = ThumbnailMaker(program, 20, 60)
+        thumbnails = ThumbnailMaker(self._decoder, 20, 60)
         files = VideoFiles(self.storage)
         text_vectors = TextVectorStep(
             *(self.sessions, self.results, self.segment_settings, self.text_vectors),
@@ -173,7 +173,7 @@ class Service:
 
     @staticmethod
     def _probe() -> VideoProbe:
-        return VideoProbe(find_required_program("ffprobe"), 30, 300)
+        return VideoProbe(a_decoder(), 30, 300)
 
 
 def as_tuple(vector: Any | None) -> tuple[float, ...] | None:
@@ -240,7 +240,10 @@ def test_the_results_say_where_they_come_from(service: Service, video: Path) -> 
     runs = {kind: service.results.run(job.id, kind) for kind in EVIDENCE_KINDS}
     assert [run.model_name for run in runs.values()] == ["fake-speech", "fake-text", "fake-vectors"]
     assert all(run.is_simulated and run.video_id == job.video_id for run in runs.values())
-    assert [run.method for run in runs.values()] == ["v1 batch=4000", "v2 batch=4", "v2 batch=4"]
+    assert [run.method for run in runs.values()] == [
+        f"v1 batch=4000 decoder={a_decoder().identity}",
+        *["v2 batch=4", "v2 batch=4"],
+    ]
     assert [run.dimensions for run in runs.values()] == [None, None, 8]
     sha256 = hashlib.sha256(video.read_bytes()).hexdigest()
     assert runs[SPEECH].source == f"video={sha256} stream=1 start=0 end=10000"
@@ -775,6 +778,8 @@ def connection_lost() -> Exception:
 class SoundWithMissingSeconds:
     """Stands in for AudioExtractor. The missing seconds are listed for each start of a batch."""
 
+    decoder_identity = "a decoder"
+
     def __init__(self, missing: dict[int, tuple[int, ...]], has_sound: bool = False) -> None:
         self._missing = missing
         self._has_sound = has_sound
@@ -1024,7 +1029,7 @@ def test_pictures_of_another_ffmpeg_repeat_the_text(
 ) -> None:
     """The settings are the same, and only the files are different."""
     job = stop_before_the_vectors(service, video)
-    same_description = FrameExtractor("ffmpeg", 500, 1280).description
+    same_description = FrameExtractor(a_decoder(), 500, 1280).description
     monkeypatch.setattr(FrameExtractor, "description", same_description)
     monkeypatch.setattr("app.indexing.frame_extractor.JPEG_QUALITY", 20)
     service.files.path(job.id, 3000).unlink()

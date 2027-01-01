@@ -4,9 +4,11 @@ import subprocess
 import time
 from pathlib import Path
 from threading import Event, Timer
+from typing import NoReturn
 
 import pytest
 
+from app.decoding.decoder import Decoder, DecoderUnavailableError
 from app.indexing import thumbnail_maker
 from app.indexing.external_program import find_required_program
 from app.indexing.media_commands import ffmpeg_command
@@ -22,16 +24,17 @@ from app.indexing.thumbnail_maker import (
 from app.indexing.video_facts import VideoFacts
 from app.indexing.video_probe import VideoProbe
 from app.jobs.errors import ProcessingStoppedError
+from tests.decoders import LocalSandbox, a_decoder
 from tests.indexing.media import PICTURE, SOUND, ffmpeg, make_silent_video, make_video
 from tests.indexing.pictures import blurred, dimmed, make_video_of, plain, slide
 
 
 def facts_of(video: Path) -> VideoFacts:
-    return VideoProbe(find_required_program("ffprobe"), 30, 300).read(video, Event())
+    return VideoProbe(a_decoder(), 30, 300).read(video, Event())
 
 
 def make_thumbnail(video: Path) -> bytes | None:
-    return ThumbnailMaker(find_required_program("ffmpeg"), 20, 60).make(video, facts_of(video), Event())
+    return ThumbnailMaker(a_decoder(), 20, 60).make(video, facts_of(video), Event())
 
 
 def size_of(jpeg: bytes) -> tuple[int, int]:
@@ -204,11 +207,16 @@ def test_the_quality_is_lowered_until_the_jpeg_is_small_enough(tmp_path: Path, m
     assert make_thumbnail(video) is None
 
 
+# The beginning of a JPEG, up to its height and width: 13 bytes.
+START_OF_64_X_48 = b"\xff\xd8\xff\xc0\x00\x0b\x08" + (48).to_bytes(2) + (64).to_bytes(2) + b"\x01\x01"
+
+
 @pytest.mark.parametrize(
     ("content", "is_acceptable"),
     [
-        (b"\xff\xd8\xff" + bytes(MAX_JPEG_BYTES - 5) + b"\xff\xd9", True),
-        (b"\xff\xd8\xff" + bytes(MAX_JPEG_BYTES - 4) + b"\xff\xd9", False),
+        (START_OF_64_X_48 + bytes(MAX_JPEG_BYTES - 15) + b"\xff\xd9", True),
+        (START_OF_64_X_48 + bytes(MAX_JPEG_BYTES - 14) + b"\xff\xd9", False),
+        (b"\xff\xd8\xff" + bytes(100) + b"\xff\xd9", False),
         (b"\xff\xd8\xff cut off", False),
         (b"<html></html>", False),
         (b"", False),
@@ -225,7 +233,7 @@ def maker_that_runs(script: str, folder: Path, run_timeout: float = 5, max_secon
     program = folder / "ffmpeg"
     program.write_text(f'#!/bin/sh\necho "$*" >> "{folder}/runs"\n{script}\n')
     program.chmod(0o755)
-    return ThumbnailMaker(str(program), run_timeout, max_seconds)
+    return ThumbnailMaker(a_decoder(ffmpeg=str(program)), run_timeout, max_seconds)
 
 
 @pytest.fixture
@@ -246,8 +254,15 @@ def test_a_failing_ffmpeg_means_no_thumbnail_and_no_error(tmp_path: Path, video:
     assert maker_that_runs(script, tmp_path).make(video, facts_of(video), Event()) is None
 
 
-def test_an_ffmpeg_that_cannot_start_means_no_thumbnail(tmp_path: Path, video: Path) -> None:
-    assert ThumbnailMaker(str(tmp_path / "gone"), 5, 20).make(video, facts_of(video), Event()) is None
+def test_a_decoder_that_cannot_start_does_not_cost_the_thumbnail(tmp_path: Path, video: Path) -> None:
+    """It says nothing about the video, so the whole job is tried again."""
+
+    class NoDocker(LocalSandbox):
+        def prepare(self, *_: object) -> NoReturn:
+            raise DecoderUnavailableError
+
+    with pytest.raises(DecoderUnavailableError):
+        ThumbnailMaker(Decoder(NoDocker()), 5, 20).make(video, facts_of(video), Event())
 
 
 def test_one_candidate_that_hangs_does_not_cost_the_thumbnail(tmp_path: Path, video: Path) -> None:
@@ -258,19 +273,19 @@ def test_one_candidate_that_hangs_does_not_cost_the_thumbnail(tmp_path: Path, vi
 
 def test_all_runs_together_have_a_time_limit(tmp_path: Path, video: Path) -> None:
     facts = facts_of(video)
-    maker = maker_that_runs("exec /bin/sleep 60", tmp_path, run_timeout=0.4, max_seconds=1)
+    maker = maker_that_runs("exec /bin/sleep 60", tmp_path, run_timeout=1.5, max_seconds=4)
     began = time.monotonic()
 
     assert maker.make(video, facts, Event()) is None
 
-    assert time.monotonic() - began < 1.5
+    assert time.monotonic() - began < 5
     assert len((tmp_path / "runs").read_text().splitlines()) == 2, "the other three candidates got no time"
 
 
 def test_slow_candidates_leave_enough_time_for_the_jpeg(tmp_path: Path, video: Path) -> None:
     real_ffmpeg = find_required_program("ffmpeg")
-    script = f'case "$*" in *pgm*) /bin/sleep 0.6 ;; esac\nexec {real_ffmpeg} "$@"'
-    maker = maker_that_runs(script, tmp_path, run_timeout=1.5, max_seconds=3)
+    script = f'case "$*" in *pgm*) /bin/sleep 1 ;; esac\nexec {real_ffmpeg} "$@"'
+    maker = maker_that_runs(script, tmp_path, run_timeout=4, max_seconds=8)
 
     assert is_acceptable_jpeg(maker.make(video, facts_of(video), Event()))
 
@@ -305,9 +320,9 @@ def test_every_run_is_restricted_to_local_files_and_leaves_no_file_behind(tmp_pa
 
     runs = (tmp_path / "runs").read_text().splitlines()
     assert len(runs) == 6, "five candidates and one JPEG"
-    restrictions = ffmpeg_command("ffmpeg", video, [], [])
+    restrictions = ffmpeg_command(video, [], []).before_the_video
     for run in runs:
-        assert " ".join(restrictions[1 : restrictions.index("-i")]) in run
+        assert " ".join(restrictions) in run
     assert set(tmp_path.iterdir()) - before == {tmp_path / "runs"}
 
 
@@ -320,9 +335,8 @@ def test_a_picture_that_grows_beyond_the_limit_is_not_decoded(tmp_path: Path) ->
     ffmpeg("-f", "concat", "-i", tmp_path / "list.txt", "-c", "copy", tmp_path / "grows.webm")
     grows = tmp_path / "grows.webm"
 
-    restricted = ffmpeg_command(
-        find_required_program("ffmpeg"), grows, ["-ss", "1"], ["-frames:v", "1", "-f", "image2pipe", "-"]
-    )
+    command = ffmpeg_command(grows, ["-ss", "1"], ["-frames:v", "1", "-f", "image2pipe", "-"])
+    restricted = ["ffmpeg", *command.arguments(str(grows))]
     limit = restricted.index("-max_pixels")
     without_the_limit = restricted[:limit] + restricted[limit + 2 :]
 
@@ -349,5 +363,5 @@ def test_a_file_without_the_expected_stream_means_no_thumbnail(tmp_path: Path) -
     ffmpeg(*SOUND, "-c:a", "aac", tmp_path / "sound.mp4")
     facts = facts_of(make_silent_video(tmp_path / "video.mp4"))
 
-    maker = ThumbnailMaker(find_required_program("ffmpeg"), 20, 60)
+    maker = ThumbnailMaker(a_decoder(), 20, 60)
     assert maker.make(tmp_path / "sound.mp4", facts, Event()) is None

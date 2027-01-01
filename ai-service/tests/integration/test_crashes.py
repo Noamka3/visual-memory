@@ -294,18 +294,21 @@ def test_an_ffmpeg_that_outlives_the_worker_does_not_disturb_the_next_one(
     tmp_path: Path,
     output: str,
 ) -> None:
-    """The made-up ffmpeg goes on writing rubbish under the names that the real one uses."""
+    """The made-up ffmpeg goes on writing rubbish under the names that the real one uses.
+
+    Each run has a directory of its own. In the application it is in a container, and gone with it.
+    """
     pid_file = tmp_path / "orphan"
     fake_ffmpeg = tmp_path / "ffmpeg"
     fake_ffmpeg.write_text(f"""#!/bin/sh
-directory=
+is_the_run=
 for argument in "$@"; do
-    case "$argument" in */{output}) directory=$(/usr/bin/dirname "$argument");; esac
+    case "$argument" in {output}) is_the_run=yes;; esac
 done
-[ -n "$directory" ] || exec {shutil.which("ffmpeg")} "$@"
+[ -n "$is_the_run" ] || exec {shutil.which("ffmpeg")} "$@"
 echo $$ > {pid_file}
 while :; do
-    for name in sound.wav packets.txt decoded.txt 0.jpg 1000.jpg 3000.jpg; do echo bad > "$directory/$name"; done
+    for name in sound.wav packets.txt decoded.txt 0.jpg 1000.jpg 3000.jpg; do echo bad > "$name"; done
     /bin/sleep 0.01
 done 2> /dev/null
 """)

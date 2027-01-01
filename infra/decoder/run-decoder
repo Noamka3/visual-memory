@@ -1,0 +1,51 @@
+#!/bin/sh
+# Runs ffprobe or ffmpeg inside the decoder's container (docs/ARCHITECTURE.md, section 6.7).
+#
+#   run-decoder stdout ffprobe|ffmpeg <arguments>   passes on what the program prints
+#   run-decoder files  ffprobe|ffmpeg <arguments>   sends the files that it wrote into the working directory,
+#                                                   as a tar archive, and what it printed as report.txt
+#
+# The arguments are handed over as they are; the shell never reads them.
+# Exit codes: 0, or one of the four below. Any other code comes from Docker: the program did not run.
+set -u
+
+FAILED=64
+ENDED_BY_A_SIGNAL=65
+WRONG_CALL=66
+NO_ROOM_FOR_THE_FILES=67
+# Less than this counts as full, in KB: a program can give up a little before.
+SMALLEST_ROOM=64
+
+result=$1
+program=$2
+shift 2
+
+case "$program" in
+    ffprobe | ffmpeg) ;;
+    *) exit "$WRONG_CALL" ;;
+esac
+
+case "$result" in
+    stdout) "$program" "$@" ;;
+    files) "$program" "$@" > report.txt ;;
+    *) exit "$WRONG_CALL" ;;
+esac
+code=$?
+
+if [ "$code" -eq 126 ] || [ "$code" -eq 127 ]; then
+    # The shell could not start the program.
+    exit "$WRONG_CALL"
+fi
+# A shell reports a signal as 128 and its number. ffmpeg's own codes for errors can be larger than that.
+if [ "$code" -gt 128 ] && [ "$code" -lt 160 ]; then
+    exit "$ENDED_BY_A_SIGNAL"
+elif [ "$code" -ne 0 ]; then
+    # The second line of the answer has the free space in its fourth column.
+    room=$(df -P -k . | { read -r _; read -r _ _ _ free _; echo "$free"; })
+    if [ "$result" = files ] && [ "$room" -lt "$SMALLEST_ROOM" ]; then exit "$NO_ROOM_FOR_THE_FILES"; fi
+    exit "$FAILED"
+fi
+
+if [ "$result" = files ]; then
+    tar --create --format=ustar --file=- -- * || exit "$ENDED_BY_A_SIGNAL"
+fi

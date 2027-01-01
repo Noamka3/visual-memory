@@ -9,8 +9,8 @@ from app.indexing.media_commands import MAX_DECODED_PIXELS, ffmpeg_command, ffpr
 from app.indexing.video_facts import check_picture_size
 
 VIDEO = Path("/videos/video.mp4")
-FFPROBE = ffprobe_command("/bin/ffprobe", VIDEO, ["-show_error"])
-FFMPEG = ffmpeg_command("/bin/ffmpeg", VIDEO, ["-ss", "1.000"], ["-map", "0:0", "out.jpg"])
+FFPROBE = ffprobe_command(VIDEO, ["-show_error"]).arguments("/in/video")
+FFMPEG = ffmpeg_command(VIDEO, ["-ss", "1.000"], ["-map", "0:0", "out.jpg"]).arguments("/in/video")
 
 
 def value_of(option: str, command: list[str]) -> str:
@@ -32,7 +32,7 @@ def test_every_restriction_comes_before_the_file_that_it_is_for(command: list[st
     # One more than is accepted, so that a file with too many streams can be told from one with just enough.
     assert value_of("-max_streams", before_the_file) == "17"
     assert decoders_of(before_the_file)
-    assert value_of("-i", command) == "file:/videos/video.mp4"
+    assert value_of("-i", command) == "file:/in/video"
 
 
 @pytest.mark.parametrize(("width", "height"), [(8192, 4320), (4320, 8192), (5948, 5948), (8190, 4320), (6000, 5898)])
@@ -75,5 +75,5 @@ def test_no_other_module_opens_a_video_with_ffprobe_or_ffmpeg() -> None:
 
 
 def test_the_options_of_the_caller_keep_their_place() -> None:
-    assert FFMPEG[FFMPEG.index("-ss") :] == ["-ss", "1.000", "-i", "file:/videos/video.mp4", "-map", "0:0", "out.jpg"]
-    assert FFPROBE[-3:] == ["-show_error", "-i", "file:/videos/video.mp4"]
+    assert FFMPEG[FFMPEG.index("-ss") :] == ["-ss", "1.000", "-i", "file:/in/video", "-map", "0:0", "out.jpg"]
+    assert FFPROBE[-3:] == ["-show_error", "-i", "file:/in/video"]
