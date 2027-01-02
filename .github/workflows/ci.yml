@@ -87,7 +87,7 @@ jobs:
   ai-service:
     name: ai-service (unit + integration)
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30 # the tests alone take 10 to 13 minutes
     defaults:
       run:
         working-directory: ai-service
@@ -108,7 +108,8 @@ jobs:
 
       # The version of the runner's Ubuntu. The tests make their own videos with ffmpeg.
       - name: Install ffmpeg and ffprobe
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends ffmpeg
+        working-directory: .
+        run: .github/scripts/install-ffmpeg.sh
 
       # The only place in which the service itself decodes videos (docs/ARCHITECTURE.md, section 6.7).
       - name: Build the decoder's image
@@ -166,7 +167,8 @@ jobs:
 
       # The tests make their videos with it.
       - name: Install ffmpeg and ffprobe
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends ffmpeg
+        working-directory: .
+        run: .github/scripts/install-ffmpeg.sh
 
       - name: Build the decoder's image
         working-directory: .

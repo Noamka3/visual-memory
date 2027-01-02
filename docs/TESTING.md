@@ -299,12 +299,14 @@ Details:
 CI runs on Linux, and some socket behavior differs from macOS. To reproduce CI before pushing, run the suite in an Ubuntu 24.04 container. Mount the repository read-only at the same path (Testcontainers bind-mounts `infra/postgres` by host path), and keep the virtualenv inside the container:
 
 ```bash
-# image: ubuntu:24.04 + the uv binary of the version pinned in CI
+# image: ubuntu:24.04 + the uv binary of the version pinned in CI + the Docker client of GitHub's computers
 cat > /tmp/Dockerfile.ci-linux <<'DOCKERFILE'
 FROM ghcr.io/astral-sh/uv:0.13.16 AS uv
+FROM docker:28.0.4-cli AS docker
 FROM ubuntu:24.04
 COPY --from=uv /uv /usr/local/bin/
-RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends ca-certificates ffmpeg docker.io && rm -rf /var/lib/apt/lists/*
+COPY --from=docker /usr/local/bin/docker /usr/local/bin/
+RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends ca-certificates ffmpeg && rm -rf /var/lib/apt/lists/*
 ENV UV_PROJECT_ENVIRONMENT=/opt/venv PYTHONDONTWRITEBYTECODE=1
 DOCKERFILE
 docker build -t ci-linux -f /tmp/Dockerfile.ci-linux /tmp
@@ -322,6 +324,8 @@ docker run --rm -v "${REPO}:${REPO}:ro" -v "${SHARED}:${SHARED}" -v /var/run/doc
   bash -c "uv sync --locked -q && uv run --locked pytest -p no:cacheprovider --basetemp=${SHARED}/t \
     tests/decoding tests/integration/test_real_decoder.py"
 ```
+
+The version of Docker's client matters: without its server, `docker info` of 28.0.4 ends with exit code 0, and that of 28.5.2 and later with 1. GitHub's version is in the [list of its image](https://github.com/actions/runner-images/blob/main/images/ubuntu/Ubuntu2404-Readme.md) (28.0.4 on 2027-01-02). Docker's server is still the one of this computer, so a difference there shows only on GitHub.
 
 `TESTCONTAINERS_HOST_OVERRIDE` is needed only on Docker Desktop, where sibling containers are reached through `host.docker.internal`. Write `${REPO}` in braces: in zsh, `$REPO:ro` would be read as a `:r` modifier.
 

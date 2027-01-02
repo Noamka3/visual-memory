@@ -245,6 +245,9 @@ def open_container_sandbox(image: str, limits: ContainerLimits, owner: str, stor
     _mount(storage_dir.resolve())
     try:
         available = json.loads(ask_docker(docker, environment, "info", "--format", "{{json .}}"))
+        if available.get("ServerErrors"):
+            # Not every version of Docker's client fails without its server. 28.0.4 only mentions it here.
+            raise DecoderUnavailableError
     except DecoderUnavailableError:
         raise DecoderNotReadyError("Docker does not answer. It is needed to decode videos safely.") from None
     if available["MemTotal"] < limits.memory_bytes:

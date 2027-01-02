@@ -334,6 +334,19 @@ def test_every_reason_not_to_start_is_named(owner: str, tmp_path: Path, monkeypa
         open_container_sandbox(IMAGE, LIMITS, owner, tmp_path)
 
 
+def test_a_docker_client_that_does_not_fail_without_its_server_is_understood(
+    owner: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Version 28.0.4, the one of GitHub's computers, answers like this and with exit code 0."""
+    answer = {"MemTotal": 0, "NCPU": 0, "ServerErrors": ["Cannot connect to the Docker daemon"]}
+    without_server = f'if arguments[0] == "info":\n    print({json.dumps(answer)!r})\n    sys.exit(0)'
+    program = changed_docker(tmp_path, without_server)
+    monkeypatch.setattr(container_sandbox, "find_required_program", lambda _: program)
+
+    with pytest.raises(DecoderNotReadyError, match="Docker does not answer"):
+        open_container_sandbox(IMAGE, LIMITS, owner, tmp_path)
+
+
 def test_an_old_image_is_mentioned(
     owner: str, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
